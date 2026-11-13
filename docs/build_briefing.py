@@ -187,8 +187,8 @@ def build():
     slide = blank(prs)
     title(slide, "本地怎么部署", "在要保存记忆的那台机器上做完这四步。")
     rows(slide, [
-        ("1  环境", "Python 3.11 及以上。在 LinKeeMem 目录创建 .venv。不需要 Node.js，也不需要安装 OpenClaw。"),
-        ("2  依赖", "用虚拟环境执行 pip install -e runtime/datamind-mcp。LinKeeMem 自己的代码没有第三方包。"),
+        ("1  环境", "Python 3.11 及以上。在 LinKeeMem 目录创建 .venv。不需要 Node.js。"),
+        ("2  依赖", "用虚拟环境执行 pip install -e .，存储和文档解析会一起装上。"),
         ("3  模型", "默认不填 LINKEE_LLM_*。技能生成把提示词交回智能体，用它自己的模型作答。填了才由服务自己请求。"),
         ("4  配置", "运行 scripts/render_mcp_config.py。Windows 写出 powershell 启动，macOS 和 Linux 写出 bash 启动。"),
     ], top=1.62, height=1.15, gap=0.12)
@@ -239,7 +239,7 @@ def build():
         ("客户端", "本地 stdio\n或 POST /mcp"),
         ("入口", "run_mcp.ps1 / run_mcp.sh\n或 run_http.sh"),
         ("linkeemem", "工具层\nprofile=shared"),
-        ("数据", "DataMind 记忆\n技能与常用语"),
+        ("数据", "LinKeeMem 记忆\n技能与常用语"),
     ]
     for index, (head, body) in enumerate(steps):
         x = Inches(0.45 + index * 3.2)
@@ -253,7 +253,7 @@ def build():
     note = slide.shapes.add_textbox(Inches(0.5), Inches(4.2), Inches(12.3), Inches(2.4))
     add_lines(note, [
         "memory_save、memory_recall、memory_forget 内部自动完成 begin、工具、close。智能体看不到这三步。",
-        "datamind_* 处理文档、表格和图谱。调用方传入的 profile 会被改回 shared。",
+        "文档、表格和图谱使用同一份数据。调用方传入的 profile 会被改回 shared。",
         "云端在 initialize 时发 Mcp-Session-Id，并用它记住客户端名字。",
         "心跳，以及用户正在创建技能的对话，既不写入，也不生成。",
     ], 16, INK, space=8)
@@ -266,7 +266,7 @@ def build():
         "memory_recall：回答前取共享记忆",
         "memory_forget：按召回得到的 id 删除",
         "shortcut_*：常用语立即对所有智能体可见",
-        "datamind_*：文档、表格、图谱",
+        "文档、表格、图谱：与记忆同一份数据",
     ])
     card(slide, Inches(6.75), Inches(1.65), Inches(6.05), Inches(4.9), "evolution_ingest", [
         "每次先把用户原话写入共享记忆",
@@ -311,7 +311,7 @@ def build():
     right = slide.shapes.add_textbox(Inches(6.2), Inches(1.82), Inches(6), Inches(0.4))
     add_text(right, "位置", 16, WHITE, bold=True)
     table_rows = [
-        ("共享记忆、文档、表格、图谱", "data/datamind/storage/shared/"),
+        ("共享记忆、文档、表格、图谱", "data/ 下的记忆库"),
         ("技能索引和常用语", "data/evolution/evolution.sqlite"),
         ("技能正文", "data/evolution/skills/shared/<name>/SKILL.md"),
     ]

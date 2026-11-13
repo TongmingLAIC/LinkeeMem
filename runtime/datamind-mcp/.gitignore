@@ -1,9 +1,0 @@
-__pycache__/
-*.py[cod]
-.venv/
-.env
-.env.datamind
-*.egg-info/
-.pytest_cache/
-storage/
-data/profiles/

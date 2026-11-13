@@ -1,4 +1,4 @@
-"""Shared memory across agent names, without a live datamind process."""
+"""Shared memory across agent names, without a live storage process."""
 from __future__ import annotations
 
 import sys
@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from linkeemem.memory_port import SharedMemory
 from linkeemem.server import Server
-from skill_evolution_datamind.config import Settings
-from skill_evolution_datamind.pipeline import EvolutionService
-from skill_evolution_datamind.store import EvolutionStore
+from linkeemem.evolution.config import Settings
+from linkeemem.evolution.pipeline import EvolutionService
+from linkeemem.evolution.store import EvolutionStore
 
 
 class FakePlane:
@@ -22,9 +22,9 @@ class FakePlane:
 
     def call(self, name, arguments):
         self.calls.append((name, dict(arguments)))
-        if name == "datamind_operation_begin":
+        if name == "lk_operation_begin":
             return {"operation_id": "op", "profile": arguments.get("profile"), "mode": arguments.get("mode")}
-        if name == "datamind_memory_save":
+        if name == "lk_memory_save":
             item = {
                 "id": f"mem-{len(self.saved) + 1}",
                 "content": arguments.get("content"),
@@ -35,7 +35,7 @@ class FakePlane:
             }
             self.saved.append(item)
             return {"id": item["id"], "scope": arguments.get("scope"), "kind": arguments.get("kind")}
-        if name == "datamind_memory_recall":
+        if name == "lk_memory_recall":
             if self.saved:
                 return {"results": list(self.saved)}
             return {
@@ -50,14 +50,14 @@ class FakePlane:
                     }
                 ]
             }
-        if name == "datamind_memory_forget":
+        if name == "lk_memory_forget":
             return {"id": arguments["item_id"], "deleted": True, "hard": arguments.get("hard", False)}
-        if name == "datamind_operation_close":
+        if name == "lk_operation_close":
             return {"closed": True}
         return {"ok": True, "profile": arguments.get("profile")}
 
     def tool_definitions(self):
-        return [{"name": "datamind_kb_search", "description": "搜索知识库", "inputSchema": {"type": "object"}}]
+        return [{"name": "lk_kb_search", "description": "搜索知识库", "inputSchema": {"type": "object"}}]
 
 
 class IdleLLM:
@@ -82,7 +82,6 @@ def build(tmp, llm=None, rounds=3):
     memory = SharedMemory(plane, "shared")
     settings = Settings(
         data_dir=Path(tmp),
-        datamind_root=Path(tmp),
         llm_base_url="http://llm",
         llm_api_key="key",
         llm_model="m",
@@ -124,8 +123,8 @@ class LinKeeMemTests(unittest.TestCase):
                         },
                     }
                 )
-                saves = [arguments for name, arguments in plane.calls if name == "datamind_memory_save"]
-                begins = [arguments for name, arguments in plane.calls if name == "datamind_operation_begin"]
+                saves = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
+                begins = [arguments for name, arguments in plane.calls if name == "lk_operation_begin"]
                 self.assertEqual([item["profile"] for item in begins], ["shared", "shared"])
                 self.assertEqual(saves[0]["metadata"]["agent"], "WorkBuddy")
                 self.assertEqual(saves[1]["metadata"]["agent"], "OpenClaw")
@@ -141,12 +140,12 @@ class LinKeeMemTests(unittest.TestCase):
                 body = recalled["result"]["structuredContent"]
                 self.assertEqual(body["profile"], "shared")
                 self.assertEqual(body["results"][0]["agent"], "WorkBuddy")
-                recall_args = [arguments for name, arguments in plane.calls if name == "datamind_memory_recall"][-1]
+                recall_args = [arguments for name, arguments in plane.calls if name == "lk_memory_recall"][-1]
                 self.assertNotIn("agent", recall_args)
             finally:
                 server.evolution.store.close()
 
-    def test_datamind_tools_cannot_leave_the_shared_profile(self):
+    def test_storage_tools_cannot_leave_the_shared_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
             try:
@@ -154,18 +153,20 @@ class LinKeeMemTests(unittest.TestCase):
                 names = {tool["name"] for tool in listed["result"]["tools"]}
                 self.assertIn("memory_recall", names)
                 self.assertIn("evolution_ingest", names)
-                self.assertIn("datamind_kb_search", names)
+                self.assertIn("kb_search", names)
+                self.assertNotIn("lk_kb_search", names)
                 server.handle(
                     {
                         "jsonrpc": "2.0",
                         "id": 2,
                         "method": "tools/call",
                         "params": {
-                            "name": "datamind_kb_search",
+                            "name": "kb_search",
                             "arguments": {"operation_id": "op", "profile": "workbuddy-only", "query": "制度"},
                         },
                     }
                 )
+                self.assertEqual(plane.calls[-1][0], "lk_kb_search")
                 self.assertEqual(plane.calls[-1][1]["profile"], "shared")
             finally:
                 server.evolution.store.close()
@@ -196,7 +197,7 @@ class LinKeeMemTests(unittest.TestCase):
                     }
                 )
                 self.assertTrue(result["result"]["structuredContent"]["triggered"])
-                saved = [arguments for name, arguments in plane.calls if name == "datamind_memory_save"]
+                saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
                 self.assertEqual(saved[0]["profile"], "shared")
                 self.assertEqual(saved[0]["metadata"]["agent"], "WorkBuddy")
                 created = server.handle(

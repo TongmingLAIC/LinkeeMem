@@ -1,3 +1,0 @@
-datamind/ 目录的初始代码来自 DataMind 2.1.0（https://github.com/OpenDCAI/DataMind）。
-该代码以 Apache License 2.0 授权，许可证全文见 LICENSE。
-版权归原作者所有。本项目后续对 datamind/ 与 src/datamind_mcp_gateway/ 的修改在本目录单独维护。

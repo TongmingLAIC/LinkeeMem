@@ -91,7 +91,7 @@ class HttpTransportTests(unittest.TestCase):
                     session=session,
                 )
                 self.assertEqual(saved.status, 200, decode(saved))
-            writes = [arguments for name, arguments in plane.calls if name == "datamind_memory_save"]
+            writes = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
             self.assertEqual([item["metadata"]["agent"] for item in writes], ["WorkBuddy", "OpenClaw"])
             self.assertTrue(all(item["profile"] == "shared" for item in writes))
             notice = post(

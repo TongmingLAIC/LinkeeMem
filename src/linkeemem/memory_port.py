@@ -4,7 +4,7 @@ from __future__ import annotations
 import contextvars
 from typing import Any, Protocol
 
-from skill_evolution_datamind.memory import user_contents
+from linkeemem.evolution.memory import user_contents
 
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
 
@@ -36,17 +36,11 @@ def unwrap(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-class DatamindPlane:
-    """进程内调用打包的 datamind，不再另起一个 MCP 子进程。"""
+class EnginePlane:
+    """进程内调用 LinKeeMem 自己的存储，不再另起一个服务。"""
 
     def __init__(self) -> None:
-        from linkeemem.paths import datamind_root
-        import sys
-
-        root = str(datamind_root())
-        if root not in sys.path:
-            sys.path.insert(0, root)
-        import datamind.mcp as mcp
+        import linkeemem.engine.mcp as mcp
 
         self._mcp = mcp
 
@@ -105,7 +99,7 @@ class SharedMemory:
             }
             if scope == "session":
                 arguments["session_id"] = session_id or "shared"
-            return self.plane.call("datamind_memory_save", arguments)
+            return self.plane.call("lk_memory_save", arguments)
 
         saved = self._session("write", session_id or "shared", write)
         return {
@@ -127,7 +121,7 @@ class SharedMemory:
         def write(operation_id: str) -> int:
             for content in contents:
                 self.plane.call(
-                    "datamind_memory_save",
+                    "lk_memory_save",
                     {
                         "operation_id": operation_id,
                         "profile": self.profile,
@@ -156,7 +150,7 @@ class SharedMemory:
 
         def read(operation_id: str) -> list[dict[str, Any]]:
             payload = self.plane.call(
-                "datamind_memory_recall",
+                "lk_memory_recall",
                 {
                     "operation_id": operation_id,
                     "profile": self.profile,
@@ -190,7 +184,7 @@ class SharedMemory:
             }
             if scope_filter:
                 arguments["scope_filter"] = scope_filter
-            payload = self.plane.call("datamind_memory_recall", arguments)
+            payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
                 return []
@@ -217,7 +211,7 @@ class SharedMemory:
         }
 
     def commit_team(self, output: str) -> dict[str, Any]:
-        from skill_evolution_datamind.pipeline import extract_json
+        from linkeemem.evolution.pipeline import extract_json
 
         parsed = extract_json(output)
         raw_items = parsed.get("items")
@@ -246,7 +240,7 @@ class SharedMemory:
     def forget(self, item_id: str, *, hard: bool = False) -> dict[str, Any]:
         def write(operation_id: str) -> dict[str, Any]:
             return self.plane.call(
-                "datamind_memory_forget",
+                "lk_memory_forget",
                 {"operation_id": operation_id, "profile": self.profile, "item_id": item_id, "hard": hard},
             )
 
@@ -256,14 +250,14 @@ class SharedMemory:
         begin: dict[str, Any] = {"mode": mode, "profile": self.profile, "session_id": session_id or "shared"}
         if mode == "read":
             begin["pin_workspace"] = False
-        opened = self.plane.call("datamind_operation_begin", begin)
+        opened = self.plane.call("lk_operation_begin", begin)
         operation_id = str(opened.get("operation_id") or "")
         if not operation_id:
-            raise RuntimeError("datamind_operation_begin 没有返回 operation_id")
+            raise RuntimeError("存储操作没有返回 operation_id")
         try:
             return action(operation_id)
         finally:
-            self.plane.call("datamind_operation_close", {"operation_id": operation_id, "profile": self.profile})
+            self.plane.call("lk_operation_close", {"operation_id": operation_id, "profile": self.profile})
 
 
 def _meta(item: dict[str, Any]) -> dict[str, Any]:

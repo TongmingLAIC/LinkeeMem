@@ -12,15 +12,16 @@ def product_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def datamind_root() -> Path:
-    raw = os.environ.get("LINKEE_DATAMIND_ROOT", "").strip()
+def memory_root() -> Path:
+    raw = os.environ.get("LINKEE_DATA_ROOT", "").strip()
     if raw:
-        path = Path(raw).expanduser().resolve()
-    else:
-        path = product_root() / "runtime" / "datamind-mcp"
-    if not (path / "datamind" / "mcp.py").is_file():
-        raise FileNotFoundError(f"找不到打包的数据层：{path}")
-    return path
+        return Path(raw).expanduser().resolve()
+    root = product_root()
+    current = root / "data" / "memory"
+    previous = root / "data" / "datamind"
+    if previous.exists() and not current.exists():
+        return previous
+    return current
 
 
 def shared_profile() -> str:
@@ -32,8 +33,7 @@ def prepare_environment() -> None:
     root = product_root()
     profile = shared_profile()
     os.environ["LINKEE_PROFILE"] = profile
-    os.environ["DATAMIND_PROFILE"] = profile
-    os.environ.setdefault("DATAMIND_DATA_ROOT", str(root / "data" / "datamind"))
+    os.environ["LINKEE_DATA_ROOT"] = str(memory_root())
     os.environ.setdefault("SKILL_EVOLUTION_DATA_DIR", str(root / "data" / "evolution"))
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")

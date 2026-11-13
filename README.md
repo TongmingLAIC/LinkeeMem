@@ -2,9 +2,7 @@
 
 一份共享记忆。WorkBuddy、OpenClaw、DSH、Codex 以及其他能拉起本地 MCP 的智能体，接的是同一个服务、同一份数据。
 
-对话里的事实和偏好、文档、表格、图谱，以及从任务里收出来的技能和常用语，都在这一份里。换一个智能体不用把背景再讲一遍。
-
-数据层是随目录打包的 DataMind，许可证 Apache-2.0，见 `runtime/datamind-mcp/LICENSE`。技能进化跑在同一个进程里，不再另外启动一个记忆服务。
+对话里的事实和偏好、文档、表格、图谱，以及从任务里收出来的技能和常用语，都在这一份 LinKeeMem 里。换一个智能体不用把背景再讲一遍。
 
 ## 共享方式
 
@@ -21,7 +19,7 @@ Windows：
 ```powershell
 cd LinKeeMem
 python -m venv .venv
-.\.venv\Scripts\python -m pip install -e .\runtime\datamind-mcp
+.\.venv\Scripts\python -m pip install -e .
 ```
 
 macOS 和 Linux：
@@ -29,7 +27,7 @@ macOS 和 Linux：
 ```bash
 cd LinKeeMem
 python3 -m venv .venv
-.venv/bin/python -m pip install -e ./runtime/datamind-mcp
+.venv/bin/python -m pip install -e .
 ```
 
 模型密钥放在 MCP 配置的环境变量里，不要写进仓库：
@@ -46,13 +44,15 @@ python3 -m venv .venv
 python scripts/render_mcp_config.py
 ```
 
-生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。不要设置另一个 `DATAMIND_PROFILE`。
+生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。
 
 ## 接入
 
 WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `linkeemem` 这段加进 `%USERPROFILE%\.workbuddy\mcp.json` 的 `mcpServers`。保存后完全退出并重启，在列表里点「信任」。编辑的是 `mcp.json`，不是 `.mcp.json`。
 
 OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台机器上的智能体指向同一个启动脚本：Windows 是 `scripts/run_mcp.ps1`，macOS 和 Linux 是 `scripts/run_mcp.sh`。
+
+再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前召回、遇到可保留事实时写入，并在多步骤任务结束后沉淀技能。
 
 ## 云端
 
@@ -84,9 +84,7 @@ mem.example.com {
 
 支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器上的 `LINKEE_MCP_TOKEN`。令牌放在每个开发者自己的 MCP 配置里，不要写进仓库。
 
-只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。
-
-把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录后，它会在回答前召回，在出现可保留事实时写入，并在多步骤任务结束后沉淀技能。
+只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
 ## 工具
 
@@ -100,11 +98,11 @@ mem.example.com {
 | `evolution_run` | 立刻处理这段对话 |
 | `evolution_status` | 查看 profile、技能数、常用语数、模型是否配好 |
 | `shortcut_list` / `create` / `update` / `delete` | 共享常用语 |
-| `datamind_*` | 文档、表格、图谱和其余数据面，与上面同一份 profile |
+| 文档、表格、图谱工具 | 与记忆同一份数据。名称以工具列表为准，例如 `kb_search` |
 
 `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`skill`。
 
-技能文件写在 `data/evolution/skills/shared/<name>/SKILL.md`。记忆库写在 `data/datamind/`。
+技能文件写在 `data/evolution/skills/shared/<name>/SKILL.md`。记忆、文档、表格和图谱写在 `data/`。
 
 ## 交给别人
 
@@ -116,4 +114,6 @@ mem.example.com {
 python -m unittest discover -s tests -v
 ```
 
-这组测试不启动数据层，也不访问模型。
+这组测试不访问模型。
+
+仓库内部分组件采用 Apache-2.0，许可证文件随目录提供。
