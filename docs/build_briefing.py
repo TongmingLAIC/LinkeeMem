@@ -169,7 +169,7 @@ def build():
     slide = blank(prs)
     title(slide, "两种入口，一套工具", "profile 固定为 shared。智能体名字只写在 agent 字段上，召回时不过滤。")
     card(slide, Inches(0.48), Inches(1.7), Inches(6.0), Inches(4.85), "本地 stdio", [
-        "智能体拉起 scripts/run_mcp.ps1",
+        "Windows 拉起 run_mcp.ps1，macOS 和 Linux 拉起 run_mcp.sh",
         "一行一条 JSON-RPC",
         "数据在这台机器的 LinKeeMem/data/",
         "适合一台机器上的多个智能体",
@@ -190,7 +190,7 @@ def build():
         ("1  环境", "Python 3.11 及以上。在 LinKeeMem 目录创建 .venv。不需要 Node.js，也不需要安装 OpenClaw。"),
         ("2  依赖", "用虚拟环境执行 pip install -e runtime/datamind-mcp。LinKeeMem 自己的代码没有第三方包。"),
         ("3  模型", "默认不填 LINKEE_LLM_*。技能生成把提示词交回智能体，用它自己的模型作答。填了才由服务自己请求。"),
-        ("4  配置", "运行 scripts/render_mcp_config.py，得到带本机绝对路径的 integrations/mcp.json。"),
+        ("4  配置", "运行 scripts/render_mcp_config.py。Windows 写出 powershell 启动，macOS 和 Linux 写出 bash 启动。"),
     ], top=1.62, height=1.15, gap=0.12)
     footer(slide, 4, total)
 
@@ -207,7 +207,7 @@ def build():
     slide = blank(prs)
     title(slide, "智能体如何接入", "配置让它看见工具，技能文件让它知道何时调用。")
     rows(slide, [
-        ("本地", "把 mcp.json 里的 linkeemem 段贴进各框架的 MCP 配置。命令指向同一个 run_mcp.ps1。"),
+        ("本地", "把 mcp.json 里的 linkeemem 段贴进各框架的 MCP 配置。同一台机器指向同一个启动脚本。"),
         ("WorkBuddy", "写入 %USERPROFILE%\\.workbuddy\\mcp.json。完全退出并重启，再在连接器里点信任。"),
         ("云端", "填写 url 为 https://域名/mcp，请求头带 Authorization: Bearer 令牌。"),
         ("技能约定", "把 skills/linkeemem/SKILL.md 放进智能体的技能目录。不放的话，模型经常不会自己调用。"),
@@ -237,7 +237,7 @@ def build():
     title(slide, "请求进来之后")
     steps = [
         ("客户端", "本地 stdio\n或 POST /mcp"),
-        ("入口", "run_mcp.ps1\n或 run_http.sh"),
+        ("入口", "run_mcp.ps1 / run_mcp.sh\n或 run_http.sh"),
         ("linkeemem", "工具层\nprofile=shared"),
         ("数据", "DataMind 记忆\n技能与常用语"),
     ]

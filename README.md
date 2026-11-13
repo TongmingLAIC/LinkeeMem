@@ -14,12 +14,22 @@
 
 ## 安装
 
-需要 Python 3.11 或更高版本。
+需要 Python 3.11 或更高版本。Windows、macOS、Linux 使用同一套代码。
+
+Windows：
 
 ```powershell
 cd LinKeeMem
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .\runtime\datamind-mcp
+```
+
+macOS 和 Linux：
+
+```bash
+cd LinKeeMem
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ./runtime/datamind-mcp
 ```
 
 模型密钥放在 MCP 配置的环境变量里，不要写进仓库：
@@ -30,19 +40,19 @@ python -m venv .venv
 
 这三项留空时，共享记忆的读写仍然可用。技能生成把提示词交回当前智能体，由它自己的模型完成。填了这三项时，服务改为自己请求模型。
 
-在当前机器上生成配置：
+在当前机器上生成配置。Windows 用虚拟环境里的 `python`，macOS 和 Linux 用 `.venv/bin/python`：
 
-```powershell
-.\.venv\Scripts\python scripts\render_mcp_config.py
+```bash
+python scripts/render_mcp_config.py
 ```
 
-生成的 `integrations/mcp.json` 含有本机绝对路径。把其中的 `linkeemem` 段合并进智能体的 MCP 配置，并填上模型地址、密钥和模型名。不要设置另一个 `DATAMIND_PROFILE`。
+生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。不要设置另一个 `DATAMIND_PROFILE`。
 
 ## 接入
 
 WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `linkeemem` 这段加进 `%USERPROFILE%\.workbuddy\mcp.json` 的 `mcpServers`。保存后完全退出并重启，在列表里点「信任」。编辑的是 `mcp.json`，不是 `.mcp.json`。
 
-OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。大家指向同一个 `scripts/run_mcp.ps1`。
+OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台机器上的智能体指向同一个启动脚本：Windows 是 `scripts/run_mcp.ps1`，macOS 和 Linux 是 `scripts/run_mcp.sh`。
 
 ## 云端
 
@@ -102,7 +112,7 @@ mem.example.com {
 
 ## 验证
 
-```powershell
+```bash
 python -m unittest discover -s tests -v
 ```
 
