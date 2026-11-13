@@ -8,7 +8,7 @@ from linkeemem.evolution.memory import user_contents
 
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
 
-KINDS = {"preference", "decision", "workflow", "summary", "skill", "fact"}
+KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
 
@@ -17,7 +17,7 @@ TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆�
 只输出 JSON：
 {"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"]}]}
 
-kind 只能是 fact、preference、decision、workflow、summary、skill。没有可保留的团队记忆时 items 用空数组。
+kind 只能是 fact、preference、decision、workflow、summary、experience、skill。没有可保留的团队记忆时 items 用空数组。
 
 原始记忆：
 """
@@ -276,6 +276,8 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
         "score": score,
         "sessionId": str(metadata.get("sessionKey") or item.get("session_id") or ""),
         "kind": str(item.get("kind") or ""),
+        "id": str(item.get("id") or ""),
+        "name": str(metadata.get("name") or ""),
     }
 
 

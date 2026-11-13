@@ -29,7 +29,7 @@ from .short_term import ShortTermMemory, Turn
 _log = get_logger("memory.service")
 
 Scope = Literal["global", "profile", "session"]
-Kind = Literal["preference", "decision", "workflow", "summary", "skill", "fact"]
+Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
 
 class MemoryService:

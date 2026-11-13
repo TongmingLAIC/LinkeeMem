@@ -226,7 +226,7 @@ class LinKeeMemTests(unittest.TestCase):
 
     def test_agent_model_completes_skill_without_extra_llm(self):
         with tempfile.TemporaryDirectory() as tmp:
-            server, _plane = build(tmp, IdleLLM(), rounds=1)
+            server, plane = build(tmp, IdleLLM(), rounds=1)
             try:
                 started = server.handle(
                     {
@@ -274,7 +274,7 @@ class LinKeeMemTests(unittest.TestCase):
                         },
                     }
                 )
-                self.assertEqual(drafted["result"]["structuredContent"]["step"], "skill")
+                self.assertEqual(drafted["result"]["structuredContent"]["step"], "experience")
                 saved = server.handle(
                     {
                         "jsonrpc": "2.0",
@@ -290,9 +290,18 @@ class LinKeeMemTests(unittest.TestCase):
                     }
                 )
                 outcome = saved["result"]["structuredContent"]
-                self.assertEqual(outcome["outcome"], "skill")
+                self.assertEqual(outcome["outcome"], "experience")
+                self.assertEqual(outcome["status"], "pending")
                 self.assertEqual(outcome["name"], "deploy-service")
                 self.assertIn("先检查环境", outcome["skillMd"])
+                saved_memory = [
+                    arguments
+                    for name, arguments in plane.calls
+                    if name == "lk_memory_save" and arguments.get("kind") == "experience"
+                ]
+                self.assertEqual(len(saved_memory), 1)
+                self.assertIn("先检查环境", saved_memory[0]["content"])
+                self.assertEqual(saved_memory[0]["metadata"]["status"], "pending")
             finally:
                 server.evolution.store.close()
 

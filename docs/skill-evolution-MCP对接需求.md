@@ -1,14 +1,14 @@
 # skill-evolution MCP 化对接需求
 
-这份说明给 skill-evolution 开发团队。LinKeeMem 已经把共享记忆和技能进化放在同一个 MCP 里。skill-evolution 做成 MCP 时，按下面的合同实现，避免和现有 OpenClaw 插件的思路分叉。
+这份说明给 skill-evolution 开发团队。LinKeeMem 已经把共享记忆和经验生成放在同一个 MCP 里。skill-evolution 做成 MCP 时，按下面的合同实现，避免和现有 OpenClaw 插件的思路分叉。
 
-现有插件依赖回合结束钩子、单独的模型配置和技能审批。MCP 版本改为：智能体主动调用工具，模型默认用智能体自己的，技能写入后即可读取。
+现有插件依赖回合结束钩子、单独的模型配置和技能审批。MCP 版本改为：智能体主动调用工具，模型默认用智能体自己的。生成结果称为经验，写入同一份记忆，评测通过后才成为可直接使用的技能。
 
 ## 1. 理想用法
 
 智能体只配一次 MCP，并加载一份技能约定。服务不监听智能体内部会话。智能体在该记的时候自己调用工具。
 
-记忆读写不需要模型。技能生成需要模型时，服务把提示词交回当前智能体，用它正在用的那个模型作答，再把 JSON 交回服务。不为这个 MCP 再配一套 API Key 和模型名。
+记忆读写不需要模型。经验生成需要模型时，服务把提示词交回当前智能体，用它正在用的那个模型作答，再把 JSON 交回服务。不为这个 MCP 再配一套 API Key 和模型名。
 
 一个人的多个智能体、多个人的多个智能体，接入的是同一份库。个人原始记录带 `person`。需要时再收成一份 `layer=team` 的团队记忆。召回团队记忆时不过滤是哪个智能体写的。
 
@@ -44,7 +44,7 @@ evolution_ingest              多步骤任务结束，带 sessionKey 和本轮 m
        evolution_continue        sessionKey 不变，output=模型输出
            │
            ├─ 还要下一步 → 再次 needsModel，重复「作答 → continue」
-           └─ 结束 → outcome 为 skill、shortcut 或 skip
+           └─ 结束 → outcome 为 experience、shortcut 或 skip
 ```
 
 多人要收成团队记忆时，另走一条同样的回路：
@@ -66,23 +66,23 @@ memory_rollup_commit(output)
 
 1. 摘要。
 2. 用摘要去共享记忆检索。检索由服务完成，不占用模型。
-3. 决定写成技能、常用语，或跳过。
-4. 写出正文。
+3. 决定写成经验、常用语，或跳过。
+4. 写出正文。经验写入同一份记忆。
 
-摘要、决策、写正文最多三次模型调用。`action` 为 skip，或 `confidence` 低于 0.5，就结束，不写文件。
+摘要、决策、写正文最多三次模型调用。`action` 为 skip，或 `confidence` 低于 0.5，就结束，不写入。
 
 ## 3. 工具合同
 
 | 工具 | 调用方要给的 | 服务返回的 |
 | --- | --- | --- |
-| `memory_save` | `content`，建议带 `person`。`kind` 为 fact、preference、decision、workflow、summary、skill | 记录 id。默认 `layer=member` |
+| `memory_save` | `content`，建议带 `person`。`kind` 为 fact、preference、decision、workflow、summary、experience、skill | 记录 id。默认 `layer=member` |
 | `memory_recall` | `query`。团队记忆加 `layer=team`。某人的原始记录加 `layer=member` 和 `person` | 命中列表。不传 `layer` 时两类都返回 |
 | `memory_forget` | `id` | 删除结果 |
 | `memory_rollup` | `query` | 有个人记录时返回 `needsModel`、`prompt`、涉及的 `people` |
 | `memory_rollup_commit` | `output`，形状见下 | 写入的团队记忆条数 |
 | `evolution_ingest` | `sessionKey`，`messages` | 未满轮次时 `triggered=false`。满了则 `needsModel` 和第一段 `prompt` |
 | `evolution_run` | 同上 | 不等轮次，直接进入生成 |
-| `evolution_continue` | 同一个 `sessionKey`，`output` 为模型输出的 JSON 字符串 | 下一步 `prompt`，或最终的 skill、shortcut、skip |
+| `evolution_continue` | 同一个 `sessionKey`，`output` 为模型输出的 JSON 字符串 | 下一步 `prompt`，或最终的 experience、shortcut、skip |
 
 `memory_save` 示例：
 
@@ -154,13 +154,13 @@ memory_rollup_commit(output)
 - 触发方式是智能体调用工具，加上技能约定文件。不依赖 `agent_end` 钩子。
 - 数据集固定一份，名字默认 `shared`。智能体名字和人名只写在记录上。召回团队记忆时不过滤智能体。
 - 模型默认用调用方智能体自己的模型，通过 `needsModel` 把提示词交回去。服务只有在显式配置了模型地址、密钥和模型名时，才自己请求模型。
-- 技能写入后即可在共享技能目录读到，路径是 `data/evolution/skills/shared/<name>/SKILL.md`。当前没有审批流。同名技能视为更新。
+- 生成结果称为经验，正文仍是 SKILL.md，写入同一份共享记忆，`kind` 为 `experience`，`status` 为 `pending`。它还不是可直接使用的技能，后续评测通过才转正。同名经验按记忆 id 更新。
 - 常用语进同一份索引，按 id 更新。完全相同的描述不要再插一条。
-- 技能文件不会自动出现在 WorkBuddy、OpenClaw 的技能列表里。返回路径和正文，由智能体或开发者再放到对应框架的技能目录。
+- 待评测经验不会进入 WorkBuddy、OpenClaw 的技能列表。返回记忆 id 和 SKILL.md 正文。评测通过后，才由后续流程把它变成可直接使用的技能。
 - 一个团队一份部署、一个令牌。不同团队不要共用，否则会汇总进同一份团队记忆。
 
-技能还是常用语，沿用现有提示词里的判断：
+经验还是常用语，沿用现有提示词里的判断：
 
-- 技能：有前后依赖的多步骤，并且历史里有相似内容，或本段相似原话不少于 2 条。
+- 经验：有前后依赖的多步骤，并且历史里有相似内容，或本段相似原话不少于 2 条。生成后状态是 pending。
 - 常用语：不是流程，但跨会话次数加本会话重复次数达到阈值。默认阈值是 3。
 - 探索性的第一次任务跳过。

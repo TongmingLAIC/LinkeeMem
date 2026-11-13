@@ -53,7 +53,7 @@ from linkeemem.engine.core.registry import memory_registry
 _log = get_logger("memory.sqlite")
 
 Scope = Literal["global", "profile", "session"]
-Kind = Literal["preference", "decision", "workflow", "summary", "skill", "fact"]
+Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
 
 # ----------------------------------------------------------------- helpers

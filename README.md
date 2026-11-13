@@ -2,7 +2,7 @@
 
 一份共享记忆。WorkBuddy、OpenClaw、DSH、Codex 以及其他能拉起本地 MCP 的智能体，接的是同一个服务、同一份数据。
 
-对话里的事实和偏好、文档、表格、图谱，以及从任务里收出来的技能和常用语，都在这一份 LinKeeMem 里。换一个智能体不用把背景再讲一遍。
+这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体不用把背景再讲一遍。
 
 ## 共享方式
 
@@ -36,7 +36,7 @@ python3 -m venv .venv
 - `LINKEE_LLM_API_KEY`
 - `LINKEE_LLM_MODEL`
 
-这三项留空时，共享记忆的读写仍然可用。技能生成把提示词交回当前智能体，由它自己的模型完成。填了这三项时，服务改为自己请求模型。
+这三项留空时，记忆的读写仍然可用。经验生成把提示词交回当前智能体，由它自己的模型完成。填了这三项时，服务改为自己请求模型。
 
 在当前机器上生成配置。Windows 用虚拟环境里的 `python`，macOS 和 Linux 用 `.venv/bin/python`：
 
@@ -52,11 +52,11 @@ WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `l
 
 OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台机器上的智能体指向同一个启动脚本：Windows 是 `scripts/run_mcp.ps1`，macOS 和 Linux 是 `scripts/run_mcp.sh`。
 
-再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前召回、遇到可保留事实时写入，并在多步骤任务结束后沉淀技能。
+再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前检索、遇到可保留内容时写入，并在多步骤任务结束后把过程收成待评测的经验。
 
 ## 云端
 
-云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的技能进化轮次。
+云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的经验生成轮次。
 
 在服务器上安装依赖后设置令牌并启动。令牌至少 16 个字符。默认只监听本机，由反向代理提供 HTTPS：
 
@@ -86,23 +86,25 @@ mem.example.com {
 
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
-## 工具
+## 记忆里有什么
 
-| 工具 | 作用 |
-| --- | --- |
-| `memory_recall` | 从共享记忆召回，不按智能体过滤 |
-| `memory_save` | 写入事实、偏好、决定或流程 |
-| `memory_forget` | 按 id 删除 |
-| `evolution_ingest` | 提交一轮对话。默认满 3 轮或 16000 字后开始生成 |
-| `evolution_continue` | 把智能体自己的模型输出交回，继续生成 |
-| `evolution_run` | 立刻处理这段对话 |
-| `evolution_status` | 查看 profile、技能数、常用语数、模型是否配好 |
-| `shortcut_list` / `create` / `update` / `delete` | 共享常用语 |
-| 文档、表格、图谱工具 | 与记忆同一份数据。名称以工具列表为准，例如 `kb_search` |
+五块都在同一份 `data/memory` 里，默认 profile 是 `shared`：
 
-`memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`skill`。
+| 内容 | 写入 | 检索 | 位置 |
+| --- | --- | --- | --- |
+| 记忆条目：事实、偏好、决定、流程、摘要 | `memory_save` | `memory_recall` | `storage/shared/memory.db` |
+| 经验：技能形式的 SKILL.md，`status=pending` | `evolution_ingest` 或 `evolution_run` 生成后写入 | `memory_recall`，`kind` 为 `experience` | 同上 |
+| 文档 | `kb_add_text`、`kb_add_file`、`kb_add_path` | `kb_search` | `storage/shared/chroma` |
+| 表格 | `db_import_csv`、`db_import_records`、`db_import_path` | `db_list_tables`、`db_query_sql`、`db_query_nl` | `storage/shared/demo.db` |
+| 图谱 | `graph_upsert_triples`、`graph_add_triples_from_text` | `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse` | `storage/shared/graph.json` |
 
-技能文件写在 `data/evolution/skills/shared/<name>/SKILL.md`。记忆、文档、表格和图谱写在 `data/`。
+服务不会在后台监听对话。智能体加载 `skills/linkeemem/SKILL.md` 后，按约定自己调用这些工具。一次检索要按问题分别调用，`memory_recall` 只查记忆条目和已经生成的经验。
+
+`memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
+
+经验默认在同一 `sessionKey` 满 3 轮或 16000 字后生成。服务没配模型时，返回 `needsModel` 和 `prompt`，智能体用自己的模型只输出 JSON，再调用 `evolution_continue`。评测通过前，经验留在记忆里，还不能当作可直接使用的技能。
+
+常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete`，写在 `data/evolution/evolution.sqlite`。`evolution_status` 查看 profile、经验是否写入同一份记忆、常用语数，以及模型是否已配置。
 
 ## 交给别人
 

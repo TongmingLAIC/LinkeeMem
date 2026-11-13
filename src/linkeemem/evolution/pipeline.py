@@ -111,7 +111,7 @@ class EvolutionService:
     def status(self) -> dict[str, Any]:
         skills, shortcuts = self.settings.capability_flags()
         return {
-            "skills": self.store.count_skills(),
+            "experiences": "memory",
             "shortcuts": self.store.count_shortcuts(),
             "llmConfigured": self.settings.llm_configured,
             "modelMode": "configured" if self.llm.configured else "agent",
@@ -186,8 +186,8 @@ class EvolutionService:
             return self._accept_summary(session_key=session_key, agent_id=agent_id, parsed=parsed, payload=payload)
         if step == "decision":
             return self._accept_decision(session_key=session_key, agent_id=agent_id, parsed=parsed, payload=payload)
-        if step == "skill":
-            result = self._commit_skill(parsed, session_key=session_key, agent_id=agent_id, payload=payload)
+        if step in {"experience", "skill"}:
+            result = self._commit_experience(parsed, session_key=session_key, agent_id=agent_id, payload=payload)
         elif step == "shortcut":
             result = self._commit_shortcut_draft(parsed, session_key=session_key, agent_id=agent_id, payload=payload)
         else:
@@ -216,7 +216,7 @@ class EvolutionService:
             in_session_hits=in_session_hits(raw_query, users),
             history_threshold=self.settings.history_threshold,
             memory_hits=_format_hits(hits),
-            skills=_format_skills(self.store.list_skills(agent_id)),
+            experiences=_format_experiences(hits),
             shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
         )
         return self._ask_model(
@@ -307,7 +307,7 @@ class EvolutionService:
                         in_session_hits=repeated,
                         history_threshold=self.settings.history_threshold,
                         memory_hits=_format_hits(hits),
-                        skills=_format_skills(self.store.list_skills(agent_id)),
+                        experiences=_format_experiences(hits),
                         shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
                     ),
                     max_tokens=512,
@@ -343,11 +343,11 @@ class EvolutionService:
         except (TypeError, ValueError):
             confidence = 0.0
         reason = str(decision.get("reason") or "")
-        if kind not in {"skill", "shortcut"} or action == "skip" or confidence < 0.5:
+        if kind not in {"experience", "skill", "shortcut"} or action == "skip" or confidence < 0.5:
             return {"outcome": "skip", "reason": reason or "不值得生成", "confidence": confidence}
         allow_skills, allow_shortcuts = self.settings.capability_flags()
-        if kind == "skill" and not allow_skills:
-            return {"outcome": "skip", "reason": "当前配置不生成技能"}
+        if kind in {"experience", "skill"} and not allow_skills:
+            return {"outcome": "skip", "reason": "当前配置不生成经验"}
         if kind == "shortcut" and not allow_shortcuts:
             return {"outcome": "skip", "reason": "当前配置不生成常用语"}
         if kind == "shortcut":
@@ -359,7 +359,7 @@ class EvolutionService:
                 raw_query=raw_query,
                 confidence=confidence,
             )
-        return self._skill(
+        return self._experience(
             decision,
             session_key=session_key,
             agent_id=agent_id,
@@ -369,7 +369,7 @@ class EvolutionService:
             confidence=confidence,
         )
 
-    def _skill(
+    def _experience(
         self,
         decision: dict[str, Any],
         *,
@@ -387,15 +387,28 @@ class EvolutionService:
             return self._ask_model(
                 session_key=session_key,
                 agent_id=agent_id,
-                step="skill",
+                step="experience",
                 prompt=prompt,
-                payload={"confidence": confidence},
+                payload={
+                    "confidence": confidence,
+                    "targetId": str(decision.get("targetId") or ""),
+                    "action": str(decision.get("action") or ""),
+                },
             )
         try:
             draft = extract_json(self.llm.complete(prompt, max_tokens=4000))
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
-            return {"outcome": "skip", "reason": f"技能生成失败：{exc}"}
-        return self._commit_skill(draft, session_key=session_key, agent_id=agent_id, payload={"confidence": confidence})
+            return {"outcome": "skip", "reason": f"经验生成失败：{exc}"}
+        return self._commit_experience(
+            draft,
+            session_key=session_key,
+            agent_id=agent_id,
+            payload={
+                "confidence": confidence,
+                "targetId": str(decision.get("targetId") or ""),
+                "action": str(decision.get("action") or ""),
+            },
+        )
 
     def _shortcut(
         self,
@@ -451,33 +464,43 @@ class EvolutionService:
             confidence=confidence,
         )
 
-    def _commit_skill(self, draft: dict[str, Any], *, session_key: str, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _commit_experience(self, draft: dict[str, Any], *, session_key: str, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         content = str(draft.get("skillMd") or "").strip()
         if not content:
-            return {"outcome": "skip", "reason": "技能草稿为空"}
-        title = str(draft.get("name") or "skill")
-        saved = self.store.save_skill(
-            agent_id=agent_id,
-            session_key=session_key,
-            name=title,
-            description=str(draft.get("description") or "")[:500],
-            shortcut=str(draft.get("shortcut") or "")[:200],
+            return {"outcome": "skip", "reason": "经验草稿为空"}
+        title = str(draft.get("name") or "experience")
+        action = str(payload.get("action") or "create")
+        target = str(payload.get("targetId") or "").strip()
+        if action == "update" and target:
+            self.memory.forget(target)
+        saved = self.memory.save_record(
             content=content,
-            scripts=_files(draft.get("scripts")),
-            references=_files(draft.get("references")),
+            kind="experience",
+            scope="profile",
+            session_id=session_key,
+            metadata={
+                "name": title,
+                "description": str(draft.get("description") or "")[:500],
+                "shortcut": str(draft.get("shortcut") or "")[:200],
+                "status": "pending",
+                "form": "skill-md",
+                "sessionKey": session_key,
+                "scripts": _files(draft.get("scripts")),
+                "references": _files(draft.get("references")),
+            },
         )
         try:
             confidence = float(payload.get("confidence") or 0)
         except (TypeError, ValueError):
             confidence = 0.0
         return {
-            "outcome": "skill",
-            "action": saved["action"],
+            "outcome": "experience",
+            "status": "pending",
+            "action": "update" if action == "update" and target else "create",
             "id": saved["id"],
-            "name": saved["name"],
+            "name": title,
             "description": str(draft.get("description") or ""),
             "skillMd": content,
-            "path": saved["path"],
             "confidence": confidence,
         }
 
@@ -554,10 +577,14 @@ def _format_hits(hits: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _format_skills(skills: list[dict[str, Any]]) -> str:
-    if not skills:
+def _format_experiences(hits: list[dict[str, Any]]) -> str:
+    rows = [item for item in hits if item.get("kind") == "experience"]
+    if not rows:
         return "（无）"
-    return "\n".join(f"- {item['id']} {item['name']}: {str(item.get('description') or '')[:160]}" for item in skills)
+    return "\n".join(
+        f"- {item.get('id') or ''} {item.get('name') or ''}: {str(item.get('snippet') or '')[:160]}"
+        for item in rows
+    )
 
 
 def _format_shortcuts(shortcuts: list[dict[str, Any]]) -> str:

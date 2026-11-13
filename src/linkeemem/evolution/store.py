@@ -1,4 +1,4 @@
-"""Local skills and shortcuts. Conversation memory is not stored here."""
+"""Shortcuts live here. Generated experiences are written into shared memory."""
 from __future__ import annotations
 
 import json

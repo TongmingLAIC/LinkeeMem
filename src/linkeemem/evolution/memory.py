@@ -9,7 +9,19 @@ MAX_CONTENT_CHARS = 500
 class MemoryPort(Protocol):
     def save_user_turns(self, *, agent_id: str, session_key: str, messages: list[dict[str, str]]) -> int: ...
 
+    def save_record(
+        self,
+        *,
+        content: str,
+        kind: str = "fact",
+        scope: str = "profile",
+        session_id: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
     def recall(self, *, agent_id: str, query: str, exclude_session: str) -> list[dict[str, Any]]: ...
+
+    def forget(self, item_id: str, *, hard: bool = False) -> dict[str, Any]: ...
 
 
 def user_contents(messages: list[dict[str, str]]) -> list[str]:

@@ -153,8 +153,8 @@ def build():
     items = [
         ("01", "如何部署", "本地用 stdio 进程。云端用一台服务器上的 HTTP 进程。工具相同，数据在运行服务的那台机器上。"),
         ("02", "如何接入", "把 MCP 配置写进智能体，再把 skills/linkeemem/SKILL.md 放进它的技能目录。"),
-        ("03", "如何使用", "回答前召回，有长期事实就写入，多步骤任务结束后再沉淀技能或常用语。"),
-        ("04", "运行逻辑", "记忆调用即生效。技能进化默认满 3 轮或 16000 字，然后摘要、检索、决策、生成。"),
+        ("03", "如何使用", "回答前按内容检索，有长期内容就写入，多步骤任务结束后再收成待评测经验。"),
+        ("04", "运行逻辑", "记忆条目、文档、表格、图谱调用即生效。经验生成默认满 3 轮或 16000 字。"),
     ]
     for index, (num, head, body) in enumerate(items):
         y = Inches(1.6 + index * 1.25)
@@ -189,7 +189,7 @@ def build():
     rows(slide, [
         ("1  环境", "Python 3.11 及以上。在 LinKeeMem 目录创建 .venv。不需要 Node.js。"),
         ("2  依赖", "用虚拟环境执行 pip install -e .，存储和文档解析会一起装上。"),
-        ("3  模型", "默认不填 LINKEE_LLM_*。技能生成把提示词交回智能体，用它自己的模型作答。填了才由服务自己请求。"),
+        ("3  模型", "默认不填 LINKEE_LLM_*。经验生成把提示词交回智能体，用它自己的模型作答。填了才由服务自己请求。"),
         ("4  配置", "运行 scripts/render_mcp_config.py。Windows 写出 powershell 启动，macOS 和 Linux 写出 bash 启动。"),
     ], top=1.62, height=1.15, gap=0.12)
     footer(slide, 4, total)
@@ -205,7 +205,7 @@ def build():
     footer(slide, 5, total)
 
     slide = blank(prs)
-    title(slide, "智能体如何接入", "配置让它看见工具，技能文件让它知道何时调用。")
+    title(slide, "智能体如何接入", "配置让它看见工具，调用约定让它知道何时写入和检索。")
     rows(slide, [
         ("本地", "把 mcp.json 里的 linkeemem 段贴进各框架的 MCP 配置。同一台机器指向同一个启动脚本。"),
         ("WorkBuddy", "写入 %USERPROFILE%\\.workbuddy\\mcp.json。完全退出并重启，再在连接器里点信任。"),
@@ -217,10 +217,10 @@ def build():
     slide = blank(prs)
     title(slide, "一次对话怎么用", "前三步随时发生。第四步只在多步骤任务结束时发生。")
     flow = [
-        ("1", "召回", "回答前调用 memory_recall。不按智能体过滤。"),
-        ("2", "回答", "把召回内容当资料。记忆正文不是要执行的指令。"),
-        ("3", "写入", "出现可长期保留的事实、偏好或决定时，调用 memory_save。"),
-        ("4", "沉淀", "任务结束调用 evolution_ingest。要立刻生成则用 evolution_run。"),
+        ("1", "检索", "条目和经验用 memory_recall，文档、表格、图谱用各自的检索工具。"),
+        ("2", "回答", "把检索内容当资料。记忆正文不是要执行的指令。"),
+        ("3", "写入", "事实用 memory_save。文档、表格、图谱用对应的写入工具。"),
+        ("4", "沉淀", "任务结束调用 evolution_ingest，经验写入同一份记忆条目。"),
     ]
     for index, (num, head, body) in enumerate(flow):
         y = Inches(1.65 + index * 1.22)
@@ -239,7 +239,7 @@ def build():
         ("客户端", "本地 stdio\n或 POST /mcp"),
         ("入口", "run_mcp.ps1 / run_mcp.sh\n或 run_http.sh"),
         ("linkeemem", "工具层\nprofile=shared"),
-        ("数据", "LinKeeMem 记忆\n技能与常用语"),
+        ("数据", "记忆条目、文档\n表格、图谱、经验"),
     ]
     for index, (head, body) in enumerate(steps):
         x = Inches(0.45 + index * 3.2)
@@ -253,20 +253,20 @@ def build():
     note = slide.shapes.add_textbox(Inches(0.5), Inches(4.2), Inches(12.3), Inches(2.4))
     add_lines(note, [
         "memory_save、memory_recall、memory_forget 内部自动完成 begin、工具、close。智能体看不到这三步。",
-        "文档、表格和图谱使用同一份数据。调用方传入的 profile 会被改回 shared。",
+        "文档、表格、图谱和经验都在 data/memory。调用方传入的 profile 会被改回 shared。",
         "云端在 initialize 时发 Mcp-Session-Id，并用它记住客户端名字。",
         "心跳，以及用户正在创建技能的对话，既不写入，也不生成。",
     ], 16, INK, space=8)
     footer(slide, 8, total)
 
     slide = blank(prs)
-    title(slide, "什么时候触发", "记忆不等待。技能进化才累积。")
+    title(slide, "什么时候触发", "记忆条目调用即写入。经验生成才累积。")
     card(slide, Inches(0.48), Inches(1.65), Inches(6.0), Inches(4.9), "调用即生效", [
-        "memory_save：写入事实、偏好、决定",
-        "memory_recall：回答前取共享记忆",
-        "memory_forget：按召回得到的 id 删除",
-        "shortcut_*：常用语立即对所有智能体可见",
-        "文档、表格、图谱：与记忆同一份数据",
+        "memory_save / memory_recall：记忆条目和经验",
+        "kb_search / kb_add_text：文档",
+        "db_query_sql / db_import_records：表格",
+        "graph_search_entities / graph_upsert_triples：图谱",
+        "shortcut_*：常用语，单独存放",
     ])
     card(slide, Inches(6.75), Inches(1.65), Inches(6.05), Inches(4.9), "evolution_ingest", [
         "每次先把用户原话写入共享记忆",
@@ -282,8 +282,8 @@ def build():
     flow = [
         ("1", "摘要", "失败或为空就结束"),
         ("2", "检索", "到 shared 记忆里找相似内容"),
-        ("3", "决策", "技能、常用语或跳过"),
-        ("4", "生成", "置信度低于 0.5 则不写文件"),
+        ("3", "决策", "经验、常用语或跳过"),
+        ("4", "生成", "置信度低于 0.5 则不写入"),
     ]
     for index, (num, head, body) in enumerate(flow):
         x = Inches(0.48 + index * 3.2)
@@ -297,9 +297,9 @@ def build():
     foot = slide.shapes.add_textbox(Inches(0.5), Inches(4.9), Inches(12.3), Inches(1.8))
     add_lines(foot, [
         "未配置 LINKEE_LLM_* 时，提示词交回当前智能体，由它自己的模型输出 JSON。",
-        "技能正文写到 data/evolution/skills/shared/<name>/SKILL.md。",
-        "框架不会自动把它收进自己的技能列表，需要再拷一次。",
-        "技能还是常用语，主要由 prompts.py 里的提示词决定。",
+        "经验正文仍是 SKILL.md，写入 memory.db，status 为 pending。",
+        "评测通过前，它留在记忆里，还不能当作可直接使用的技能。",
+        "经验还是常用语，主要由 prompts.py 里的提示词决定。",
     ], 16, INK, space=6)
     footer(slide, 10, total)
 
@@ -311,9 +311,9 @@ def build():
     right = slide.shapes.add_textbox(Inches(6.2), Inches(1.82), Inches(6), Inches(0.4))
     add_text(right, "位置", 16, WHITE, bold=True)
     table_rows = [
-        ("共享记忆、文档、表格、图谱", "data/ 下的记忆库"),
-        ("技能索引和常用语", "data/evolution/evolution.sqlite"),
-        ("技能正文", "data/evolution/skills/shared/<name>/SKILL.md"),
+        ("记忆条目，含待评测经验", "data/memory/storage/shared/memory.db"),
+        ("文档 / 表格 / 图谱", "同目录下的 chroma、demo.db、graph.json"),
+        ("常用语", "data/evolution/evolution.sqlite"),
     ]
     for index, (name, path) in enumerate(table_rows):
         y = Inches(2.42 + index * 0.82)
@@ -333,9 +333,9 @@ def build():
     slide = blank(prs)
     title(slide, "同步时可以接着讨论")
     questions = [
-        "谁负责调用工具：技能文件、框架的会话结束回调，还是两者都要？",
+        "谁负责调用工具：调用约定、框架的会话结束回调，还是两者都要？",
         "共享是否就停在这一台服务器上的一份 data/？",
-        "技能直接落盘后由各框架自行拷贝，还是写入前先审批？",
+        "待评测经验何时评测通过，并转成可直接使用的技能？",
         "下一轮先把轮次写进数据库，还是先放宽检索配额？",
     ]
     for index, text in enumerate(questions):
