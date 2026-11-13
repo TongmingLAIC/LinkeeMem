@@ -3,14 +3,21 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
+import secrets
+import tempfile
 import sys
 import threading
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from filelock import FileLock
+
+from linkeemem.paths import product_root
 from linkeemem.server import Server
 
 MAX_BODY = 8 * 1024 * 1024
@@ -207,10 +214,39 @@ def origin_key(origin: str) -> str:
     return f"{parsed.scheme.lower()}://{host}{port}"
 
 
-def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
+def load_token(environ: Mapping[str, str]) -> str:
     token = str(environ.get("LINKEE_MCP_TOKEN", "")).strip()
-    if len(token) < 16:
-        raise ValueError("LINKEE_MCP_TOKEN 至少需要 16 个字符")
+    if token:
+        if len(token) < 16:
+            raise ValueError("LINKEE_MCP_TOKEN 至少需要 16 个字符")
+        return token
+    raw_path = str(environ.get("LINKEE_MCP_TOKEN_FILE", "")).strip()
+    path = (Path(raw_path).expanduser() if raw_path else product_root() / "data" / "http" / "mcp_token").resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=10):
+        if path.exists():
+            token = path.read_text(encoding="utf-8").strip()
+            if len(token) < 16:
+                raise ValueError(f"令牌文件无效：{path}；请修复文件或设置 LINKEE_MCP_TOKEN")
+        else:
+            token = secrets.token_urlsafe(32)
+            temporary = None
+            try:
+                # NamedTemporaryFile creates a private file (0600 on POSIX).
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(token + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+    print(f"LinKeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
+    return token
+
+
+def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
     host = str(environ.get("LINKEE_HTTP_HOST", "127.0.0.1")).strip() or "127.0.0.1"
     raw_port = str(environ.get("LINKEE_HTTP_PORT", "8765")).strip() or "8765"
     try:
@@ -224,4 +260,4 @@ def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
         for item in str(environ.get("LINKEE_HTTP_ALLOWED_ORIGINS", "")).split(",")
         if item.strip()
     }
-    return host, port, token, origins
+    return host, port, load_token(environ), origins

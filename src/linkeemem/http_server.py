@@ -77,7 +77,7 @@ def serve(transport: HttpTransport, host: str, port: int) -> None:
 def main() -> None:
     try:
         host, port, token, origins = read_settings(os.environ)
-    except ValueError as exc:
+    except (ValueError, OSError, TimeoutError) as exc:
         print(f"LinKeeMem: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     serve(HttpTransport(build_app(), token, origins), host, port)

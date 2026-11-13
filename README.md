@@ -58,10 +58,9 @@ OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台�
 
 云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的技能进化轮次。
 
-在服务器上安装依赖后设置令牌并启动。令牌至少 16 个字符。默认只监听本机，由反向代理提供 HTTPS：
+在服务器上安装依赖后直接启动。未设置令牌时，首次启动会自动生成随机令牌，保存到项目的 `data/http/mcp_token`，后续启动复用。默认只监听本机，由反向代理提供 HTTPS：
 
 ```bash
-export LINKEE_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export LINKEE_HTTP_HOST=127.0.0.1
 export LINKEE_HTTP_PORT=8765
 export LINKEE_LLM_BASE_URL=https://example.com/v1
@@ -69,6 +68,8 @@ export LINKEE_LLM_API_KEY=
 export LINKEE_LLM_MODEL=
 bash scripts/run_http.sh
 ```
+
+启动日志会显示令牌文件路径，不打印令牌正文。读取文件内容后，将其填入客户端的 `Authorization: Bearer <令牌>`。可用 `LINKEE_MCP_TOKEN_FILE` 指定保存路径；显式设置 `LINKEE_MCP_TOKEN` 时优先使用环境变量（至少 16 个字符），不修改令牌文件。默认文件位于已被 Git 忽略的 `data/` 下。令牌文件损坏时启动会报错，不会自动更换已有令牌。
 
 Windows 上对应的入口是 `scripts/run_http.ps1`。监听地址打印在标准错误上，形式是 `http://127.0.0.1:8765/mcp`。
 
@@ -82,7 +83,7 @@ mem.example.com {
 
 如果浏览器会从别的站点调用，把该站点的 Origin 放进 `LINKEE_HTTP_ALLOWED_ORIGINS`，多个值用逗号分开。`localhost`、`127.0.0.1` 和 `::1` 默认允许。没有 Origin 的本地客户端不受这项限制。请求必须带 `Authorization: Bearer <令牌>`。
 
-支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器上的 `LINKEE_MCP_TOKEN`。令牌放在每个开发者自己的 MCP 配置里，不要写进仓库。
+支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器实际使用的令牌。令牌使用服务端环境变量或令牌文件中的值，放在每个开发者自己的 MCP 配置里，不要写进仓库。
 
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
