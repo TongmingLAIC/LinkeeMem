@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "linkeemem": {
+      "url": "https://your-host/mcp",
+      "headers": {
+        "Authorization": "Bearer <LINKEE_MCP_TOKEN>"
+      }
+    }
+  }
+}

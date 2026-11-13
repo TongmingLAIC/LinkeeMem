@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datamind-mcp-gateway"
+version = "0.2.0"
+description = "Self-contained DataMind data layer with one MCP entry for any agent framework"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["MCP", "DataMind", "agent"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "anthropic>=0.40",
+    "httpx[http2]>=0.27",
+    "pydantic>=2.6",
+    "jsonschema>=4.0",
+    "pydantic-settings>=2.2",
+    "chromadb>=1.0",
+    "rank-bm25>=0.2",
+    "networkx>=3.0",
+    "sqlalchemy>=2.0",
+    "sqlglot>=22",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "python-multipart>=0.0.9",
+    "typer>=0.12",
+    "rich>=13",
+    "anyio>=4.2",
+    "filelock>=3.16",
+    "pypdf>=5.0",
+    "python-docx>=1.1",
+    "python-pptx>=1.0",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+codex = ["openai-codex>=0.163,<0.164"]
+versioning = ["lancedb>=0.40,<0.41", "pylance>=9,<10", "pyarrow>=19"]
+cocoindex = ["lancedb>=0.40,<0.41", "pylance>=9,<10", "pyarrow>=19", "cocoindex>=1.0"]
+dolt = ["pymysql>=1.1", "mysql-connector-python>=9"]
+mysql = ["pymysql>=1.1", "cryptography>=42"]
+postgres = ["psycopg[binary]>=3.1"]
+voyage = ["voyageai>=0.2"]
+huggingface = ["sentence-transformers>=2.5"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+datamind = "datamind.cli:app"
+datamind-mcp = "datamind_mcp_gateway.__main__:main"
+
+[tool.setuptools.packages.find]
+where = [".", "src"]
+include = ["datamind", "datamind.*", "datamind_mcp_gateway", "datamind_mcp_gateway.*"]
+exclude = ["datamind.tests", "datamind.tests.*"]
+
+[tool.setuptools.package-data]
+datamind = [
+    "static/*.html",
+    "static/*.css",
+    "static/*.js",
+    "skills/*/SKILL.md",
+    "skills/*/*.md",
+    "skills/*/*.py",
+    "skills/*/*.yaml",
+    "skills/*/*.yml",
+    "skills/*/*.json",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests", "datamind/tests"]

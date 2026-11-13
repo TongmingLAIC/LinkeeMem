@@ -1,0 +1,312 @@
+"""Local skills and shortcuts. Conversation memory is not stored here."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+def _now() -> int:
+    return int(time.time() * 1000)
+
+
+def safe_skill_name(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:60]
+    if slug:
+        return slug
+    digest = uuid.uuid5(uuid.NAMESPACE_URL, raw or "skill").hex[:8]
+    return f"auto-skill-{digest}"
+
+
+def safe_filename(raw: str) -> str | None:
+    if "/" in raw or "\\" in raw or raw in {"", ".", ".."}:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", raw):
+        return None
+    return raw
+
+
+class EvolutionStore:
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(self.data_dir / "evolution.sqlite", check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS skills (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL,
+              shortcut TEXT NOT NULL DEFAULT '',
+              content TEXT NOT NULL,
+              agent_id TEXT NOT NULL,
+              session_key TEXT NOT NULL,
+              status TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_skills_agent_name ON skills(agent_id, name);
+            CREATE TABLE IF NOT EXISTS pending_generations (
+              session_key TEXT PRIMARY KEY,
+              agent_id TEXT NOT NULL,
+              step TEXT NOT NULL,
+              prompt TEXT NOT NULL,
+              payload TEXT NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS shortcuts (
+              id TEXT PRIMARY KEY,
+              description TEXT NOT NULL,
+              scene_summary TEXT NOT NULL DEFAULT '',
+              tags TEXT NOT NULL DEFAULT '[]',
+              agent_id TEXT NOT NULL,
+              session_key TEXT NOT NULL,
+              status TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+            """
+        )
+
+    def close(self) -> None:
+        self._db.close()
+
+    def save_pending(self, *, session_key: str, agent_id: str, step: str, prompt: str, payload: dict[str, Any]) -> None:
+        now = _now()
+        encoded = json.dumps(payload, ensure_ascii=False)
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO pending_generations (session_key, agent_id, step, prompt, payload, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_key) DO UPDATE SET
+                  agent_id = excluded.agent_id,
+                  step = excluded.step,
+                  prompt = excluded.prompt,
+                  payload = excluded.payload,
+                  updated_at = excluded.updated_at
+                """,
+                (session_key, agent_id, step, prompt, encoded, now),
+            )
+            self._db.commit()
+
+    def load_pending(self, session_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT session_key, agent_id, step, prompt, payload FROM pending_generations WHERE session_key = ?",
+                (session_key,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "session_key": row["session_key"],
+            "agent_id": row["agent_id"],
+            "step": row["step"],
+            "prompt": row["prompt"],
+            "payload": json.loads(row["payload"]),
+        }
+
+    def delete_pending(self, session_key: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM pending_generations WHERE session_key = ?", (session_key,))
+            self._db.commit()
+
+    def count_skills(self) -> int:
+        return self._count("skills")
+
+    def count_shortcuts(self) -> int:
+        return self._count("shortcuts")
+
+    def _count(self, table: str) -> int:
+        with self._lock:
+            row = self._db.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE status = 'active'").fetchone()
+        return int(row["n"])
+
+    def list_skills(self, agent_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT id, name, description FROM skills
+                WHERE agent_id = ? AND status = 'active'
+                ORDER BY updated_at DESC LIMIT ?
+                """,
+                (agent_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_skill_by_name(self, agent_id: str, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM skills WHERE agent_id = ? AND name = ? AND status = 'active'",
+                (agent_id, name),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_skill(
+        self,
+        *,
+        agent_id: str,
+        session_key: str,
+        name: str,
+        description: str,
+        shortcut: str,
+        content: str,
+        scripts: list[dict[str, str]],
+        references: list[dict[str, str]],
+    ) -> dict[str, Any]:
+        skill_name = safe_skill_name(name)
+        now = _now()
+        existing = self.get_skill_by_name(agent_id, skill_name)
+        skill_id = existing["id"] if existing else uuid.uuid4().hex
+        action = "update" if existing else "create"
+        with self._lock:
+            if existing:
+                self._db.execute(
+                    """
+                    UPDATE skills
+                    SET description = ?, shortcut = ?, content = ?, session_key = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (description, shortcut, content, session_key, now, skill_id),
+                )
+            else:
+                self._db.execute(
+                    """
+                    INSERT INTO skills (
+                      id, name, description, shortcut, content, agent_id, session_key, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                    """,
+                    (skill_id, skill_name, description, shortcut, content, agent_id, session_key, now, now),
+                )
+            self._db.commit()
+        directory = self._write_files(agent_id, skill_name, content, scripts, references)
+        return {
+            "id": skill_id,
+            "name": skill_name,
+            "action": action,
+            "path": str(directory / "SKILL.md"),
+        }
+
+    def _write_files(
+        self,
+        agent_id: str,
+        name: str,
+        content: str,
+        scripts: list[dict[str, str]],
+        references: list[dict[str, str]],
+    ) -> Path:
+        agent = re.sub(r"[^A-Za-z0-9._-]+", "-", agent_id).strip("-") or "main"
+        directory = self.data_dir / "skills" / agent / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "SKILL.md").write_text(content, encoding="utf-8")
+        self._write_support(directory / "scripts", scripts)
+        self._write_support(directory / "references", references)
+        return directory
+
+    def _write_support(self, directory: Path, files: list[dict[str, str]]) -> None:
+        wrote = False
+        for item in files:
+            filename = safe_filename(str(item.get("filename") or ""))
+            body = item.get("content")
+            if not filename or not isinstance(body, str) or not body:
+                continue
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / filename).write_text(body, encoding="utf-8")
+            wrote = True
+        if not wrote and directory.exists():
+            return
+
+    def list_shortcuts(self, agent_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                """
+                SELECT id, description, scene_summary, tags, agent_id, status, created_at, updated_at
+                FROM shortcuts
+                WHERE agent_id = ? AND status = 'active'
+                ORDER BY updated_at DESC LIMIT ?
+                """,
+                (agent_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_shortcut(self, agent_id: str, description: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                """
+                SELECT * FROM shortcuts
+                WHERE agent_id = ? AND description = ? AND status = 'active'
+                """,
+                (agent_id, description.strip()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_shortcut(
+        self,
+        *,
+        agent_id: str,
+        session_key: str,
+        description: str,
+        scene_summary: str = "",
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        text = description.strip()
+        existing = self.find_shortcut(agent_id, text)
+        if existing:
+            return {"id": existing["id"], "description": existing["description"], "created": False}
+        now = _now()
+        shortcut_id = uuid.uuid4().hex
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO shortcuts (
+                  id, description, scene_summary, tags, agent_id, session_key, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                """,
+                (
+                    shortcut_id,
+                    text,
+                    scene_summary,
+                    json.dumps(tags or [], ensure_ascii=False),
+                    agent_id,
+                    session_key,
+                    now,
+                    now,
+                ),
+            )
+            self._db.commit()
+        return {"id": shortcut_id, "description": text, "created": True}
+
+    def update_shortcut(self, shortcut_id: str, *, description: str | None = None, scene_summary: str | None = None) -> bool:
+        fields: list[str] = []
+        values: list[Any] = []
+        if description is not None:
+            fields.append("description = ?")
+            values.append(description.strip())
+        if scene_summary is not None:
+            fields.append("scene_summary = ?")
+            values.append(scene_summary)
+        if not fields:
+            return False
+        fields.append("updated_at = ?")
+        values.append(_now())
+        values.append(shortcut_id)
+        with self._lock:
+            cursor = self._db.execute(
+                f"UPDATE shortcuts SET {', '.join(fields)} WHERE id = ? AND status = 'active'",
+                values,
+            )
+            self._db.commit()
+        return cursor.rowcount > 0
+
+    def delete_shortcut(self, shortcut_id: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM shortcuts WHERE id = ?", (shortcut_id,))
+            self._db.commit()
+        return cursor.rowcount > 0
