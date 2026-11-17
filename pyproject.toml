@@ -11,6 +11,7 @@ readme = "README.md"
 keywords = ["MCP", "memory", "LinKeeMem"]
 dependencies = [
     "anthropic>=0.40",
+    "mcp==2.3.0",
     "httpx[http2]>=0.27",
     "pydantic>=2.6",
     "jsonschema>=4.0",

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
 
 from linkeemem.evolution.config import load_settings
@@ -176,56 +175,15 @@ class Server:
         self.memory = memory
         self.plane = plane
         self.profile = profile
-        self.client_name = "agent"
 
-    def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
-        request_id = message.get("id")
-        if request_id is None:
-            return None
-        method = message.get("method")
-        params = message.get("params") if isinstance(message.get("params"), dict) else {}
-        try:
-            if method == "initialize":
-                info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
-                name = str(info.get("name") or "").strip()
-                if name:
-                    self.client_name = name[:80]
-                result: Any = {
-                    "protocolVersion": params.get("protocolVersion", "2025-06-18"),
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "linkeemem", "version": "0.1.0"},
-                    "instructions": INSTRUCTIONS,
-                }
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                extras = []
-                for tool in self.plane.tool_definitions():
-                    public = self._public_tool(tool)
-                    if public["name"] in TOOLS:
-                        continue
-                    extras.append(public)
-                result = {"tools": [*TOOLS.values(), *extras]}
-            elif method == "tools/call":
-                value = self._call(str(params.get("name") or ""), params.get("arguments") or {})
-                result = {
-                    "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
-                    "structuredContent": value,
-                }
-            else:
-                return {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "error": {"code": -32601, "message": "Method not found"},
-                }
-        except Exception as exc:
-            result = {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}
-        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+    def tool_definitions(self) -> list[dict[str, Any]]:
+        extras = [self._public_tool(tool) for tool in self.plane.tool_definitions()]
+        return [*TOOLS.values(), *(tool for tool in extras if tool["name"] not in TOOLS)]
 
-    def _call(self, name: str, arguments: Any) -> dict[str, Any]:
+    def call_tool(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
         if not isinstance(arguments, dict):
             raise ValueError("arguments 必须是对象")
-        token = current_agent.set(self._agent(arguments))
+        token = current_agent.set(self._agent(arguments, caller))
         try:
             if name in TOOLS:
                 return self._local(name, arguments)
@@ -256,8 +214,8 @@ class Server:
         prefixed = _INTERNAL_PREFIX + name
         return prefixed if prefixed in names else ""
 
-    def _agent(self, arguments: dict[str, Any]) -> str:
-        raw = arguments.get("agent") or arguments.get("agentId") or self.client_name
+    def _agent(self, arguments: dict[str, Any], caller: str) -> str:
+        raw = arguments.get("agent") or arguments.get("agentId") or caller
         return str(raw).strip()[:80] or SHARED_AGENT
 
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -385,24 +343,14 @@ def build_app() -> Server:
 
 
 def main() -> None:
-    prepare_environment()
-    server = build_app()
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError as exc:
-            response: dict[str, Any] | None = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": str(exc)},
-            }
-        else:
-            response = server.handle(message) if isinstance(message, dict) else {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32600, "message": "Invalid request"},
-            }
-        if response is not None:
-            print(json.dumps(response, ensure_ascii=False), flush=True)
+    from linkeemem.mcp_adapter import create_server, run_stdio
+
+    app = build_app()
+    try:
+        run_stdio(create_server("linkeemem", "0.1.0", INSTRUCTIONS, app.tool_definitions, app.call_tool))
+    finally:
+        app.evolution.store.close()
+
+
+if __name__ == "__main__":
+    main()

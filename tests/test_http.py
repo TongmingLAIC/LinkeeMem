@@ -1,146 +1,155 @@
-"""HTTP transport shares one process and keeps each client's name."""
+"""Exercise both protocol revisions on the SDK's HTTP app."""
 from __future__ import annotations
 
-import json
 import contextlib
 import io
 import os
-import tempfile
-from concurrent.futures import ThreadPoolExecutor
 import sys
-import threading
+import tempfile
 import unittest
-from http.client import HTTPConnection
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linkeemem.http_server import Handler, LinKeeHTTPServer
-from linkeemem.http_transport import HttpTransport, read_settings
+from linkeemem.http_server import create_http_app
+from linkeemem.http_transport import read_settings
 from test_linkeemem import build
 
 TOKEN = "test-token-0123456789"
+MODERN = "2026-07-28"
+LEGACY = "2025-06-18"
 
 
-def post(transport, payload, *, session="", accept="application/json, text/event-stream", token=TOKEN, origin=""):
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    headers = {
-        "authorization": f"Bearer {token}",
-        "content-type": "application/json",
-        "accept": accept,
-        "content-length": str(len(raw)),
+def legacy(name):
+    return {"protocolVersion": LEGACY, "capabilities": {}, "clientInfo": {"name": name, "version": "1"}}
+
+
+def modern(caller, **params):
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {},
     }
+    if caller is not None:
+        meta["io.modelcontextprotocol/clientInfo"] = {"name": caller, "version": "1"}
+    return {**params, "_meta": meta}
+
+
+def post(client, method, params=None, *, protocol=None, session=None, token=TOKEN, origin=None, request_id=1):
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    if protocol:
+        headers.update({"MCP-Protocol-Version": protocol, "Mcp-Method": method})
+        if method == "tools/call":
+            headers["Mcp-Name"] = params["name"]
     if session:
-        headers["mcp-session-id"] = session
+        headers["Mcp-Session-Id"] = session
     if origin:
-        headers["origin"] = origin
-    return transport.handle("POST", "/mcp", headers, raw)
+        headers["Origin"] = origin
+    message = {"jsonrpc": "2.0", "method": method}
+    if request_id is not None:
+        message["id"] = request_id
+    if params is not None:
+        message["params"] = params
+    return client.post("/mcp", headers=headers, json=message)
 
 
-def decode(response):
-    kind = response.headers.get("Content-Type", "")
-    text = response.body.decode("utf-8")
-    if kind.startswith("text/event-stream"):
-        data = next(line[6:] for line in text.splitlines() if line.startswith("data: "))
-        return json.loads(data)
-    return json.loads(text) if text else None
-
-
-def initialize(name):
-    return {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": name},
-        },
-    }
+@contextlib.contextmanager
+def http_client(origins=(), token=TOKEN):
+    with tempfile.TemporaryDirectory() as directory:
+        server, plane = build(directory)
+        try:
+            with TestClient(create_http_app(server, token, set(origins))) as client:
+                yield client, plane
+        finally:
+            server.evolution.store.close()
 
 
 class HttpTransportTests(unittest.TestCase):
     def test_health_is_open_and_tools_require_the_token(self):
-        with tempfile_server() as (transport, _plane):
-            health = transport.handle("GET", "/health", {}, b"")
-            self.assertEqual(health.status, 200)
-            self.assertEqual(decode(health), {"ok": True})
-            denied = post(transport, initialize("WorkBuddy"), token="wrong-token-0123456789")
-            self.assertEqual(denied.status, 401)
-            blocked = post(transport, initialize("WorkBuddy"), origin="https://evil.example")
-            self.assertEqual(blocked.status, 403)
+        with http_client() as (client, _plane):
+            health = client.get("/health")
+            self.assertEqual(health.status_code, 200)
+            self.assertEqual(health.json(), {"ok": True})
+            denied = post(client, "initialize", legacy("WorkBuddy"), token="wrong-token-0123456789")
+            self.assertEqual(denied.status_code, 401)
+            self.assertEqual(denied.headers["WWW-Authenticate"], "Bearer")
+            blocked = post(client, "initialize", legacy("WorkBuddy"), origin="https://evil.example")
+            self.assertEqual(blocked.status_code, 403)
 
-    def test_two_clients_keep_their_own_names(self):
-        with tempfile_server() as (transport, plane):
-            first = post(transport, initialize("WorkBuddy"))
-            second = post(transport, initialize("OpenClaw"))
-            self.assertEqual(first.status, 200)
-            workbuddy = first.headers["Mcp-Session-Id"]
-            openclaw = second.headers["Mcp-Session-Id"]
-            self.assertNotEqual(workbuddy, openclaw)
-            missing = post(
-                transport,
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-            )
-            self.assertEqual(missing.status, 404)
-            for session, content in ((workbuddy, "来自 WorkBuddy"), (openclaw, "来自 OpenClaw")):
+    def test_legacy_clients_keep_their_own_names(self):
+        with http_client() as (client, plane):
+            sessions = {}
+            for name in ("WorkBuddy", "OpenClaw"):
+                response = post(client, "initialize", legacy(name))
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["result"]["protocolVersion"], LEGACY)
+                sessions[name] = response.headers["Mcp-Session-Id"]
+                notice = post(client, "notifications/initialized", session=sessions[name], request_id=None)
+                self.assertEqual(notice.status_code, 202)
+                self.assertEqual(notice.content, b"")
+            self.assertNotEqual(*sessions.values())
+            self.assertEqual(post(client, "tools/list").status_code, 400)
+            for name, session in sessions.items():
+                self.assertEqual(post(client, "tools/list", session=session).status_code, 200)
                 saved = post(
-                    transport,
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {"name": "memory_save", "arguments": {"content": content}},
-                    },
-                    session=session,
+                    client, "tools/call", {"name": "memory_save", "arguments": {"content": name}}, session=session,
                 )
-                self.assertEqual(saved.status, 200, decode(saved))
-            writes = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
-            self.assertEqual([item["metadata"]["agent"] for item in writes], ["WorkBuddy", "OpenClaw"])
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertIn("structuredContent", saved.json()["result"])
+            writes = [args for name, args in plane.calls if name == "lk_memory_save"]
+            self.assertEqual([item["metadata"]["agent"] for item in writes], list(sessions))
             self.assertTrue(all(item["profile"] == "shared" for item in writes))
-            notice = post(
-                transport,
-                {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                session=workbuddy,
-            )
-            self.assertEqual(notice.status, 202)
-            self.assertEqual(notice.body, b"")
-            removed = transport.handle(
-                "DELETE",
-                "/mcp",
-                {"authorization": f"Bearer {TOKEN}", "mcp-session-id": workbuddy},
-                b"",
-            )
-            self.assertEqual(removed.status, 204)
-            gone = post(transport, {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}, session=workbuddy)
-            self.assertEqual(gone.status, 404)
 
-    def test_event_stream_and_remote_origin(self):
-        with tempfile_server(origins={"https://mem.example.com"}) as (transport, _plane):
-            response = post(
-                transport,
-                initialize("Cursor"),
-                accept="text/event-stream",
-                origin="https://mem.example.com",
-            )
-            self.assertEqual(response.status, 200)
-            self.assertTrue(response.headers["Content-Type"].startswith("text/event-stream"))
-            self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://mem.example.com")
-            self.assertEqual(decode(response)["result"]["serverInfo"]["name"], "linkeemem")
-            rejected = transport.handle(
-                "POST",
-                "/mcp",
-                {
-                    "authorization": f"Bearer {TOKEN}",
-                    "content-type": "application/json",
-                    "accept": "application/json",
-                    "content-length": "2",
-                    "mcp-protocol-version": "1999-01-01",
-                },
-                b"{}",
-            )
-            self.assertEqual(rejected.status, 400)
+            headers = {"Authorization": f"Bearer {TOKEN}", "Mcp-Session-Id": sessions["WorkBuddy"]}
+            self.assertIn(client.delete("/mcp", headers=headers).status_code, (200, 204))
+            self.assertEqual(post(client, "tools/list", session=sessions["WorkBuddy"]).status_code, 404)
+
+    def test_modern_requests_need_no_session_and_keep_concurrent_callers_separate(self):
+        with http_client() as (client, plane):
+            listed = post(client, "tools/list", modern(None), protocol=MODERN)
+            self.assertEqual(listed.status_code, 200, listed.text)
+            self.assertNotIn("Mcp-Session-Id", listed.headers)
+            tools = listed.json()["result"]
+            self.assertEqual(tools["resultType"], "complete")
+            self.assertIn("ttlMs", tools)
+            self.assertIn("cacheScope", tools)
+            self.assertIn("memory_save", {tool["name"] for tool in tools["tools"]})
+            discovered = post(client, "server/discover", modern(None), protocol=MODERN)
+            self.assertEqual(discovered.status_code, 200, discovered.text)
+
+            def save(name):
+                arguments = {"content": name}
+                if name == "override":
+                    arguments["agentId"] = "manual"
+                params = modern(name, name="memory_save", arguments=arguments)
+                response = post(client, "tools/call", params, protocol=MODERN)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["result"]["resultType"], "complete")
+                self.assertNotIn("Mcp-Session-Id", response.headers)
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(save, ["WorkBuddy", "OpenClaw", "override"]))
+            writes = {item["content"]: item["metadata"]["agent"] for item in plane.saved}
+            self.assertEqual(writes, {"WorkBuddy": "WorkBuddy", "OpenClaw": "OpenClaw", "override": "manual"})
+            recall = post(client, "tools/call", modern(None, name="memory_recall", arguments={"query": "WorkBuddy"}), protocol=MODERN)
+            self.assertEqual(recall.status_code, 200, recall.text)
+            self.assertTrue(recall.json()["result"]["structuredContent"]["results"])
+
+    def test_remote_origin_and_protocol_validation(self):
+        origin = "https://mem.example.com"
+        with http_client(origins={origin}) as (client, _plane):
+            response = client.options("/mcp", headers={"Origin": origin})
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response.headers["Access-Control-Allow-Origin"], origin)
+            self.assertIn("Mcp-Name", response.headers["Access-Control-Allow-Headers"])
+            authorized = post(client, "tools/list", modern(None), protocol=MODERN, origin=origin)
+            self.assertEqual(authorized.headers["Access-Control-Allow-Origin"], origin)
+            mismatch = post(client, "tools/list", modern(None), protocol="1999-01-01")
+            self.assertEqual(mismatch.status_code, 400, mismatch.text)
+            self.assertEqual(mismatch.json()["error"]["code"], -32020)
 
     def test_settings_reject_a_short_token(self):
         with self.assertRaises(ValueError):
@@ -148,8 +157,7 @@ class HttpTransportTests(unittest.TestCase):
         host, port, token, origins = read_settings(
             {"LINKEE_MCP_TOKEN": TOKEN, "LINKEE_HTTP_ALLOWED_ORIGINS": "https://mem.example.com"}
         )
-        self.assertEqual((host, port, token), ("127.0.0.1", 8765, TOKEN))
-        self.assertEqual(origins, {"https://mem.example.com"})
+        self.assertEqual((host, port, token, origins), ("127.0.0.1", 8765, TOKEN, {"https://mem.example.com"}))
 
 
 class TokenSettingsTests(unittest.TestCase):
@@ -166,10 +174,9 @@ class TokenSettingsTests(unittest.TestCase):
             self.assertNotIn(token, log.getvalue())
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            with tempfile_server() as (transport, _plane):
-                transport.token = token
-                self.assertEqual(post(transport, initialize("client"), token=token).status, 200)
-                self.assertEqual(post(transport, initialize("client"), token=TOKEN).status, 401)
+            with http_client(token=token) as (client, _plane):
+                self.assertEqual(post(client, "initialize", legacy("client"), token=token).status_code, 200)
+                self.assertEqual(post(client, "initialize", legacy("client"), token=TOKEN).status_code, 401)
 
     def test_environment_overrides_file_without_writing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -208,45 +215,6 @@ class TokenSettingsTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(read_settings({})[2], path.read_text().strip())
 
-
-class HttpServerTests(unittest.TestCase):
-    def test_socket_health(self):
-        with tempfile_server() as (transport, _plane):
-            httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
-            httpd.transport = transport
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
-            try:
-                port = httpd.server_address[1]
-                connection = HTTPConnection("127.0.0.1", port, timeout=5)
-                connection.request("GET", "/health")
-                response = connection.getresponse()
-                self.assertEqual(response.status, 200)
-                self.assertEqual(json.loads(response.read()), {"ok": True})
-                connection.close()
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
-                thread.join(timeout=5)
-
-
-class tempfile_server:
-    def __init__(self, origins=None):
-        self.origins = origins or set()
-        self.stack = None
-
-    def __enter__(self):
-        import tempfile
-
-        self.stack = tempfile.TemporaryDirectory()
-        directory = self.stack.__enter__()
-        server, plane = build(directory)
-        self.server = server
-        return HttpTransport(server, TOKEN, set(self.origins)), plane
-
-    def __exit__(self, exc_type, exc, tb):
-        self.server.evolution.store.close()
-        return self.stack.__exit__(exc_type, exc, tb)
 
 
 if __name__ == "__main__":

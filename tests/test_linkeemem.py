@@ -96,48 +96,15 @@ class LinKeeMemTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
             try:
-                server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {"clientInfo": {"name": "WorkBuddy"}},
-                    }
-                )
-                server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {"name": "memory_save", "arguments": {"content": "周一开会", "kind": "preference"}},
-                    }
-                )
-                server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "memory_save",
-                            "arguments": {"content": "发布前先跑迁移", "kind": "decision", "agent": "OpenClaw"},
-                        },
-                    }
-                )
+                server.call_tool("memory_save", {"content": "周一开会", "kind": "preference"}, caller="WorkBuddy")
+                server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision", "agent": "OpenClaw"})
                 saves = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
                 begins = [arguments for name, arguments in plane.calls if name == "lk_operation_begin"]
                 self.assertEqual([item["profile"] for item in begins], ["shared", "shared"])
                 self.assertEqual(saves[0]["metadata"]["agent"], "WorkBuddy")
                 self.assertEqual(saves[1]["metadata"]["agent"], "OpenClaw")
                 self.assertTrue(all(item["profile"] == "shared" for item in saves))
-                recalled = server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "tools/call",
-                        "params": {"name": "memory_recall", "arguments": {"query": "发布"}},
-                    }
-                )
-                body = recalled["result"]["structuredContent"]
+                body = server.call_tool("memory_recall", {"query": "发布"})
                 self.assertEqual(body["profile"], "shared")
                 self.assertEqual(body["results"][0]["agent"], "WorkBuddy")
                 recall_args = [arguments for name, arguments in plane.calls if name == "lk_memory_recall"][-1]
@@ -149,23 +116,13 @@ class LinKeeMemTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
             try:
-                listed = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
-                names = {tool["name"] for tool in listed["result"]["tools"]}
+                listed = server.tool_definitions()
+                names = {tool["name"] for tool in listed}
                 self.assertIn("memory_recall", names)
                 self.assertIn("evolution_ingest", names)
                 self.assertIn("kb_search", names)
                 self.assertNotIn("lk_kb_search", names)
-                server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "kb_search",
-                            "arguments": {"operation_id": "op", "profile": "workbuddy-only", "query": "制度"},
-                        },
-                    }
-                )
+                server.call_tool("kb_search", {"operation_id": "op", "profile": "workbuddy-only", "query": "制度"})
                 self.assertEqual(plane.calls[-1][0], "lk_kb_search")
                 self.assertEqual(plane.calls[-1][1]["profile"], "shared")
             finally:
@@ -181,46 +138,22 @@ class LinKeeMemTests(unittest.TestCase):
             )
             server, plane = build(tmp, llm, rounds=1)
             try:
-                result = server.handle(
+                result = server.call_tool(
+                    "evolution_ingest",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "evolution_ingest",
-                            "arguments": {
-                                "sessionKey": "s1",
-                                "agentId": "WorkBuddy",
-                                "messages": [{"role": "user", "content": "帮我部署"}],
-                            },
-                        },
-                    }
+                        "sessionKey": "s1",
+                        "agentId": "WorkBuddy",
+                        "messages": [{"role": "user", "content": "帮我部署"}],
+                    },
                 )
-                self.assertTrue(result["result"]["structuredContent"]["triggered"])
+                self.assertTrue(result["triggered"])
                 saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
                 self.assertEqual(saved[0]["profile"], "shared")
                 self.assertEqual(saved[0]["metadata"]["agent"], "WorkBuddy")
-                created = server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "shortcut_create",
-                            "arguments": {"description": "今天天气怎么样"},
-                        },
-                    }
-                )
-                self.assertTrue(created["result"]["structuredContent"]["created"])
-                listed = server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {"name": "shortcut_list", "arguments": {}},
-                    }
-                )
-                self.assertEqual(listed["result"]["structuredContent"]["total"], 1)
+                created = server.call_tool("shortcut_create", {"description": "今天天气怎么样"})
+                self.assertTrue(created["created"])
+                listed = server.call_tool("shortcut_list", {})
+                self.assertEqual(listed["total"], 1)
             finally:
                 server.evolution.store.close()
 
@@ -228,68 +161,38 @@ class LinKeeMemTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             server, _plane = build(tmp, IdleLLM(), rounds=1)
             try:
-                started = server.handle(
+                body = server.call_tool(
+                    "evolution_run",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "evolution_run",
-                            "arguments": {
-                                "sessionKey": "s1",
-                                "messages": [{"role": "user", "content": "帮我部署服务"}],
-                            },
-                        },
-                    }
+                        "sessionKey": "s1",
+                        "messages": [{"role": "user", "content": "帮我部署服务"}],
+                    },
                 )
-                body = started["result"]["structuredContent"]
                 self.assertTrue(body["needsModel"])
                 self.assertEqual(body["step"], "summary")
-                decided = server.handle(
+                decided = server.call_tool(
+                    "evolution_continue",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "evolution_continue",
-                            "arguments": {
-                                "sessionKey": "s1",
-                                "output": '{"summary":"部署服务","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
-                            },
-                        },
-                    }
+                        "sessionKey": "s1",
+                        "output": '{"summary":"部署服务","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
+                    },
                 )
-                self.assertEqual(decided["result"]["structuredContent"]["step"], "decision")
-                drafted = server.handle(
+                self.assertEqual(decided["step"], "decision")
+                drafted = server.call_tool(
+                    "evolution_continue",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "evolution_continue",
-                            "arguments": {
-                                "sessionKey": "s1",
-                                "output": '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
-                            },
-                        },
-                    }
+                        "sessionKey": "s1",
+                        "output": '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
+                    },
                 )
-                self.assertEqual(drafted["result"]["structuredContent"]["step"], "skill")
-                saved = server.handle(
+                self.assertEqual(drafted["step"], "skill")
+                outcome = server.call_tool(
+                    "evolution_continue",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "evolution_continue",
-                            "arguments": {
-                                "sessionKey": "s1",
-                                "output": '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
-                            },
-                        },
-                    }
+                        "sessionKey": "s1",
+                        "output": '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                    },
                 )
-                outcome = saved["result"]["structuredContent"]
                 self.assertEqual(outcome["outcome"], "skill")
                 self.assertEqual(outcome["name"], "deploy-service")
                 self.assertIn("先检查环境", outcome["skillMd"])
@@ -301,52 +204,20 @@ class LinKeeMemTests(unittest.TestCase):
             server, plane = build(tmp)
             try:
                 for person, content in (("张三", "发布前先跑迁移"), ("李四", "发布窗口定在周二")):
-                    server.handle(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "method": "tools/call",
-                            "params": {
-                                "name": "memory_save",
-                                "arguments": {"content": content, "person": person, "kind": "decision"},
-                            },
-                        }
-                    )
-                rolled = server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/call",
-                        "params": {"name": "memory_rollup", "arguments": {"query": "发布"}},
-                    }
-                )
-                body = rolled["result"]["structuredContent"]
+                    server.call_tool("memory_save", {"content": content, "person": person, "kind": "decision"})
+                body = server.call_tool("memory_rollup", {"query": "发布"})
                 self.assertTrue(body["needsModel"])
                 self.assertEqual(body["people"], ["张三", "李四"])
                 self.assertIn("发布前先跑迁移", body["prompt"])
-                committed = server.handle(
+                committed = server.call_tool(
+                    "memory_rollup_commit",
                     {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "memory_rollup_commit",
-                            "arguments": {
-                                "output": '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","people":["张三","李四"]}]}',
-                            },
-                        },
-                    }
+                        "output": '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","people":["张三","李四"]}]}',
+                    },
                 )
-                self.assertEqual(committed["result"]["structuredContent"]["count"], 1)
-                team = server.handle(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "tools/call",
-                        "params": {"name": "memory_recall", "arguments": {"query": "发布", "layer": "team"}},
-                    }
-                )
-                results = team["result"]["structuredContent"]["results"]
+                self.assertEqual(committed["count"], 1)
+                team = server.call_tool("memory_recall", {"query": "发布", "layer": "team"})
+                results = team["results"]
                 self.assertEqual(len(results), 1)
                 self.assertEqual(results[0]["layer"], "team")
                 self.assertEqual(results[0]["content"], "发布前先跑迁移，窗口定在周二")

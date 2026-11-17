@@ -1,77 +1,27 @@
-"""云端入口。一个进程监听 HTTP，工具处理与本地 stdio 相同。"""
+"""Cloud entry point for the shared MCP tools."""
 from __future__ import annotations
 
 import os
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
 
-from linkeemem.http_transport import MAX_BODY, HttpTransport, read_settings
-from linkeemem.server import build_app
+import uvicorn
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
-
-class LinKeeHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
-    daemon_threads = True
-    transport: HttpTransport
+from linkeemem.http_transport import MAX_BODY, HttpAccess, read_settings
+from linkeemem.mcp_adapter import create_server, streamable_http_app
+from linkeemem.server import INSTRUCTIONS, Server, build_app
 
 
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    server: LinKeeHTTPServer
-
-    def do_GET(self) -> None:
-        self._serve()
-
-    def do_POST(self) -> None:
-        self._serve()
-
-    def do_DELETE(self) -> None:
-        self._serve()
-
-    def do_OPTIONS(self) -> None:
-        self._serve()
-
-    def _serve(self) -> None:
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = -1
-        if length > MAX_BODY:
-            self.close_connection = True
-            body = b""
-        elif length > 0:
-            body = self.rfile.read(length)
-        else:
-            body = b""
-        path = urlsplit(self.path).path
-        result = self.server.transport.handle(self.command, path, self.headers, body)
-        self.send_response(result.status)
-        for key, value in result.headers.items():
-            self.send_header(key, value)
-        self.send_header("Content-Length", str(len(result.body)))
-        self.end_headers()
-        if result.body:
-            self.wfile.write(result.body)
-
-    def log_message(self, fmt: str, *args: object) -> None:
-        print(f"LinKeeMem: {self.address_string()} {fmt % args}", file=sys.stderr)
+async def health(_request: Request) -> JSONResponse:
+    return JSONResponse({"ok": True})
 
 
-def serve(transport: HttpTransport, host: str, port: int) -> None:
-    try:
-        httpd = LinKeeHTTPServer((host, port), Handler)
-    except OSError as exc:
-        print(f"LinKeeMem: 无法监听 {host}:{port}：{exc}", file=sys.stderr)
-        raise SystemExit(1) from exc
-    httpd.transport = transport
-    print(f"LinKeeMem HTTP 正在监听 http://{host}:{port}/mcp", file=sys.stderr)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("LinKeeMem HTTP 已停止", file=sys.stderr)
-    finally:
-        httpd.server_close()
+def create_http_app(server: Server, token: str, origins: set[str]) -> HttpAccess:
+    sdk = create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool)
+    app = streamable_http_app(sdk, MAX_BODY, [Route("/health", health)])
+    return HttpAccess(app, token, origins)
 
 
 def main() -> None:
@@ -80,7 +30,11 @@ def main() -> None:
     except (ValueError, OSError, TimeoutError) as exc:
         print(f"LinKeeMem: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    serve(HttpTransport(build_app(), token, origins), host, port)
+    server = build_app()
+    try:
+        uvicorn.run(create_http_app(server, token, origins), host=host, port=port, proxy_headers=False)
+    finally:
+        server.evolution.store.close()
 
 
 if __name__ == "__main__":

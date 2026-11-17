@@ -6,7 +6,6 @@ import json
 import os
 import sqlite3
 import time
-import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -190,42 +189,13 @@ async def execute(name, arguments):
                 pass  # Observability must not invalidate a committed data write.
 
 
-
-def handle(message):
-    request_id = message.get('id')
-    if request_id is None:
-        return None
-    method, params = message.get('method'), message.get('params') or {}
-    try:
-        if method == 'initialize':
-            result = {'protocolVersion': params.get('protocolVersion', '2025-06-18'),
-                      'capabilities': {'tools': {}}, 'serverInfo': {'name': 'linkeemem-context', 'version': '2.1.0'},
-                      'instructions': INSTRUCTIONS}
-        elif method == 'ping':
-            result = {}
-        elif method == 'tools/list':
-            result = {'tools': list(definitions().values())}
-        elif method == 'tools/call':
-            value = asyncio.run(execute(params.get('name', ''), params.get('arguments') or {}))
-            result = {'content': [{'type': 'text', 'text': json.dumps(value, ensure_ascii=False, default=str)}],
-                      'structuredContent': value}
-        else:
-            return {'jsonrpc': '2.0', 'id': request_id, 'error': {'code': -32601, 'message': 'Method not found'}}
-    except Exception as exc:
-        result = {'isError': True, 'content': [{'type': 'text', 'text': f'{type(exc).__name__}: {exc}'}]}
-    return {'jsonrpc': '2.0', 'id': request_id, 'result': result}
-
-
 def main():
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        try:
-            response = handle(json.loads(line))
-        except (ValueError, TypeError, AttributeError) as exc:
-            response = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': str(exc)}}
-        if response is not None:
-            print(json.dumps(response, ensure_ascii=False, default=str), flush=True)
+    from linkeemem.mcp_adapter import create_server, run_stdio
+
+    def call_tool(name, arguments, _caller):
+        return asyncio.run(execute(name, arguments))
+
+    run_stdio(create_server("linkeemem-context", "2.1.0", INSTRUCTIONS, lambda: definitions().values(), call_tool))
 
 
 if __name__ == '__main__':
