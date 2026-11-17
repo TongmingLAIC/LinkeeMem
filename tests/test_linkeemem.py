@@ -196,7 +196,9 @@ class LinKeeMemTests(unittest.TestCase):
                         },
                     }
                 )
-                self.assertTrue(result["result"]["structuredContent"]["triggered"])
+                body = result["result"]["structuredContent"]
+                self.assertFalse(body["triggered"])
+                self.assertTrue(body["dreaming"])
                 saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
                 self.assertEqual(saved[0]["profile"], "shared")
                 self.assertEqual(saved[0]["metadata"]["agent"], "WorkBuddy")
@@ -302,6 +304,83 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertEqual(len(saved_memory), 1)
                 self.assertIn("先检查环境", saved_memory[0]["content"])
                 self.assertEqual(saved_memory[0]["metadata"]["status"], "pending")
+            finally:
+                server.evolution.store.close()
+
+    def test_configured_model_dreams_after_the_idle_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(
+                [
+                    '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
+                    '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
+                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                ]
+            )
+            server, plane = build(tmp, llm, rounds=1)
+            try:
+                server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "dream_configure",
+                            "arguments": {"idleSeconds": 0, "accumulateRounds": 1, "intervalSeconds": 5},
+                        },
+                    }
+                )
+                queued = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "evolution_ingest",
+                            "arguments": {
+                                "sessionKey": "s1",
+                                "messages": [{"role": "user", "content": "帮我部署服务"}],
+                            },
+                        },
+                    }
+                )
+                self.assertTrue(queued["result"]["structuredContent"]["dreaming"])
+                dreamed = server.evolution.dream_once()
+                self.assertTrue(dreamed["ran"])
+                self.assertEqual(dreamed["sessions"][0]["outcome"]["outcome"], "experience")
+                saved = [
+                    arguments
+                    for name, arguments in plane.calls
+                    if name == "lk_memory_save" and arguments.get("kind") == "experience"
+                ]
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(saved[0]["metadata"]["status"], "pending")
+                status = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "dream_status", "arguments": {}},
+                    }
+                )
+                dream = status["result"]["structuredContent"]
+                self.assertEqual(dream["idleSeconds"], 0)
+                self.assertEqual(dream["pendingSessions"], 0)
+                self.assertIsNotNone(dream["lastRunAt"])
+            finally:
+                server.evolution.store.close()
+
+    def test_configured_model_turns_new_material_into_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision"}]}'])
+            server, plane = build(tmp, llm, rounds=3)
+            try:
+                queued = server.evolution.note_material(source="kb_add_text", content="发布前必须先跑迁移")
+                self.assertTrue(queued)
+                dreamed = server.evolution.dream_once()
+                self.assertEqual(dreamed["materials"][0]["saved"], 1)
+                saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
+                self.assertEqual(saved[0]["kind"], "decision")
+                self.assertIn("发布前先跑迁移", saved[0]["content"])
             finally:
                 server.evolution.store.close()
 

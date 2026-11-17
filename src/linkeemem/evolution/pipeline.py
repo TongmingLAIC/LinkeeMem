@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
 from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
-from linkeemem.evolution.prompts import decision_prompt, shortcut_prompt, skill_prompt, summary_prompt
-from linkeemem.evolution.store import EvolutionStore
+from linkeemem.evolution.prompts import (
+    decision_prompt,
+    material_prompt,
+    shortcut_prompt,
+    skill_prompt,
+    summary_prompt,
+)
+from linkeemem.evolution.store import EvolutionStore, _now
 
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
 SKILL_TOOL_RE = re.compile(r"skill_workshop|co-skill-creator|skill-evolution", re.I)
@@ -100,6 +108,19 @@ class SessionBuffer:
         return sum(len(message["content"]) for message in self.messages)
 
 
+_MATERIAL_KINDS = {"fact", "preference", "decision", "workflow", "summary"}
+
+
+def _env_int(key: str, default: int) -> int:
+    raw = os.environ.get(key, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return default
+
+
 class EvolutionService:
     def __init__(self, store: EvolutionStore, memory: MemoryPort, llm: ChatClient, settings: Settings) -> None:
         self.store = store
@@ -107,9 +128,22 @@ class EvolutionService:
         self.llm = llm
         self.settings = settings
         self._sessions: dict[str, SessionBuffer] = {}
+        self._dream_stop = threading.Event()
+        self._dream_thread: threading.Thread | None = None
+        self.store.ensure_dream_timing(
+            {
+                "idleSeconds": str(_env_int("LINKEE_DREAM_IDLE_SECONDS", 60)),
+                "accumulateRounds": str(settings.accumulate_rounds),
+                "accumulateMaxChars": str(settings.accumulate_max_chars),
+                "intervalSeconds": str(_env_int("LINKEE_DREAM_INTERVAL_SECONDS", 15)),
+                "enabled": "1",
+            }
+        )
 
     def status(self) -> dict[str, Any]:
         skills, shortcuts = self.settings.capability_flags()
+        timing = self.store.dream_timing()
+        counts = self.store.dream_counts()
         return {
             "experiences": "memory",
             "shortcuts": self.store.count_shortcuts(),
@@ -117,22 +151,158 @@ class EvolutionService:
             "modelMode": "configured" if self.llm.configured else "agent",
             "dataDir": str(self.settings.data_dir),
             "capabilities": {"skills": skills, "shortcuts": shortcuts},
-            "accumulateRounds": self.settings.accumulate_rounds,
+            "accumulateRounds": timing["accumulateRounds"],
             "historyThreshold": self.settings.history_threshold,
+            "dream": {
+                "enabled": bool(timing["enabled"] and self.llm.configured),
+                "configured": self.llm.configured,
+                "idleSeconds": timing["idleSeconds"],
+                "accumulateRounds": timing["accumulateRounds"],
+                "accumulateMaxChars": timing["accumulateMaxChars"],
+                "intervalSeconds": timing["intervalSeconds"],
+                "pendingSessions": counts["sessions"],
+                "pendingMaterials": counts["materials"],
+                "lastRunAt": timing["lastRunAt"],
+                "running": self._dream_thread is not None and self._dream_thread.is_alive(),
+            },
         }
+
+    def configure_dream(self, updates: dict[str, Any]) -> dict[str, Any]:
+        allowed = {
+            "idleSeconds": (0, None),
+            "accumulateRounds": (1, None),
+            "accumulateMaxChars": (1, None),
+            "intervalSeconds": (1, None),
+        }
+        stored: dict[str, str] = {}
+        for key, (low, _high) in allowed.items():
+            if key not in updates:
+                continue
+            try:
+                value = int(updates[key])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} 必须是整数") from exc
+            if value < low:
+                raise ValueError(f"{key} 不能小于 {low}")
+            stored[key] = str(value)
+        if "enabled" in updates:
+            stored["enabled"] = "1" if bool(updates["enabled"]) else "0"
+        if not stored:
+            raise ValueError("没有可修改的沉淀时机")
+        timing = self.store.update_dream_timing(stored)
+        return {"ok": True, "dream": self.status()["dream"], "timing": timing}
+
+    def note_material(self, *, source: str, content: str) -> bool:
+        if not self.llm.configured:
+            return False
+        return self.store.enqueue_material(source=source, content=content)
+
+    def start_dreaming(self) -> None:
+        if not self.llm.configured or (self._dream_thread is not None and self._dream_thread.is_alive()):
+            return
+        self._dream_stop.clear()
+        self._dream_thread = threading.Thread(target=self._dream_loop, name="linkeemem-dream", daemon=True)
+        self._dream_thread.start()
+
+    def stop_dreaming(self) -> None:
+        self._dream_stop.set()
+
+    def dream_once(self) -> dict[str, Any]:
+        if not self.llm.configured:
+            return {"ran": False, "reason": "未配置模型"}
+        timing = self.store.dream_timing()
+        if not timing["enabled"]:
+            return {"ran": False, "reason": "后台沉淀已关闭", "dream": self.status()["dream"]}
+        now = _now()
+        sessions = self.store.claim_due_sessions(
+            now=now,
+            idle_ms=timing["idleSeconds"] * 1000,
+            rounds=timing["accumulateRounds"],
+            chars=timing["accumulateMaxChars"],
+        )
+        session_outcomes: list[dict[str, Any]] = []
+        for session in sessions:
+            try:
+                outcome = self.execute(
+                    session_key=session["session_key"],
+                    agent_id=session["agent_id"],
+                    messages=session["messages"],
+                )
+            except Exception as exc:  # noqa: BLE001
+                outcome = {"outcome": "skip", "reason": str(exc)}
+            self.store.finish_dream_session(session["session_key"], session["updated_at"])
+            session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
+        material_outcomes: list[dict[str, Any]] = []
+        for item in self.store.claim_materials():
+            material_outcomes.append(self._dream_material(item))
+            self.store.finish_material(item["id"])
+        self.store.mark_dream_run(now)
+        return {
+            "ran": True,
+            "sessions": session_outcomes,
+            "materials": material_outcomes,
+            "dream": self.status()["dream"],
+        }
+
+    def _dream_loop(self) -> None:
+        while not self._dream_stop.is_set():
+            timing = self.store.dream_timing()
+            if self._dream_stop.wait(max(1, timing["intervalSeconds"])):
+                return
+            try:
+                self.dream_once()
+            except Exception:
+                continue
+
+    def _dream_material(self, item: dict[str, Any]) -> dict[str, Any]:
+        try:
+            parsed = extract_json(self.llm.complete(material_prompt(source=item["source"], content=item["content"])))
+        except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
+            return {"id": item["id"], "source": item["source"], "saved": 0, "reason": str(exc)}
+        raw_items = parsed.get("items")
+        if not isinstance(raw_items, list):
+            return {"id": item["id"], "source": item["source"], "saved": 0, "reason": "缺少 items"}
+        saved = 0
+        for raw in raw_items[:5]:
+            if not isinstance(raw, dict):
+                continue
+            content = str(raw.get("content") or "").strip()
+            kind = str(raw.get("kind") or "fact")
+            if not content or kind not in _MATERIAL_KINDS:
+                continue
+            self.memory.save_record(
+                content=content[:4000],
+                kind=kind,
+                scope="profile",
+                metadata={"source": "dream", "dreamSource": item["source"]},
+            )
+            saved += 1
+        return {"id": item["id"], "source": item["source"], "saved": saved}
 
     def ingest(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         reason = skip_reason(messages)
         if reason:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
+        if self.llm.configured:
+            session = self.store.append_dream_session(session_key=session_key, agent_id=agent_id, messages=messages)
+            timing = self.store.dream_timing()
+            return {
+                "skipped": False,
+                "persisted": persisted,
+                "triggered": False,
+                "dreaming": True,
+                "rounds": session["rounds"],
+                "chars": session["chars"],
+                "idleSeconds": timing["idleSeconds"],
+                "accumulateRounds": timing["accumulateRounds"],
+                "outcome": None,
+            }
         buffer = self._sessions.setdefault(session_key, SessionBuffer())
         buffer.rounds += 1
         buffer.messages.extend(messages)
-        ready = (
-            buffer.rounds >= self.settings.accumulate_rounds
-            or buffer.chars >= self.settings.accumulate_max_chars
-        )
+        timing = self.store.dream_timing()
+        ready = buffer.rounds >= timing["accumulateRounds"] or buffer.chars >= timing["accumulateMaxChars"]
         if not ready:
             return {
                 "skipped": False,
@@ -154,6 +324,8 @@ class EvolutionService:
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=messages)
         self._sessions.pop(session_key, None)
+        if self.llm.configured:
+            self.store.clear_dream_session(session_key)
         return self._triggered(persisted, outcome)
 
     def _generate(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:

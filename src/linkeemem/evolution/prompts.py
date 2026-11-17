@@ -100,6 +100,18 @@ def skill_prompt(*, title: str, summary: str, conversation: str) -> str:
 没有可复用脚本或参考文档时，对应数组用空数组。"""
 
 
+def material_prompt(*, source: str, content: str) -> str:
+    return f"""下面是新进入共享记忆的一段资料，来源是 {source}。抽出值得长期保留的事实、偏好或决定，最多 5 条。没有可保留内容时 items 用空数组。
+
+资料：
+{content[:4000]}
+
+只输出 JSON：
+{{"items":[{{"content":"一句话","kind":"fact"}}]}}
+
+kind 只能是 fact、preference、decision、workflow、summary。"""
+
+
 def shortcut_prompt(*, user_query: str, summary: str) -> str:
     return f"""把用户的原话收成一条可点击复用的常用语。能逐字使用原话就逐字使用。只有城市、日期、人名、路径这类可变名词才改成 {{占位符}}。
 
