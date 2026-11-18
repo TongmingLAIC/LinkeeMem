@@ -60,6 +60,25 @@ class FakePlane:
         return [{"name": "lk_kb_search", "description": "搜索知识库", "inputSchema": {"type": "object"}}]
 
 
+class ReceiptPlane(FakePlane):
+    """Answer like the real storage engine: writes return a receipt, items carry created_at."""
+
+    def call(self, name, arguments):
+        if name == "lk_memory_save":
+            flat = super().call(name, arguments)
+            self.saved[-1]["created_at"] = str(1_700_000_000 + len(self.saved) * 60)
+            return {
+                "receipt_id": "r1",
+                "profile": arguments.get("profile"),
+                "results": [{"surface": "memory", "operation": "memory_save", "status": "stored",
+                             "details": {"id": flat["id"], "scope": flat["scope"], "kind": flat["kind"]}}],
+            }
+        if name == "lk_memory_recall":
+            # The engine ranks by relevance; with no embeddings every score is 0 and order is arbitrary.
+            return {"results": [{**item, "score": 0.0} for item in self.saved]}
+        return super().call(name, arguments)
+
+
 class IdleLLM:
     configured = False
 
@@ -77,8 +96,8 @@ class ScriptedLLM:
         return self.replies.pop(0)
 
 
-def build(tmp, llm=None, rounds=3):
-    plane = FakePlane()
+def build(tmp, llm=None, rounds=3, plane=None):
+    plane = plane or FakePlane()
     memory = SharedMemory(plane, "shared")
     settings = Settings(
         data_dir=Path(tmp),
@@ -225,6 +244,40 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertEqual(len(members), 2)
             finally:
                 server.evolution.store.close()
+
+    def test_save_returns_id_from_engine_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, _plane = build(tmp, plane=ReceiptPlane())
+            try:
+                saved = server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision"})
+                self.assertEqual(saved["id"], "mem-1")
+                forgot = server.call_tool("memory_forget", {"id": saved["id"]})
+                self.assertTrue(forgot["deleted"])
+            finally:
+                server.evolution.store.close()
+
+    def test_recall_shows_time_and_puts_newer_memory_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, _plane = build(tmp, plane=ReceiptPlane())
+            try:
+                server.call_tool("memory_save", {"content": "喜欢 A", "kind": "preference", "person": "张三"})
+                server.call_tool("memory_save", {"content": "不喜欢 A", "kind": "preference", "person": "张三"})
+                results = server.call_tool("memory_recall", {"query": "A"})["results"]
+                self.assertEqual([item["content"] for item in results], ["不喜欢 A", "喜欢 A"])
+                self.assertEqual(results[0]["createdAt"], "2023-11-14T22:15:20+00:00")
+                self.assertGreater(results[0]["createdAt"], results[1]["createdAt"])
+            finally:
+                server.evolution.store.close()
+
+    def test_recall_keeps_relevance_ahead_of_time(self):
+        hits = [
+            {"score": 0.2, "createdAt": "2026-01-02T00:00:00+00:00", "content": "newer, less relevant"},
+            {"score": 0.9, "createdAt": "2026-01-01T00:00:00+00:00", "content": "older, more relevant"},
+            {"score": 0.0, "createdAt": "", "content": "no time"},
+        ]
+        from linkeemem.memory_port import _newest_first
+        self.assertEqual([hit["content"] for hit in _newest_first(hits)],
+                         ["older, more relevant", "newer, less relevant", "no time"])
 
 
 if __name__ == "__main__":

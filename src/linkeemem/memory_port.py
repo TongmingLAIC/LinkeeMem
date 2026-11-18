@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from linkeemem.evolution.memory import user_contents
@@ -103,7 +104,7 @@ class SharedMemory:
 
         saved = self._session("write", session_id or "shared", write)
         return {
-            "id": saved.get("id", ""),
+            "id": _saved_id(saved),
             "scope": scope,
             "kind": kind,
             "profile": self.profile,
@@ -191,7 +192,7 @@ class SharedMemory:
             return [_public_hit(item) for item in results if isinstance(item, dict)]
 
         hits = self._session("read", "linkee-recall", read)
-        return _filter_layer(hits, layer=layer, person=person)
+        return _newest_first(_filter_layer(hits, layer=layer, person=person))
 
     def rollup(self, *, query: str, top_k: int = 20) -> dict[str, Any]:
         members = self.recall_query(query=query, top_k=top_k, scope_filter=["global", "profile"], layer="member")
@@ -260,6 +261,41 @@ class SharedMemory:
             self.plane.call("lk_operation_close", {"operation_id": operation_id, "profile": self.profile})
 
 
+def _saved_id(saved: Any) -> str:
+    """Return the new memory id from either a flat result or a write receipt.
+
+    The storage engine answers memory_save with a receipt whose id sits in
+    ``results[0].details.id``; simpler planes return ``{"id": ...}`` directly.
+    """
+    if not isinstance(saved, dict):
+        return ""
+    if saved.get("id"):
+        return str(saved["id"])
+    for result in saved.get("results") or []:
+        details = result.get("details") if isinstance(result, dict) else None
+        if isinstance(details, dict) and details.get("id"):
+            return str(details["id"])
+    return ""
+
+
+def _timestamp(raw: Any) -> float:
+    """Seconds since the epoch, or 0 when the store gave no usable time."""
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        pass
+    if isinstance(raw, str) and raw:
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds") if seconds > 0 else ""
+
+
 def _meta(item: dict[str, Any]) -> dict[str, Any]:
     metadata = item.get("metadata")
     return metadata if isinstance(metadata, dict) else {}
@@ -292,7 +328,17 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "person": str(metadata.get("person") or metadata.get("agent") or ""),
         "layer": str(metadata.get("layer") or "member"),
         "sessionKey": hit["sessionId"],
+        "createdAt": _iso(_timestamp(item.get("created_at"))),
     }
+
+
+def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep relevance order, but put newer memories first among equally scored ones.
+
+    Without embeddings every score is 0, so this becomes newest first; agents can
+    then tell a changed preference from the one it replaced.
+    """
+    return sorted(hits, key=lambda hit: (-round(hit["score"], 3), -_timestamp(hit["createdAt"])))
 
 
 def _filter_layer(hits: list[dict[str, Any]], *, layer: str | None, person: str) -> list[dict[str, Any]]:
