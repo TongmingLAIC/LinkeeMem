@@ -72,6 +72,7 @@ class SharedMemory:
         metadata: dict[str, Any] | None = None,
         person: str = "",
         layer: str = "member",
+        supersedes: str = "",
     ) -> dict[str, Any]:
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
@@ -81,8 +82,11 @@ class SharedMemory:
             raise ValueError(f"不支持的 layer：{layer}")
         agent = current_agent.get()
         who = person.strip()[:80] or agent
+        old_id = supersedes.strip()
 
         def write(operation_id: str) -> dict[str, Any]:
+            if old_id:
+                self._check_replaceable(operation_id, old_id, person=who, layer=layer)
             record = {
                 **(metadata or {}),
                 "source": "linkeemem",
@@ -90,6 +94,8 @@ class SharedMemory:
                 "person": who,
                 "layer": layer,
             }
+            if old_id:
+                record["supersedes"] = old_id
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
@@ -100,10 +106,17 @@ class SharedMemory:
             }
             if scope == "session":
                 arguments["session_id"] = session_id or "shared"
-            return self.plane.call("lk_memory_save", arguments)
+            saved = self.plane.call("lk_memory_save", arguments)
+            if old_id:
+                # Soft delete: the old record leaves recall but stays readable via memory_get.
+                self.plane.call(
+                    "lk_memory_forget",
+                    {"operation_id": operation_id, "profile": self.profile, "item_id": old_id, "hard": False},
+                )
+            return saved
 
         saved = self._session("write", session_id or "shared", write)
-        return {
+        body = {
             "id": _saved_id(saved),
             "scope": scope,
             "kind": kind,
@@ -112,6 +125,32 @@ class SharedMemory:
             "person": who,
             "layer": layer,
         }
+        if old_id:
+            body["superseded"] = old_id
+        return body
+
+    def _check_replaceable(self, operation_id: str, old_id: str, *, person: str, layer: str) -> None:
+        """Only an active memory of the same person and layer in this profile may be replaced.
+
+        The library is shared by every agent, so a wrong or foreign id must not
+        silently archive someone else's memory.
+        """
+        found = self.plane.call(
+            "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": old_id},
+        )
+        item = found.get("item") if isinstance(found, dict) else None
+        if not isinstance(item, dict):
+            raise ValueError(f"supersedes 指向的记忆不存在：{old_id}")
+        if item.get("status", "active") != "active":
+            raise ValueError(f"supersedes 指向的记忆已被替换或删除：{old_id}")
+        if item.get("profile") not in (None, self.profile):
+            raise ValueError("supersedes 指向的记忆不在当前共享库里")
+        metadata = _meta(item)
+        owner = str(metadata.get("person") or metadata.get("agent") or "")
+        if owner != person:
+            raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
+        if str(metadata.get("layer") or "member") != layer:
+            raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
 
     def save_user_turns(self, *, agent_id: str, session_key: str, messages: list[dict[str, str]]) -> int:
         del agent_id
@@ -237,6 +276,21 @@ class SharedMemory:
                 )
             )
         return {"layer": "team", "count": len(saved), "results": saved}
+
+    def get(self, item_id: str) -> dict[str, Any]:
+        def read(operation_id: str) -> dict[str, Any]:
+            return self.plane.call(
+                "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": item_id},
+            )
+
+        found = self._session("read", "linkee-get", read)
+        item = found.get("item") if isinstance(found, dict) else None
+        if not isinstance(item, dict):
+            return {"id": item_id, "found": False}
+        hit = _public_hit(item)
+        hit["status"] = str(item.get("status") or "active")
+        hit["supersedes"] = str(_meta(item).get("supersedes") or "")
+        return {"id": item_id, "found": True, "item": hit}
 
     def forget(self, item_id: str, *, hard: bool = False) -> dict[str, Any]:
         def write(operation_id: str) -> dict[str, Any]:

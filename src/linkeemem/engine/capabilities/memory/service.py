@@ -115,6 +115,10 @@ class MemoryService:
         )
         return [h.model_dump() for h in hits]
 
+    async def get(self, item_id: str) -> dict[str, Any] | None:
+        item = await self.long_term.get(item_id)
+        return item.model_dump() if item else None
+
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         return await self.long_term.forget(item_id, hard=hard)
 

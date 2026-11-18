@@ -75,7 +75,21 @@ class ReceiptPlane(FakePlane):
             }
         if name == "lk_memory_recall":
             # The engine ranks by relevance; with no embeddings every score is 0 and order is arbitrary.
-            return {"results": [{**item, "score": 0.0} for item in self.saved]}
+            self.calls.append((name, dict(arguments)))
+            active = [item for item in self.saved if item.get("status", "active") == "active"]
+            return {"results": [{**item, "score": 0.0} for item in active]}
+        if name == "lk_memory_get":
+            self.calls.append((name, dict(arguments)))
+            item = next((item for item in self.saved if item["id"] == arguments["item_id"]), None)
+            return {"id": arguments["item_id"], "found": item is not None, "item": item}
+        if name == "lk_memory_forget":
+            self.calls.append((name, dict(arguments)))
+            item = next((item for item in self.saved if item["id"] == arguments["item_id"]), None)
+            deleted = bool(item) and item.get("status", "active") == "active"
+            if deleted:
+                item["status"] = "archived"
+            return {"receipt_id": "r2", "results": [{"details": {"id": arguments["item_id"], "deleted": deleted}}],
+                    "deleted": deleted}
         return super().call(name, arguments)
 
 
@@ -266,6 +280,55 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertEqual([item["content"] for item in results], ["不喜欢 A", "喜欢 A"])
                 self.assertEqual(results[0]["createdAt"], "2023-11-14T22:15:20+00:00")
                 self.assertGreater(results[0]["createdAt"], results[1]["createdAt"])
+            finally:
+                server.evolution.store.close()
+
+    def test_supersedes_replaces_the_old_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                old = server.call_tool("memory_save", {"content": "喜欢 A", "kind": "preference", "person": "张三"})
+                new = server.call_tool(
+                    "memory_save",
+                    {"content": "不喜欢 A，改用 B", "kind": "preference", "person": "张三", "supersedes": old["id"]},
+                )
+                self.assertEqual(new["superseded"], old["id"])
+                recalled = server.call_tool("memory_recall", {"query": "A"})["results"]
+                self.assertEqual([item["content"] for item in recalled], ["不喜欢 A，改用 B"])
+                archived = server.call_tool("memory_get", {"id": old["id"]})["item"]
+                self.assertEqual(archived["status"], "archived")
+                current = server.call_tool("memory_get", {"id": new["id"]})["item"]
+                self.assertEqual(current["supersedes"], old["id"])
+                # Check, write and archive happen inside one write operation.
+                begins = [args for name, args in plane.calls if name == "lk_operation_begin"]
+                write_ops = [args for args in begins if args["mode"] == "write"]
+                self.assertEqual(len(write_ops), 2)
+            finally:
+                server.evolution.store.close()
+
+    def test_supersedes_refuses_other_people_and_unknown_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                old = server.call_tool("memory_save", {"content": "发布窗口定在周二", "kind": "decision", "person": "张三"})
+                with self.assertRaisesRegex(ValueError, "同一个人"):
+                    server.call_tool(
+                        "memory_save",
+                        {"content": "发布窗口改到周四", "kind": "decision", "person": "李四", "supersedes": old["id"]},
+                    )
+                with self.assertRaisesRegex(ValueError, "跨个人记忆和团队记忆"):
+                    server.call_tool(
+                        "memory_save",
+                        {"content": "团队窗口周四", "person": "张三", "layer": "team", "supersedes": old["id"]},
+                    )
+                with self.assertRaisesRegex(ValueError, "不存在"):
+                    server.call_tool("memory_save", {"content": "随便", "person": "张三", "supersedes": "no-such-id"})
+                # A refused replacement writes nothing and leaves the old memory active.
+                self.assertEqual(len(plane.saved), 1)
+                self.assertEqual(plane.saved[0].get("status", "active"), "active")
+                server.call_tool("memory_forget", {"id": old["id"]})
+                with self.assertRaisesRegex(ValueError, "已被替换或删除"):
+                    server.call_tool("memory_save", {"content": "周五", "person": "张三", "supersedes": old["id"]})
             finally:
                 server.evolution.store.close()
 

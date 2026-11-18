@@ -379,6 +379,22 @@ class SQLiteMemoryStore:
         merged.sort(key=lambda m: (-m.score, _scope_priority(m.scope)))
         return merged[:top_k]
 
+    # ------------------------------------------------------------- get
+
+    async def get(self, item_id: str) -> MemoryItem | None:
+        """Return one item by id, active or archived, or None if it does not exist."""
+
+        def _run() -> MemoryItem | None:
+            with closing(self._conn()) as conn, conn:
+                row = conn.execute(
+                    "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
+                    "embedding, created_at, updated_at, archived_at FROM memory_v2 WHERE id=?",
+                    (item_id,),
+                ).fetchone()
+            return _row_to_item(row) if row else None
+
+        return await asyncio.to_thread(_run)
+
     # ------------------------------------------------------------- forget
 
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:

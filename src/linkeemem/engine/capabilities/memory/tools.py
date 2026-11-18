@@ -86,6 +86,10 @@ def build_memory_tools(
         )
         return {"query": query, "count": len(hits), "results": hits}
 
+    async def _get(item_id: str) -> dict:
+        item = await memory.get(item_id)
+        return {"id": item_id, "found": item is not None, "item": item}
+
     async def _forget(item_id: str, hard: bool = False) -> dict:
         ok = await memory.forget(item_id, hard=hard)
         return {"id": item_id, "deleted": ok, "hard": hard}
@@ -155,6 +159,21 @@ def build_memory_tools(
                 "required": ["query"],
             },
             handler=_recall,
+            metadata={"group": "memory", "surface": "memory", "access": "read"},
+        ),
+        ToolSpec(
+            name="memory_get",
+            description=(
+                "Read one memory item by id, including archived ones, with its "
+                "scope, profile, status, metadata and created_at. Obtain ids from "
+                "memory_recall or memory_save."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"item_id": {"type": "string"}},
+                "required": ["item_id"],
+            },
+            handler=_get,
             metadata={"group": "memory", "surface": "memory", "access": "read"},
         ),
         ToolSpec(

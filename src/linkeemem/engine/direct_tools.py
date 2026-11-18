@@ -15,7 +15,7 @@ raw_file_read workspace_inspect build_start build_status build_freeze build_veri
 kb_search kb_count kb_list_documents kb_add_text kb_add_file kb_add_path kb_delete_file
  db_list_tables db_describe_table db_query_sql db_import_path db_import_records db_update_path db_delete_path
  graph_schema graph_search_entities graph_neighbors graph_traverse graph_upsert_triples graph_build_lineage
- skill_list skill_get skill_search skill_upsert memory_save memory_recall memory_forget
+ skill_list skill_get skill_search skill_upsert memory_save memory_recall memory_get memory_forget
 '''.split())
 
 
