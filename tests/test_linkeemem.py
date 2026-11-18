@@ -1,6 +1,7 @@
 """Shared memory across agent names, without a live storage process."""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -329,6 +330,75 @@ class LinKeeMemTests(unittest.TestCase):
                 server.call_tool("memory_forget", {"id": old["id"]})
                 with self.assertRaisesRegex(ValueError, "已被替换或删除"):
                     server.call_tool("memory_save", {"content": "周五", "person": "张三", "supersedes": old["id"]})
+            finally:
+                server.evolution.store.close()
+
+    def test_exact_duplicate_returns_existing_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                first = server.call_tool("memory_save", {"content": "发布前先跑迁移。", "kind": "decision", "person": "张三"})
+                again = server.call_tool("memory_save", {"content": "  发布前先跑迁移 ", "kind": "decision", "person": "张三"})
+                self.assertEqual(again["id"], first["id"])
+                self.assertTrue(again["deduplicated"])
+                self.assertNotIn("deduplicated", first)
+                self.assertEqual(len(plane.saved), 1)
+                # The lookup query is normalized, so a stored "…迁移" is found by a new "…迁移。" too.
+                queries = [args["query"] for name, args in plane.calls if name == "lk_memory_recall"]
+                self.assertEqual(queries[0], "发布前先跑迁移")
+                # Same words from another person, another kind or the team layer are kept.
+                server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision", "person": "李四"})
+                server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "workflow", "person": "张三"})
+                server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision", "person": "张三", "layer": "team"})
+                self.assertEqual(len(plane.saved), 4)
+                # Similar but different content is not merged.
+                server.call_tool("memory_save", {"content": "发布前先跑数据库迁移", "kind": "decision", "person": "张三"})
+                self.assertEqual(len(plane.saved), 5)
+            finally:
+                server.evolution.store.close()
+
+    def test_duplicate_of_another_record_still_retires_the_superseded_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                kept = server.call_tool("memory_save", {"content": "用 B 方案", "kind": "preference", "person": "张三"})
+                old = server.call_tool("memory_save", {"content": "用 A 方案", "kind": "preference", "person": "张三"})
+                result = server.call_tool(
+                    "memory_save", {"content": "用 B 方案", "kind": "preference", "person": "张三", "supersedes": old["id"]},
+                )
+                self.assertEqual(result["id"], kept["id"])
+                self.assertTrue(result["deduplicated"])
+                self.assertEqual(server.call_tool("memory_get", {"id": old["id"]})["item"]["status"], "archived")
+                self.assertEqual(len(plane.saved), 2)
+            finally:
+                server.evolution.store.close()
+
+    def test_dedup_can_be_switched_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            previous = os.environ.get("LINKEE_MEMORY_DEDUP")
+            os.environ["LINKEE_MEMORY_DEDUP"] = "0"
+            try:
+                server.call_tool("memory_save", {"content": "周一开会", "person": "张三"})
+                server.call_tool("memory_save", {"content": "周一开会", "person": "张三"})
+                self.assertEqual(len(plane.saved), 2)
+                self.assertFalse(any(name == "lk_memory_recall" for name, _ in plane.calls))
+            finally:
+                if previous is None:
+                    os.environ.pop("LINKEE_MEMORY_DEDUP", None)
+                else:
+                    os.environ["LINKEE_MEMORY_DEDUP"] = previous
+                server.evolution.store.close()
+
+    def test_rollup_commit_does_not_duplicate_team_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                output = '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","people":["张三","李四"]}]}'
+                server.call_tool("memory_rollup_commit", {"output": output})
+                second = server.call_tool("memory_rollup_commit", {"output": output})
+                self.assertTrue(second["results"][0]["deduplicated"])
+                self.assertEqual(len([item for item in plane.saved if item["metadata"].get("layer") == "team"]), 1)
             finally:
                 server.evolution.store.close()
 

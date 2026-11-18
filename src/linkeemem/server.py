@@ -30,6 +30,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "把事实、偏好或决定写入共享记忆。任何智能体之后都能召回。agent 只用于标记来源，不隔离数据。"
             "写入前先用 memory_recall 查一下：已有相同内容就不要再写；"
             "新内容推翻了某条旧记录（例如偏好变了），把旧记录的 id 填进 supersedes，旧记录会被替换。"
+            "同一个人、同一 kind 下内容完全相同的记录服务端会自动去重，返回已有记录的 id 并标记 deduplicated。"
         ),
         "inputSchema": {
             **_OBJECT,

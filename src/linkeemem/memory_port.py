@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import os
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -87,6 +88,14 @@ class SharedMemory:
         def write(operation_id: str) -> dict[str, Any]:
             if old_id:
                 self._check_replaceable(operation_id, old_id, person=who, layer=layer)
+            duplicate = self._find_duplicate(
+                operation_id, content, kind=kind, scope=scope, session_id=session_id,
+                person=who, layer=layer, exclude=old_id,
+            ) if dedup_enabled() else ""
+            if duplicate:
+                if old_id:
+                    self._archive(operation_id, old_id)
+                return {"id": duplicate, "deduplicated": True}
             record = {
                 **(metadata or {}),
                 "source": "linkeemem",
@@ -108,11 +117,7 @@ class SharedMemory:
                 arguments["session_id"] = session_id or "shared"
             saved = self.plane.call("lk_memory_save", arguments)
             if old_id:
-                # Soft delete: the old record leaves recall but stays readable via memory_get.
-                self.plane.call(
-                    "lk_memory_forget",
-                    {"operation_id": operation_id, "profile": self.profile, "item_id": old_id, "hard": False},
-                )
+                self._archive(operation_id, old_id)
             return saved
 
         saved = self._session("write", session_id or "shared", write)
@@ -125,9 +130,61 @@ class SharedMemory:
             "person": who,
             "layer": layer,
         }
+        if saved.get("deduplicated"):
+            body["deduplicated"] = True
         if old_id:
             body["superseded"] = old_id
         return body
+
+    def _archive(self, operation_id: str, item_id: str) -> None:
+        # Soft delete: the record leaves recall but stays readable via memory_get.
+        self.plane.call(
+            "lk_memory_forget",
+            {"operation_id": operation_id, "profile": self.profile, "item_id": item_id, "hard": False},
+        )
+
+    def _find_duplicate(
+        self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
+        person: str, layer: str, exclude: str,
+    ) -> str:
+        """Return the id of an active memory with the same content, person, kind, scope and layer.
+
+        Only exact matches after normalizing case, whitespace and trailing
+        punctuation count: merging merely similar memories needs a threshold and
+        can lose information. Different people keep their own copies so a team
+        rollup can still see that several people said the same thing.
+        """
+        target = normalize_content(content)
+        if not target:
+            return ""
+        arguments: dict[str, Any] = {
+            "operation_id": operation_id,
+            "profile": self.profile,
+            # Query with the normalized text: the lexical fallback matches whole
+            # whitespace-separated terms, so trailing punctuation would hide the match.
+            "query": target[:500],
+            "top_k": 20,
+            "kinds": [kind],
+            "scope_filter": [scope],
+        }
+        if scope == "session":
+            arguments["session_id"] = session_id or "shared"
+        payload = self.plane.call("lk_memory_recall", arguments)
+        results = payload.get("results") if isinstance(payload, dict) else None
+        for item in results if isinstance(results, list) else []:
+            if not isinstance(item, dict) or str(item.get("id") or "") in ("", exclude):
+                continue
+            metadata = _meta(item)
+            if (
+                item.get("status", "active") == "active"
+                and str(item.get("kind") or "") == kind
+                and str(item.get("scope") or scope) == scope
+                and str(metadata.get("person") or metadata.get("agent") or "") == person
+                and str(metadata.get("layer") or "member") == layer
+                and normalize_content(str(item.get("content") or "")) == target
+            ):
+                return str(item["id"])
+        return ""
 
     def _check_replaceable(self, operation_id: str, old_id: str, *, person: str, layer: str) -> None:
         """Only an active memory of the same person and layer in this profile may be replaced.
@@ -313,6 +370,19 @@ class SharedMemory:
             return action(operation_id)
         finally:
             self.plane.call("lk_operation_close", {"operation_id": operation_id, "profile": self.profile})
+
+
+_TRAILING_PUNCTUATION = "。．.！!？?；;，,、 "
+
+
+def normalize_content(text: str) -> str:
+    """Case-folded text with whitespace collapsed and trailing punctuation removed."""
+    return " ".join(text.split()).casefold().rstrip(_TRAILING_PUNCTUATION)
+
+
+def dedup_enabled() -> bool:
+    """Exact-duplicate suppression is on unless LINKEE_MEMORY_DEDUP is 0, false, off or no."""
+    return os.environ.get("LINKEE_MEMORY_DEDUP", "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 def _saved_id(saved: Any) -> str:
