@@ -91,9 +91,11 @@ mem.example.com {
 
 | 工具 | 作用 |
 | --- | --- |
-| `memory_recall` | 从共享记忆召回，不按智能体过滤 |
-| `memory_save` | 写入事实、偏好、决定或流程 |
+| `memory_recall` | 从共享记忆召回，不按智能体过滤。结果带 `createdAt`，相关度相同时新的在前 |
+| `memory_save` | 写入事实、偏好、决定或流程。`supersedes` 替换一条旧记录；完全相同的内容自动去重 |
+| `memory_get` | 按 id 读取一条记忆，包括已被替换的记录 |
 | `memory_forget` | 按 id 删除 |
+| `memory_rollup` / `memory_rollup_commit` | 把多人的个人记忆收成团队记忆 |
 | `evolution_ingest` | 提交一轮对话。默认满 3 轮或 16000 字后开始生成 |
 | `evolution_continue` | 把智能体自己的模型输出交回，继续生成 |
 | `evolution_run` | 立刻处理这段对话 |
@@ -102,6 +104,16 @@ mem.example.com {
 | 文档、表格、图谱工具 | 与记忆同一份数据。名称以工具列表为准，例如 `kb_search` |
 
 `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`skill`。
+
+### 新旧与去重
+
+- 新旧：召回结果的 `createdAt` 是写入时间（UTC）。内容矛盾时以较新的为准。
+- 替换：`memory_save` 带 `supersedes: <旧 id>` 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
+- 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
+
+暂不支持：语义相近内容的合并、按时间或使用频率的遗忘与衰减、重要性打分、召回重排序。
+
+召回建议配置 embedding（`LINKEE__EMBEDDING__API_BASE`、`LINKEE__EMBEDDING__API_KEY`、`LINKEE__EMBEDDING__MODEL`）。不配时退化为按空格切词的关键词匹配，中文整句很难命中。另外每次召回中 `scope=profile` 的记忆最多 4 条（`global` 和 `session` 各 2 条），`top_k` 不会突破这个上限。
 
 技能文件写在 `data/evolution/skills/shared/<name>/SKILL.md`。记忆、文档、表格和图谱写在 `data/`。
 
