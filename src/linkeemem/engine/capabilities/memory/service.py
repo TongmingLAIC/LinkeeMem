@@ -182,8 +182,10 @@ def build_memory_service(
         # Per-profile default file.
         kwargs["db_path"] = str(settings.data.storage_dir / "memory.db")
 
-    # Embedding (optional — recall still works lexically without it)
-    has_creds = bool(settings.embedding.api_key or settings.llm.api_key)
+    # Embedding (optional — recall still works lexically without it).
+    # Local providers (onnx / sentence-transformers) need no credentials.
+    local_provider = settings.embedding.provider in {"local_onnx", "huggingface"}
+    has_creds = local_provider or bool(settings.embedding.api_key or settings.llm.api_key)
     if auto_embedding and embedding is None and settings.memory.long_term_enabled and has_creds:
         try:
             embedding = build_embedding(settings.embedding, fallback_llm=settings.llm)

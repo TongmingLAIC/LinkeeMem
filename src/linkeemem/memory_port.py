@@ -102,8 +102,22 @@ class SharedMemory:
             return self.plane.call("lk_memory_save", arguments)
 
         saved = self._session("write", session_id or "shared", write)
+
+        def _saved_id(payload: dict[str, Any]) -> str:
+            if not isinstance(payload, dict):
+                return ""
+            direct = payload.get("id")
+            if isinstance(direct, str) and direct:
+                return direct
+            # write path returns a ledger receipt: results[0].details.id
+            for res in payload.get("results") or []:
+                details = res.get("details") if isinstance(res, dict) else None
+                if isinstance(details, dict) and isinstance(details.get("id"), str):
+                    return details["id"]
+            return ""
+
         return {
-            "id": saved.get("id", ""),
+            "id": _saved_id(saved),
             "scope": scope,
             "kind": kind,
             "profile": self.profile,
