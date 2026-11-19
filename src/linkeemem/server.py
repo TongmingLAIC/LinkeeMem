@@ -37,7 +37,12 @@ _LIBRARY = {
 TOOLS: dict[str, dict[str, Any]] = {
     "memory_save": {
         "name": "memory_save",
-        "description": "把事实、偏好或决定写入共享记忆。任何智能体之后都能召回。agent 只用于标记来源，不隔离数据。",
+        "description": (
+            "把事实、偏好或决定写入共享记忆。任何智能体之后都能召回。agent 只用于标记来源，不隔离数据。"
+            "写入前先用 memory_recall 查一下：已有相同内容就不要再写；"
+            "新内容推翻了某条旧记录（例如偏好变了），把旧记录的 id 填进 supersedes，旧记录会被替换。"
+            "同一个人、同一 kind 下内容完全相同的记录服务端会自动去重，返回已有记录的 id 并标记 deduplicated。"
+        ),
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -52,13 +57,26 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "person": {"type": "string"},
                 "layer": {"type": "string", "enum": ["member", "team"]},
                 "metadata": {"type": "object"},
+                "supersedes": {
+                    "type": "string",
+                    "description": "可选。被本条推翻的旧记忆 id（来自 memory_recall）。只能替换同一个 person、同一 layer 的有效记录；旧记录转为已替换，不再被召回，但可用 memory_get 查到。",
+                },
             },
             "required": ["content"],
         },
     },
+    "memory_get": {
+        "name": "memory_get",
+        "description": "按 id 读取一条记忆，包括已被替换或删除的记录，返回状态、写入时间和它替换了哪条记录。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按语义召回。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。",
+        "description": "按语义召回。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时新的在前；createdAt 是写入时间（UTC），内容矛盾时以较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -208,7 +226,7 @@ class Server:
         self.memory = memory
         self.plane = plane
         self.profile = profile
-        self.client_name = "agent"
+        self.client_name = ""
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         request_id = message.get("id")
@@ -364,7 +382,13 @@ class Server:
                 metadata=metadata,
                 person=str(arguments.get("person") or ""),
                 layer=layer,
+                supersedes=str(arguments.get("supersedes") or ""),
             )
+        if name == "memory_get":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.get(item_id)
         if name == "memory_recall":
             query = str(arguments.get("query") or "").strip()
             if not query:
@@ -528,3 +552,7 @@ def main() -> None:
         run_stdio(create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool))
     finally:
         server.evolution.close()
+
+
+if __name__ == "__main__":
+    main()

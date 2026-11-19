@@ -13,6 +13,7 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 
 检索：
 
+- 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
 - 记忆条目和经验：`memory_recall`。
 - 文档：`kb_search`。
 - 表格：`db_list_tables` 之后，用 `db_query_sql` 或 `db_query_nl`。
@@ -20,7 +21,7 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 
 写入：
 
-- 用户说出可长期保留的事实、偏好或决定：`memory_save`。
+- 用户说出可长期保留的事实、偏好或决定：先 `memory_recall` 看有没有相关旧记录，再 `memory_save`。
 - 文档：`kb_add_text`、`kb_add_file` 或 `kb_add_path`。
 - 表格：`db_import_csv`、`db_import_records` 或 `db_import_path`。
 - 图谱：`graph_upsert_triples` 或 `graph_add_triples_from_text`。
@@ -37,13 +38,9 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 { "query": "用户对发布流程有什么要求" }
 ```
 
+召回结果按相关度排序，相关度相同时新的在前。每条带 `createdAt`（写入时间，UTC）。两条内容矛盾时，以 `createdAt` 较新的为准。
+
 写入时带上 `person`。不传 `layer` 时记为个人原始记忆。回答团队共同问题时，`memory_recall` 使用 `layer=team`。
-
-多人记录要收成一份团队记忆时，调用 `memory_rollup`。它返回 `prompt` 后：
-
-1. 用当前智能体的模型只输出 JSON。
-2. 调用 `memory_rollup_commit`，把模型输出放进 `output`。
-3. 提交后的内容写入 `layer=team`，所有人召回团队记忆时都能看到。个人原始记录仍保留。
 
 ```json
 {
@@ -54,6 +51,27 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 ```
 
 `kind` 用 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill` 之一。已经生成的经验用 `experience`。
+
+写入前对照召回结果：
+
+- 已有相同内容：不用再写。万一写了，服务端也会去重，返回已有记录的 `id` 并带 `deduplicated: true`。
+- 新内容推翻了某条旧记录（偏好变了、决定改了）：把旧记录的 `id` 放进 `supersedes`。旧记录不再被召回，但可以用 `memory_get` 查到。只能替换同一个 `person`、同一 `layer` 的记录。
+- 只是补充新信息、不和旧记录冲突：正常写入，不填 `supersedes`。
+
+```json
+{
+  "content": "张三不再用 A 方案，改用 B 方案",
+  "kind": "preference",
+  "person": "张三",
+  "supersedes": "召回结果里旧记录的 id"
+}
+```
+
+多人记录要收成一份团队记忆时，调用 `memory_rollup`。它返回 `prompt` 后：
+
+1. 用当前智能体的模型只输出 JSON。
+2. 调用 `memory_rollup_commit`，把模型输出放进 `output`。
+3. 提交后的内容写入 `layer=team`，所有人召回团队记忆时都能看到。个人原始记录仍保留。
 
 沉淀经验。先提交本轮对话。同一个 `sessionKey` 连续提交，默认满 3 轮后开始生成。生成结果写入同一份记忆，`kind` 为 `experience`，正文仍是 SKILL.md，评测通过前不要把它当成可直接使用的技能：
 
@@ -86,5 +104,6 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 ## 不要做的事
 
 - 不要按智能体各自维护一份记忆。
+- 不要用 `supersedes` 替换别人的记录，也不要拿它删除无关的记忆；单纯删除用 `memory_forget`。
 - 不要把闲聊、一次性密码和密钥写进 `memory_save`。
 - 不要在用户正在创建技能的对话里再调用 `evolution_ingest`。

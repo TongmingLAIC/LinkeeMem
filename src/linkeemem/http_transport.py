@@ -3,14 +3,21 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
+import secrets
 import sys
+import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from filelock import FileLock
+
 from linkeemem.auth import PROFILE_RE, AccessGate, AuthContext, AuthError, auth_configured, current_access, current_auth
+from linkeemem.paths import product_root
 from linkeemem.server import INSTRUCTIONS, Server
 
 MAX_BODY = 8 * 1024 * 1024
@@ -343,14 +350,38 @@ class _ProtocolBridge:
         return status, response_headers, b"".join(chunks)
 
 
-def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
+def load_token(environ: Mapping[str, str]) -> str:
     token = str(environ.get("LINKEE_MCP_TOKEN", "")).strip()
-    if auth_configured(environ):
-        admin = str(environ.get("LINKEE_ADMIN_TOKEN", "")).strip()
-        if len(admin) < 16:
-            raise ValueError("LINKEE_ADMIN_TOKEN 至少需要 16 个字符")
-    elif len(token) < 16:
-        raise ValueError("LINKEE_MCP_TOKEN 至少需要 16 个字符")
+    if token:
+        if len(token) < 16:
+            raise ValueError("LINKEE_MCP_TOKEN 至少需要 16 个字符")
+        return token
+    raw_path = str(environ.get("LINKEE_MCP_TOKEN_FILE", "")).strip()
+    path = (Path(raw_path).expanduser() if raw_path else product_root() / "data" / "http" / "mcp_token").resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=10):
+        if path.exists():
+            token = path.read_text(encoding="utf-8").strip()
+            if len(token) < 16:
+                raise ValueError(f"令牌文件无效：{path}；请修复文件或设置 LINKEE_MCP_TOKEN")
+        else:
+            token = secrets.token_urlsafe(32)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(token + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+    print(f"LinKeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
+    return token
+
+
+def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
     host = str(environ.get("LINKEE_HTTP_HOST", "127.0.0.1")).strip() or "127.0.0.1"
     raw_port = str(environ.get("LINKEE_HTTP_PORT", "8765")).strip() or "8765"
     try:
@@ -364,4 +395,11 @@ def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
         for item in str(environ.get("LINKEE_HTTP_ALLOWED_ORIGINS", "")).split(",")
         if item.strip()
     }
+    if auth_configured(environ):
+        admin = str(environ.get("LINKEE_ADMIN_TOKEN", "")).strip()
+        if len(admin) < 16:
+            raise ValueError("LINKEE_ADMIN_TOKEN 至少需要 16 个字符")
+        token = str(environ.get("LINKEE_MCP_TOKEN", "")).strip()
+    else:
+        token = load_token(environ)
     return host, port, token, origins

@@ -1,10 +1,14 @@
 """HTTP transport shares one process and keeps each client's name."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
+import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -185,6 +189,58 @@ class tempfile_server:
     def __exit__(self, exc_type, exc, tb):
         self.server.evolution.store.close()
         return self.stack.__exit__(exc_type, exc, tb)
+
+
+class TokenSettingsTests(unittest.TestCase):
+    def test_generate_persist_and_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                token = read_settings(env)[2]
+                self.assertEqual(read_settings(env)[2], token)
+            self.assertGreaterEqual(len(token), 32)
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), token)
+            self.assertNotIn(token, log.getvalue())
+
+    def test_environment_overrides_file_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path), "LINKEE_MCP_TOKEN": TOKEN}
+            self.assertEqual(read_settings(env)[2], TOKEN)
+            self.assertFalse(path.exists())
+
+    def test_invalid_saved_token_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            path.write_text("short", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_settings({"LINKEE_MCP_TOKEN_FILE": str(path)})
+            self.assertEqual(path.read_text(encoding="utf-8"), "short")
+
+    def test_concurrent_startups_share_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                tokens = list(pool.map(lambda _: read_settings(env)[2], range(8)))
+            self.assertEqual(len(set(tokens)), 1)
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), tokens[0])
+
+    def test_default_path_and_invalid_port(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("linkeemem.http_transport.product_root", return_value=Path(directory)):
+                with self.assertRaises(ValueError):
+                    read_settings({"LINKEE_HTTP_PORT": "invalid"})
+                path = Path(directory) / "data" / "http" / "mcp_token"
+                self.assertFalse(path.exists())
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    self.assertEqual(read_settings({})[2], path.read_text(encoding="utf-8").strip())
+                self.assertNotIn(path.read_text(encoding="utf-8").strip(), log.getvalue())
 
 
 if __name__ == "__main__":
