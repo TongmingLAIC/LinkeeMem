@@ -50,7 +50,7 @@ def initialize(name):
         "params": {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": {"name": name},
+            "clientInfo": {"name": name, "version": "1.0"},
         },
     }
 
@@ -78,7 +78,7 @@ class HttpTransportTests(unittest.TestCase):
                 transport,
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
-            self.assertEqual(missing.status, 404)
+            self.assertEqual(missing.status, 400)
             for session, content in ((workbuddy, "来自 WorkBuddy"), (openclaw, "来自 OpenClaw")):
                 saved = post(
                     transport,
@@ -107,7 +107,7 @@ class HttpTransportTests(unittest.TestCase):
                 {"authorization": f"Bearer {TOKEN}", "mcp-session-id": workbuddy},
                 b"",
             )
-            self.assertEqual(removed.status, 204)
+            self.assertEqual(removed.status, 200)
             gone = post(transport, {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}, session=workbuddy)
             self.assertEqual(gone.status, 404)
 
@@ -116,11 +116,11 @@ class HttpTransportTests(unittest.TestCase):
             response = post(
                 transport,
                 initialize("Cursor"),
-                accept="text/event-stream",
+                accept="application/json, text/event-stream",
                 origin="https://mem.example.com",
             )
             self.assertEqual(response.status, 200)
-            self.assertTrue(response.headers["Content-Type"].startswith("text/event-stream"))
+            self.assertTrue(response.headers["Content-Type"].startswith("application/json"))
             self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://mem.example.com")
             self.assertEqual(decode(response)["result"]["serverInfo"]["name"], "linkeemem")
             rejected = transport.handle(

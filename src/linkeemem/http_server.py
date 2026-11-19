@@ -6,6 +6,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from linkeemem.auth import load_gate
 from linkeemem.http_transport import MAX_BODY, HttpTransport, read_settings
 from linkeemem.server import build_app
 
@@ -77,10 +78,13 @@ def serve(transport: HttpTransport, host: str, port: int) -> None:
 def main() -> None:
     try:
         host, port, token, origins = read_settings(os.environ)
+        gate = load_gate(os.environ)
     except ValueError as exc:
         print(f"LinKeeMem: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    serve(HttpTransport(build_app(), token, origins), host, port)
+    if gate is not None:
+        os.environ["LINKEE_AUTH_MODE"] = "jwt"
+    serve(HttpTransport(build_app(), token, origins, gate=gate), host, port)
 
 
 if __name__ == "__main__":

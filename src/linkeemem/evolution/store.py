@@ -256,6 +256,14 @@ class EvolutionStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def shortcut_owner(self, shortcut_id: str) -> str | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT agent_id FROM shortcuts WHERE id = ? AND status = 'active'",
+                (shortcut_id,),
+            ).fetchone()
+        return str(row["agent_id"]) if row else None
+
     def find_shortcut(self, agent_id: str, description: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute(
@@ -406,6 +414,16 @@ class EvolutionStore:
             ).fetchall()
             claimed: list[dict[str, Any]] = []
             for row in rows:
+                updated = self._db.execute(
+                    """
+                    UPDATE dream_sessions
+                    SET messages = '[]', rounds = 0, chars = 0, status = 'running'
+                    WHERE session_key = ? AND status = 'pending' AND updated_at = ?
+                    """,
+                    (row["session_key"], row["updated_at"]),
+                )
+                if updated.rowcount != 1:
+                    continue
                 claimed.append(
                     {
                         "session_key": row["session_key"],
@@ -414,31 +432,37 @@ class EvolutionStore:
                         "updated_at": int(row["updated_at"]),
                     }
                 )
-                self._db.execute(
-                    """
-                    UPDATE dream_sessions
-                    SET messages = '[]', rounds = 0, chars = 0, status = 'pending'
-                    WHERE session_key = ?
-                    """,
-                    (row["session_key"],),
-                )
             self._db.commit()
         return claimed
 
     def finish_dream_session(self, session_key: str, claimed_updated_at: int) -> None:
         with self._lock:
-            row = self._db.execute(
-                "SELECT rounds, updated_at FROM dream_sessions WHERE session_key = ?",
-                (session_key,),
-            ).fetchone()
-            if row and int(row["updated_at"]) == claimed_updated_at and int(row["rounds"]) == 0:
-                self._db.execute("DELETE FROM dream_sessions WHERE session_key = ?", (session_key,))
+            self._db.execute(
+                """
+                DELETE FROM dream_sessions
+                WHERE session_key = ? AND status = 'running' AND updated_at = ? AND rounds = 0
+                """,
+                (session_key, claimed_updated_at),
+            )
             self._db.commit()
 
-    def clear_dream_session(self, session_key: str) -> None:
+    def take_pending_session(self, session_key: str) -> str:
+        """立刻生成前独占这条会话。running 表示后台已经领走，不能再生成一次。"""
         with self._lock:
-            self._db.execute("DELETE FROM dream_sessions WHERE session_key = ?", (session_key,))
+            row = self._db.execute(
+                "SELECT status FROM dream_sessions WHERE session_key = ?",
+                (session_key,),
+            ).fetchone()
+            if row is None:
+                return "idle"
+            if row["status"] == "running":
+                return "running"
+            removed = self._db.execute(
+                "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'pending'",
+                (session_key,),
+            )
             self._db.commit()
+            return "taken" if removed.rowcount == 1 else "running"
 
     def enqueue_material(self, *, source: str, content: str, limit: int = 200) -> bool:
         text = content.strip()

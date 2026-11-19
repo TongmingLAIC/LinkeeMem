@@ -7,6 +7,8 @@ from typing import Any, Protocol
 from linkeemem.evolution.memory import user_contents
 
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
+current_person: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_person", default="")
+current_profile: contextvars.ContextVar[str | None] = contextvars.ContextVar("linkee_profile", default=None)
 
 KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
 SCOPES = {"global", "profile", "session"}
@@ -52,6 +54,36 @@ class EnginePlane:
             raise RuntimeError(f"{name} 没有返回对象")
         return unwrap(payload)
 
+    def lookup_memory(self, profile: str, item_id: str) -> dict[str, Any] | None:
+        import json
+        import sqlite3
+
+        from linkeemem.engine.mcp import load_settings
+
+        database = load_settings(profile).data.storage_dir / "memory.db"
+        if not database.exists():
+            return None
+        with sqlite3.connect(database) as connection:
+            row = connection.execute(
+                "SELECT content, metadata, profile FROM memory_v2 WHERE id = ? AND status = 'active'",
+                (item_id,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            metadata = json.loads(row[1] or "{}")
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return {
+            "id": item_id,
+            "content": str(row[0] or ""),
+            "profile": str(row[2] or profile),
+            "person": str(metadata.get("person") or metadata.get("agent") or ""),
+            "layer": str(metadata.get("layer") or "member"),
+        }
+
     def tool_definitions(self) -> list[dict[str, Any]]:
         return list(self._mcp.definitions().values())
 
@@ -59,7 +91,11 @@ class EnginePlane:
 class SharedMemory:
     def __init__(self, plane: DataPlane, profile: str) -> None:
         self.plane = plane
-        self.profile = profile
+        self._profile = profile
+
+    @property
+    def profile(self) -> str:
+        return current_profile.get() or self._profile
 
     def save_record(
         self,
@@ -79,7 +115,7 @@ class SharedMemory:
         if layer not in LAYERS:
             raise ValueError(f"不支持的 layer：{layer}")
         agent = current_agent.get()
-        who = person.strip()[:80] or agent
+        who = person.strip()[:80] or current_person.get() or agent
 
         def write(operation_id: str) -> dict[str, Any]:
             record = {
@@ -131,7 +167,7 @@ class SharedMemory:
                         "metadata": {
                             "source": "linkeemem",
                             "agent": current_agent.get(),
-                            "person": current_agent.get(),
+                            "person": current_person.get() or current_agent.get(),
                             "layer": "member",
                             "sessionKey": session_key,
                             "role": "user",
@@ -245,6 +281,13 @@ class SharedMemory:
             )
 
         return self._session("write", "linkee-forget", write)
+
+    def lookup(self, item_id: str) -> dict[str, Any] | None:
+        finder = getattr(self.plane, "lookup_memory", None)
+        if not callable(finder):
+            return None
+        found = finder(self.profile, item_id)
+        return found if isinstance(found, dict) else None
 
     def _session(self, mode: str, session_id: str, action):
         begin: dict[str, Any] = {"mode": mode, "profile": self.profile, "session_id": session_id or "shared"}

@@ -1,6 +1,10 @@
 """Prompts for the three LLM steps. Policy follows skill-evolution; wording is local."""
 from __future__ import annotations
 
+import re
+
+_CJK = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+
 
 def summary_prompt(conversation: str) -> str:
     return f"""你是对话摘要助手。下面是一段多轮对话，请生成一段简洁摘要，用于判断是否沉淀为经验或常用语。
@@ -77,9 +81,47 @@ def decision_prompt(
 }}"""
 
 
-def skill_prompt(*, title: str, summary: str, conversation: str) -> str:
-    return f"""把下面这段真实执行记录提炼成一条待评测经验。正文仍使用 SKILL.md 的形式，语言与用户消息一致，name 使用英文 kebab-case。保留对话里真正执行过的命令和修复，不要编造没出现过的脚本。这条经验还不能当作可直接使用的技能。
+def prose_language(*parts: str) -> str:
+    """中文字符超过非空白字符的 15% 时，正文用中文，否则用英文。"""
+    compact = re.sub(r"\s+", "", "".join(parts))
+    if not compact:
+        return "中文"
+    if len(_CJK.findall(compact)) / len(compact) > 0.15:
+        return "中文"
+    return "English"
 
+
+def _language_rule(language: str) -> str:
+    if language == "中文":
+        return "写作语言：中文。description、shortcut，以及 SKILL.md 里的标题、步骤、失败原因和做法都用中文。只有 name 使用英文 kebab-case。"
+    return "写作语言：English。description、shortcut，以及 SKILL.md 里的标题、步骤、失败原因和做法都用英文。只有 name 使用英文 kebab-case。"
+
+
+def skill_prompt(
+    *,
+    title: str,
+    summary: str,
+    conversation: str,
+    prior_memories: str = "",
+    prior_experience: str = "",
+) -> str:
+    language_rule = _language_rule(prose_language(title, summary, conversation, prior_memories, prior_experience))
+    prior = prior_experience.strip()
+    memories = prior_memories.strip()
+    context = ""
+    if prior or memories:
+        context = (
+            "相关的已有记忆和要修订的旧经验，与这次对话一起作为输入。"
+            "旧内容里仍然有效的步骤、约束和失败原因要保留，并合进这次对话里新出现的做法。"
+            "两边都没有出现过的命令和脚本不要编造。"
+        )
+        if prior:
+            context += f"\n\n要修订的旧经验：\n{prior[:4000]}"
+        if memories:
+            context += f"\n\n相关记忆：\n{memories[:6000]}"
+        context += "\n"
+    return f"""把下面这段真实执行记录提炼成一条待评测经验。正文仍使用 SKILL.md 的形式。{language_rule}保留对话里真正执行过的命令和修复，不要编造没出现过的脚本。这条经验还不能当作可直接使用的技能。
+{context}
 标题：{title}
 摘要：
 {summary}

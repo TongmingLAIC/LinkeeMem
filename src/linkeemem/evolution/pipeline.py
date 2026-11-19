@@ -111,6 +111,14 @@ class SessionBuffer:
 _MATERIAL_KINDS = {"fact", "preference", "decision", "workflow", "summary"}
 
 
+def _workspace_source(source: str) -> tuple[str | None, str]:
+    if source.startswith("ws:") and source.count(":") >= 2:
+        _, workspace, rest = source.split(":", 2)
+        if workspace:
+            return workspace, rest
+    return None, source
+
+
 def _env_int(key: str, default: int) -> int:
     raw = os.environ.get(key, "").strip()
     if not raw:
@@ -123,26 +131,65 @@ def _env_int(key: str, default: int) -> int:
 
 class EvolutionService:
     def __init__(self, store: EvolutionStore, memory: MemoryPort, llm: ChatClient, settings: Settings) -> None:
-        self.store = store
+        self._default_store = store
+        self._default_profile = str(getattr(memory, "_profile", "") or "")
+        self._libraries: dict[str, EvolutionStore] = {}
+        self._library_lock = threading.Lock()
         self.memory = memory
         self.llm = llm
         self.settings = settings
         self._sessions: dict[str, SessionBuffer] = {}
         self._dream_stop = threading.Event()
         self._dream_thread: threading.Thread | None = None
-        self.store.ensure_dream_timing(
-            {
-                "idleSeconds": str(_env_int("LINKEE_DREAM_IDLE_SECONDS", 60)),
-                "accumulateRounds": str(settings.accumulate_rounds),
-                "accumulateMaxChars": str(settings.accumulate_max_chars),
-                "intervalSeconds": str(_env_int("LINKEE_DREAM_INTERVAL_SECONDS", 15)),
-                "enabled": "1",
-            }
-        )
+        self._default_store.ensure_dream_timing(self._timing_defaults())
+
+    def _timing_defaults(self) -> dict[str, str]:
+        return {
+            "idleSeconds": str(_env_int("LINKEE_DREAM_IDLE_SECONDS", 60)),
+            "accumulateRounds": str(self.settings.accumulate_rounds),
+            "accumulateMaxChars": str(self.settings.accumulate_max_chars),
+            "intervalSeconds": str(_env_int("LINKEE_DREAM_INTERVAL_SECONDS", 15)),
+            "enabled": "1",
+        }
+
+    def _active_profile(self) -> str:
+        from linkeemem.auth import current_auth
+        from linkeemem.memory_port import current_profile
+
+        if current_auth.get() is not None:
+            return ""
+        return (current_profile.get() or "").strip()
+
+    @property
+    def store(self) -> EvolutionStore:
+        name = self._active_profile()
+        if not name or name == self._default_profile:
+            return self._default_store
+        with self._library_lock:
+            found = self._libraries.get(name)
+            if found is None:
+                found = EvolutionStore(self._default_store.data_dir / name)
+                found.ensure_dream_timing(self._timing_defaults())
+                self._libraries[name] = found
+            return found
+
+    def close(self) -> None:
+        self._default_store.close()
+        with self._library_lock:
+            stores = list(self._libraries.values())
+            self._libraries.clear()
+        for extra in stores:
+            extra.close()
+
+    def _buffer_key(self, session_key: str) -> str:
+        name = self._active_profile()
+        if name and name != self._default_profile:
+            return f"{name}:{session_key}"
+        return session_key
 
     def status(self) -> dict[str, Any]:
         skills, shortcuts = self.settings.capability_flags()
-        timing = self.store.dream_timing()
+        timing = self._default_store.dream_timing()
         counts = self.store.dream_counts()
         return {
             "experiences": "memory",
@@ -189,7 +236,7 @@ class EvolutionService:
             stored["enabled"] = "1" if bool(updates["enabled"]) else "0"
         if not stored:
             raise ValueError("没有可修改的沉淀时机")
-        timing = self.store.update_dream_timing(stored)
+        timing = self._default_store.update_dream_timing(stored)
         return {"ok": True, "dream": self.status()["dream"], "timing": timing}
 
     def note_material(self, *, source: str, content: str) -> bool:
@@ -210,33 +257,47 @@ class EvolutionService:
     def dream_once(self) -> dict[str, Any]:
         if not self.llm.configured:
             return {"ran": False, "reason": "未配置模型"}
-        timing = self.store.dream_timing()
+        timing = self._default_store.dream_timing()
         if not timing["enabled"]:
             return {"ran": False, "reason": "后台沉淀已关闭", "dream": self.status()["dream"]}
         now = _now()
-        sessions = self.store.claim_due_sessions(
-            now=now,
-            idle_ms=timing["idleSeconds"] * 1000,
-            rounds=timing["accumulateRounds"],
-            chars=timing["accumulateMaxChars"],
-        )
+        from linkeemem.auth import current_auth
+        from linkeemem.memory_port import current_profile
+
+        auth_on = current_auth.get() is not None
+        with self._library_lock:
+            names = [] if auth_on else list(self._libraries)
         session_outcomes: list[dict[str, Any]] = []
-        for session in sessions:
-            try:
-                outcome = self.execute(
-                    session_key=session["session_key"],
-                    agent_id=session["agent_id"],
-                    messages=session["messages"],
-                )
-            except Exception as exc:  # noqa: BLE001
-                outcome = {"outcome": "skip", "reason": str(exc)}
-            self.store.finish_dream_session(session["session_key"], session["updated_at"])
-            session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
         material_outcomes: list[dict[str, Any]] = []
-        for item in self.store.claim_materials():
-            material_outcomes.append(self._dream_material(item))
-            self.store.finish_material(item["id"])
-        self.store.mark_dream_run(now)
+
+        for profile in [None, *names]:
+            token = None if auth_on else current_profile.set(profile or self._default_profile or None)
+            try:
+                store = self._default_store if auth_on else self.store
+                sessions = store.claim_due_sessions(
+                    now=now,
+                    idle_ms=timing["idleSeconds"] * 1000,
+                    rounds=timing["accumulateRounds"],
+                    chars=timing["accumulateMaxChars"],
+                )
+                for session in sessions:
+                    try:
+                        outcome = self.execute(
+                            session_key=session["session_key"],
+                            agent_id=session["agent_id"],
+                            messages=session["messages"],
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        outcome = {"outcome": "skip", "reason": str(exc)}
+                    store.finish_dream_session(session["session_key"], session["updated_at"])
+                    session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
+                for item in store.claim_materials():
+                    material_outcomes.append(self._dream_material(item))
+                    store.finish_material(item["id"])
+            finally:
+                if token is not None:
+                    current_profile.reset(token)
+        self._default_store.mark_dream_run(now)
         return {
             "ran": True,
             "sessions": session_outcomes,
@@ -246,7 +307,7 @@ class EvolutionService:
 
     def _dream_loop(self) -> None:
         while not self._dream_stop.is_set():
-            timing = self.store.dream_timing()
+            timing = self._default_store.dream_timing()
             if self._dream_stop.wait(max(1, timing["intervalSeconds"])):
                 return
             try:
@@ -255,29 +316,37 @@ class EvolutionService:
                 continue
 
     def _dream_material(self, item: dict[str, Any]) -> dict[str, Any]:
+        workspace, source = _workspace_source(str(item.get("source") or ""))
         try:
-            parsed = extract_json(self.llm.complete(material_prompt(source=item["source"], content=item["content"])))
+            parsed = extract_json(self.llm.complete(material_prompt(source=source, content=item["content"])))
         except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
-            return {"id": item["id"], "source": item["source"], "saved": 0, "reason": str(exc)}
+            return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc)}
         raw_items = parsed.get("items")
         if not isinstance(raw_items, list):
-            return {"id": item["id"], "source": item["source"], "saved": 0, "reason": "缺少 items"}
+            return {"id": item["id"], "source": source, "saved": 0, "reason": "缺少 items"}
         saved = 0
-        for raw in raw_items[:5]:
-            if not isinstance(raw, dict):
-                continue
-            content = str(raw.get("content") or "").strip()
-            kind = str(raw.get("kind") or "fact")
-            if not content or kind not in _MATERIAL_KINDS:
-                continue
-            self.memory.save_record(
-                content=content[:4000],
-                kind=kind,
-                scope="profile",
-                metadata={"source": "dream", "dreamSource": item["source"]},
-            )
-            saved += 1
-        return {"id": item["id"], "source": item["source"], "saved": saved}
+        from linkeemem.memory_port import current_profile
+
+        profile_token = current_profile.set(workspace) if workspace else None
+        try:
+            for raw in raw_items[:5]:
+                if not isinstance(raw, dict):
+                    continue
+                content = str(raw.get("content") or "").strip()
+                kind = str(raw.get("kind") or "fact")
+                if not content or kind not in _MATERIAL_KINDS:
+                    continue
+                self.memory.save_record(
+                    content=content[:4000],
+                    kind=kind,
+                    scope="profile",
+                    metadata={"source": "dream", "dreamSource": source},
+                )
+                saved += 1
+        finally:
+            if profile_token is not None:
+                current_profile.reset(profile_token)
+        return {"id": item["id"], "source": source, "saved": saved}
 
     def ingest(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         reason = skip_reason(messages)
@@ -286,7 +355,7 @@ class EvolutionService:
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
         if self.llm.configured:
             session = self.store.append_dream_session(session_key=session_key, agent_id=agent_id, messages=messages)
-            timing = self.store.dream_timing()
+            timing = self._default_store.dream_timing()
             return {
                 "skipped": False,
                 "persisted": persisted,
@@ -298,10 +367,10 @@ class EvolutionService:
                 "accumulateRounds": timing["accumulateRounds"],
                 "outcome": None,
             }
-        buffer = self._sessions.setdefault(session_key, SessionBuffer())
+        buffer = self._sessions.setdefault(self._buffer_key(session_key), SessionBuffer())
         buffer.rounds += 1
         buffer.messages.extend(messages)
-        timing = self.store.dream_timing()
+        timing = self._default_store.dream_timing()
         ready = buffer.rounds >= timing["accumulateRounds"] or buffer.chars >= timing["accumulateMaxChars"]
         if not ready:
             return {
@@ -322,10 +391,17 @@ class EvolutionService:
         if reason:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
+        if self.llm.configured and self.store.take_pending_session(session_key) == "running":
+            return {
+                "skipped": False,
+                "persisted": persisted,
+                "triggered": False,
+                "dreaming": True,
+                "reason": "这段对话正在后台沉淀",
+                "outcome": None,
+            }
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=messages)
-        self._sessions.pop(session_key, None)
-        if self.llm.configured:
-            self.store.clear_dream_session(session_key)
+        self._sessions.pop(self._buffer_key(session_key), None)
         return self._triggered(persisted, outcome)
 
     def _generate(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
@@ -401,6 +477,7 @@ class EvolutionService:
                 "summaryText": summary_text,
                 "userGoal": user_goal,
                 "rawQuery": raw_query,
+                "memoryHits": _memory_input(hits),
             },
         )
 
@@ -414,6 +491,7 @@ class EvolutionService:
             summary_text=str(payload.get("summaryText") or ""),
             user_goal=str(payload.get("userGoal") or ""),
             raw_query=str(payload.get("rawQuery") or ""),
+            memory_hits=payload.get("memoryHits") if isinstance(payload.get("memoryHits"), list) else [],
         )
         if not result.get("needsModel"):
             self.store.delete_pending(session_key)
@@ -495,6 +573,7 @@ class EvolutionService:
             summary_text=summary_text,
             user_goal=user_goal,
             raw_query=raw_query,
+            memory_hits=_memory_input(hits),
         )
 
     def _apply(
@@ -507,6 +586,7 @@ class EvolutionService:
         summary_text: str,
         user_goal: str,
         raw_query: str,
+        memory_hits: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         kind = str(decision.get("decision") or "").lower()
         action = str(decision.get("action") or "").lower()
@@ -539,6 +619,7 @@ class EvolutionService:
             summary_text=summary_text,
             user_goal=user_goal,
             confidence=confidence,
+            memory_hits=memory_hits or [],
         )
 
     def _experience(
@@ -551,10 +632,25 @@ class EvolutionService:
         summary_text: str,
         user_goal: str,
         confidence: float,
+        memory_hits: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:12000]
         title = str(decision.get("skillName") or user_goal or summary_text[:50])
-        prompt = skill_prompt(title=title, summary=summary_text, conversation=conversation)
+        remembered = list(memory_hits or [])
+        target = str(decision.get("targetId") or "").strip()
+        action = str(decision.get("action") or "").lower()
+        prior_experience = ""
+        if action == "update" and target:
+            matched = next((item.get("content") or "" for item in remembered if item.get("id") == target), "")
+            prior_experience = self._prior_experience(target) or matched
+            remembered = [item for item in remembered if item.get("id") != target]
+        prompt = skill_prompt(
+            title=title,
+            summary=summary_text,
+            conversation=conversation,
+            prior_memories=_format_memory_input(remembered),
+            prior_experience=prior_experience,
+        )
         if not self.llm.configured:
             return self._ask_model(
                 session_key=session_key,
@@ -581,6 +677,12 @@ class EvolutionService:
                 "action": str(decision.get("action") or ""),
             },
         )
+
+    def _prior_experience(self, item_id: str) -> str:
+        found = self.memory.lookup(item_id)
+        if not isinstance(found, dict):
+            return ""
+        return str(found.get("content") or "").strip()
 
     def _shortcut(
         self,
@@ -738,6 +840,38 @@ class EvolutionService:
             "created": saved["created"],
             "confidence": confidence,
         }
+
+
+def _memory_input(hits: list[dict[str, Any]]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        text = str(hit.get("snippet") or hit.get("content") or "").strip()
+        if not text:
+            continue
+        rows.append(
+            {
+                "id": str(hit.get("id") or ""),
+                "kind": str(hit.get("kind") or ""),
+                "name": str(hit.get("name") or ""),
+                "content": text[:1500],
+            }
+        )
+        if len(rows) >= 6:
+            break
+    return rows
+
+
+def _format_memory_input(rows: list[dict[str, str]]) -> str:
+    lines = []
+    for item in rows:
+        if not str(item.get("content") or "").strip():
+            continue
+        kind = item.get("kind") or "memory"
+        name = f" {item['name']}" if item.get("name") else ""
+        lines.append(f"- [{kind}] {item.get('id') or ''}{name}: {item['content']}")
+    return "\n".join(lines)
 
 
 def _format_hits(hits: list[dict[str, Any]]) -> str:

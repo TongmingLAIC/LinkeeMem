@@ -145,7 +145,7 @@ class LinKeeMemTests(unittest.TestCase):
             finally:
                 server.evolution.store.close()
 
-    def test_storage_tools_cannot_leave_the_shared_profile(self):
+    def test_profile_argument_switches_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
             try:
@@ -167,9 +167,20 @@ class LinKeeMemTests(unittest.TestCase):
                     }
                 )
                 self.assertEqual(plane.calls[-1][0], "lk_kb_search")
+                self.assertEqual(plane.calls[-1][1]["profile"], "workbuddy-only")
+                server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "kb_search", "arguments": {"operation_id": "op", "query": "制度"}},
+                    }
+                )
                 self.assertEqual(plane.calls[-1][1]["profile"], "shared")
+                schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "memory_save")
+                self.assertIn("profile", schema["inputSchema"]["properties"])
             finally:
-                server.evolution.store.close()
+                server.evolution.close()
 
     def test_evolution_records_agent_but_stores_shared_skill_pool(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -369,6 +380,92 @@ class LinKeeMemTests(unittest.TestCase):
             finally:
                 server.evolution.store.close()
 
+    def test_immediate_run_does_not_write_while_background_holds_the_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(
+                [
+                    '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
+                    '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
+                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                ]
+            )
+            server, plane = build(tmp, llm, rounds=1)
+            try:
+                server.evolution.store.append_dream_session(
+                    session_key="s1",
+                    agent_id="shared",
+                    messages=[{"role": "user", "content": "帮我部署服务"}],
+                )
+                claimed = server.evolution.store.claim_due_sessions(now=10**15, idle_ms=0, rounds=1, chars=1)
+                self.assertEqual(len(claimed), 1)
+                immediate = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "evolution_run",
+                            "arguments": {
+                                "sessionKey": "s1",
+                                "messages": [{"role": "user", "content": "帮我部署服务"}],
+                            },
+                        },
+                    }
+                )
+                body = immediate["result"]["structuredContent"]
+                self.assertFalse(body["triggered"])
+                self.assertTrue(body["dreaming"])
+                self.assertEqual(len(llm.replies), 3)
+                outcome = server.evolution.execute(
+                    session_key="s1",
+                    agent_id="shared",
+                    messages=claimed[0]["messages"],
+                )
+                self.assertEqual(outcome["outcome"], "experience")
+                saved = [
+                    arguments
+                    for name, arguments in plane.calls
+                    if name == "lk_memory_save" and arguments.get("kind") == "experience"
+                ]
+                self.assertEqual(len(saved), 1)
+            finally:
+                server.evolution.close()
+
+    def test_immediate_run_removes_the_queue_before_background_can_claim_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(
+                [
+                    '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
+                    '{"decision":"skip","action":"skip","confidence":0.2,"reason":"一次"}',
+                ]
+            )
+            server, _plane = build(tmp, llm, rounds=1)
+            try:
+                server.evolution.store.append_dream_session(
+                    session_key="s1",
+                    agent_id="shared",
+                    messages=[{"role": "user", "content": "帮我部署服务"}],
+                )
+                result = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "evolution_run",
+                            "arguments": {
+                                "sessionKey": "s1",
+                                "messages": [{"role": "user", "content": "帮我部署服务"}],
+                            },
+                        },
+                    }
+                )
+                self.assertTrue(result["result"]["structuredContent"]["triggered"])
+                claimed = server.evolution.store.claim_due_sessions(now=10**15, idle_ms=0, rounds=1, chars=1)
+                self.assertEqual(claimed, [])
+            finally:
+                server.evolution.close()
+
     def test_configured_model_turns_new_material_into_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
             llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision"}]}'])
@@ -442,6 +539,53 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertEqual(len(members), 2)
             finally:
                 server.evolution.store.close()
+
+    def test_named_library_keeps_its_own_shortcuts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, _plane = build(tmp)
+            try:
+                created = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "shortcut_create",
+                            "arguments": {"description": "先看日志", "profile": "alpha"},
+                        },
+                    }
+                )
+                self.assertEqual(created["result"]["structuredContent"]["description"], "先看日志")
+                own = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "shortcut_list", "arguments": {"profile": "alpha"}},
+                    }
+                )
+                shared = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "shortcut_list", "arguments": {}},
+                    }
+                )
+                self.assertEqual(own["result"]["structuredContent"]["total"], 1)
+                self.assertEqual(shared["result"]["structuredContent"]["total"], 0)
+                self.assertTrue((Path(tmp) / "alpha" / "evolution.sqlite").exists())
+                rejected = server.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "shortcut_list", "arguments": {"profile": "../outside"}},
+                    }
+                )
+                self.assertTrue(rejected["result"]["isError"])
+            finally:
+                server.evolution.close()
 
 
 if __name__ == "__main__":
