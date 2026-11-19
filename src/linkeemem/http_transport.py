@@ -5,25 +5,28 @@ import hmac
 import json
 import os
 import secrets
-import tempfile
 import sys
+import tempfile
 import threading
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from filelock import FileLock
 
+from linkeemem.auth import PROFILE_RE, AccessGate, AuthContext, AuthError, auth_configured, current_access, current_auth
 from linkeemem.paths import product_root
-from linkeemem.server import Server
+from linkeemem.server import INSTRUCTIONS, Server
 
 MAX_BODY = 8 * 1024 * 1024
-MAX_SESSIONS = 4096
-SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_HEADER_NAMES = {
+    "content-type": "Content-Type",
+    "mcp-session-id": "Mcp-Session-Id",
+    "www-authenticate": "WWW-Authenticate",
+}
 
 
 @dataclass
@@ -38,34 +41,44 @@ class HttpTransport:
     server: Server
     token: str
     allowed_origins: set[str] = field(default_factory=set)
-    sessions: dict[str, str] = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    gate: AccessGate | None = None
+    _bridge: "_ProtocolBridge" = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._bridge = _ProtocolBridge(self.server)
 
     def handle(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> HttpResponse:
         header_map = {str(key).lower(): value for key, value in headers.items()}
-        route = urlparse(path).path.rstrip("/") or "/"
+        parsed = urlparse(path)
+        route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
             return self._json(200, {"ok": True}, origin)
+        if route.startswith("/admin"):
+            return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
         if route != "/mcp":
             return self._json(404, {"error": "not found"}, origin)
         if origin and not self._origin_allowed(origin):
             return self._json(403, {"error": "origin not allowed"}, origin)
         if method == "OPTIONS":
             return HttpResponse(204, self._cors(origin))
-        if not self._authorized(header_map.get("authorization", "")):
+        auth = self._authenticate(header_map.get("authorization", ""))
+        if auth is False:
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
-        if method == "GET":
-            headers_out = self._cors(origin)
-            headers_out["Allow"] = "POST, DELETE, OPTIONS"
-            return self._json(405, {"error": "method not allowed"}, origin, headers_out)
-        if method == "DELETE":
-            return self._delete(header_map, origin)
-        if method != "POST":
+        active = auth if isinstance(auth, AuthContext) else None
+        auth_token = current_auth.set(active)
+        access_token = current_access.set(self.gate.store if self.gate is not None and active is not None else None)
+        try:
+            if method == "POST":
+                return self._post(header_map, body, origin)
+            if method in {"GET", "DELETE"}:
+                return self._forward(method, header_map, body, origin)
             return self._json(405, {"error": "method not allowed"}, origin)
-        return self._post(header_map, body, origin)
+        finally:
+            current_auth.reset(auth_token)
+            current_access.reset(access_token)
 
     def _post(self, headers: dict[str, str], body: bytes, origin: str) -> HttpResponse:
         if media_type(headers.get("content-type", "")) != "application/json":
@@ -83,66 +96,107 @@ class HttpTransport:
             return self._json(400, {"error": "invalid content length"}, origin)
         if length < 0 or length > MAX_BODY or len(body) > MAX_BODY:
             return self._json(413, {"error": "body too large"}, origin)
-        protocol = headers.get("mcp-protocol-version", "").strip()
-        if protocol and protocol not in SUPPORTED_PROTOCOLS:
-            return self._rpc(400, None, -32600, "Unsupported protocol version", origin, accepted)
+        return self._forward("POST", headers, body, origin)
+
+    def _forward(self, method: str, headers: dict[str, str], body: bytes, origin: str) -> HttpResponse:
         try:
-            message = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return self._rpc(400, None, -32700, str(exc), origin, accepted)
-        if not isinstance(message, dict):
-            return self._rpc(400, None, -32600, "Invalid request", origin, accepted)
-        session_id = headers.get("mcp-session-id", "").strip()
-        method = str(message.get("method") or "")
-        with self.lock:
-            if method != "initialize":
-                if session_id not in self.sessions:
-                    return self._json(404, {"error": "session not found"}, origin)
-                self.server.client_name = self.sessions[session_id]
-            elif session_id in self.sessions:
-                self.server.client_name = self.sessions[session_id]
-            else:
-                self.server.client_name = "agent"
-            try:
-                response = self.server.handle(message)
-            except Exception as exc:
-                print(f"LinKeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
-                return self._rpc(500, message.get("id"), -32603, "Internal error", origin, accepted)
-            if response is None:
-                return HttpResponse(202, self._cors(origin))
-            if method == "initialize" and "result" in response:
-                if session_id not in self.sessions:
-                    session_id = uuid.uuid4().hex
-                    self._remember(session_id)
-                else:
-                    self.sessions[session_id] = self.server.client_name
+            status, response_headers, payload = self._bridge.call(
+                method,
+                headers,
+                body,
+                current_auth.get(),
+                current_access.get(),
+            )
+        except Exception as exc:
+            print(f"LinKeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return self._json(500, {"error": "internal error"}, origin)
         extra = self._cors(origin)
-        if method == "initialize" and "result" in response:
-            extra["Mcp-Session-Id"] = session_id
-        status = 200
-        payload = response
-        if "application/json" in accepted:
-            return self._json(status, payload, origin, extra)
-        return self._sse(payload, extra)
+        for key, value in response_headers:
+            extra[_HEADER_NAMES.get(key.lower(), key)] = value
+        return HttpResponse(status, extra, payload)
 
-    def _delete(self, headers: dict[str, str], origin: str) -> HttpResponse:
-        session_id = headers.get("mcp-session-id", "").strip()
-        with self.lock:
-            if session_id not in self.sessions:
-                return self._json(404, {"error": "session not found"}, origin)
-            del self.sessions[session_id]
-        return HttpResponse(204, self._cors(origin))
-
-    def _remember(self, session_id: str) -> None:
-        if len(self.sessions) >= MAX_SESSIONS:
-            self.sessions.pop(next(iter(self.sessions)))
-        self.sessions[session_id] = self.server.client_name
-
-    def _authorized(self, header: str) -> bool:
+    def _authenticate(self, header: str) -> AuthContext | None | bool:
         scheme, _, rest = header.strip().partition(" ")
         if scheme.lower() != "bearer" or not rest.strip():
             return False
-        return hmac.compare_digest(rest.strip(), self.token)
+        if self.gate is None:
+            return None if hmac.compare_digest(rest.strip(), self.token) else False
+        try:
+            return self.gate.verify(rest.strip())
+        except AuthError:
+            return False
+
+    def _admin(
+        self,
+        method: str,
+        route: str,
+        headers: dict[str, str],
+        body: bytes,
+        origin: str,
+        query: dict[str, list[str]] | None = None,
+    ) -> HttpResponse:
+        if self.gate is None:
+            return self._json(404, {"error": "not found"}, origin)
+        if not self.gate.admin_ok(headers.get("authorization", "")):
+            headers_out = self._cors(origin)
+            headers_out["WWW-Authenticate"] = "Bearer"
+            return self._json(401, {"error": "unauthorized"}, origin, headers_out)
+        if route == "/admin/policy" and method == "GET":
+            return self._json(200, self.gate.store.snapshot(), origin)
+        if route == "/admin/experiences" and method == "GET":
+            from linkeemem.admin_data import list_experiences
+
+            workspace = str((query or {}).get("workspace", [""])[0]).strip()
+            try:
+                items = list_experiences(workspace)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/experiences/approve" and method == "POST":
+            from linkeemem.admin_data import approve_experience
+
+            approved_body = _json_object(body)
+            if approved_body is None:
+                return self._json(400, {"error": "invalid json"}, origin)
+            try:
+                approved = approve_experience(
+                    str(approved_body.get("workspace") or ""),
+                    str(approved_body.get("id") or ""),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, approved, origin)
+        if method in {"POST", "DELETE"}:
+            payload = _json_object(body)
+            if payload is None:
+                return self._json(400, {"error": "invalid json"}, origin)
+        else:
+            payload = None
+        if route == "/admin/revocations" and method == "POST" and payload is not None:
+            jti = str(payload.get("jti") or "").strip()
+            exp = payload.get("exp")
+            if not jti or not isinstance(exp, int) or isinstance(exp, bool) or exp < 0:
+                return self._json(400, {"error": "jti and exp required"}, origin)
+            self.gate.store.revoke(jti, exp)
+            return self._json(200, {"ok": True}, origin)
+        if route == "/admin/grants" and method in {"POST", "DELETE"} and payload is not None:
+            workspace = str(payload.get("workspace") or "").strip()
+            reader = str(payload.get("reader") or "").strip()
+            subject = str(payload.get("subject") or "").strip()
+            if (
+                not workspace
+                or not reader
+                or not subject
+                or workspace in {".", ".."}
+                or PROFILE_RE.fullmatch(workspace) is None
+            ):
+                return self._json(400, {"error": "workspace, reader and subject required"}, origin)
+            if method == "POST":
+                self.gate.store.grant(workspace, reader, subject)
+            else:
+                self.gate.store.revoke_grant(workspace, reader, subject)
+            return self._json(200, {"ok": True}, origin)
+        return self._json(404, {"error": "not found"}, origin)
 
     def _origin_allowed(self, origin: str) -> bool:
         key = origin_key(origin)
@@ -174,33 +228,20 @@ class HttpTransport:
         extra["Content-Type"] = "application/json; charset=utf-8"
         return HttpResponse(status, extra, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
-    def _sse(self, payload: dict[str, Any], headers: dict[str, str]) -> HttpResponse:
-        headers["Content-Type"] = "text/event-stream; charset=utf-8"
-        data = json.dumps(payload, ensure_ascii=False)
-        body = f"event: message\ndata: {data}\n\n".encode("utf-8")
-        return HttpResponse(200, headers, body)
-
-    def _rpc(
-        self,
-        status: int,
-        request_id: Any,
-        code: int,
-        message: str,
-        origin: str,
-        accepted: set[str],
-    ) -> HttpResponse:
-        payload = {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
-        if "application/json" in accepted or "text/event-stream" not in accepted:
-            return self._json(status, payload, origin)
-        return self._sse(payload, self._cors(origin))
-
-
 def media_type(value: str) -> str:
     return value.split(";", 1)[0].strip().lower()
 
 
 def accept_types(value: str) -> set[str]:
     return {media_type(part) for part in value.split(",") if part.strip()}
+
+
+def _json_object(body: bytes) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(body.decode("utf-8")) if body else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def origin_key(origin: str) -> str:
@@ -212,6 +253,101 @@ def origin_key(origin: str) -> str:
         host = f"[{host}]"
     port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.scheme.lower()}://{host}{port}"
+
+
+class _ProtocolBridge:
+    """在一条常驻事件循环里跑官方 SDK，让同步 HTTP 入口也能协商协议版本。"""
+
+    def __init__(self, server: Server) -> None:
+        from linkeemem.mcp_adapter import create_server, streamable_http_app
+
+        sdk = create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool)
+        self._app = streamable_http_app(sdk, MAX_BODY, [])
+        self._ready = threading.Event()
+        self._error: BaseException | None = None
+        self._portal: Any = None
+        self._thread = threading.Thread(target=self._thread_main, name="linkeemem-mcp", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(15) or self._error is not None:
+            raise RuntimeError("MCP 协议服务没有启动") from self._error
+
+    def _thread_main(self) -> None:
+        import anyio
+
+        try:
+            anyio.run(self._serve)
+        except Exception as exc:
+            self._error = exc
+            self._ready.set()
+
+    async def _serve(self) -> None:
+        from anyio.from_thread import BlockingPortal
+
+        async with self._app.router.lifespan_context(self._app):
+            async with BlockingPortal() as portal:
+                self._portal = portal
+                self._ready.set()
+                await portal.sleep_until_stopped()
+
+    def call(
+        self,
+        method: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        auth: AuthContext | None,
+        access: Any,
+    ) -> tuple[int, list[tuple[str, str]], bytes]:
+        if self._portal is None:
+            raise RuntimeError("MCP 协议服务没有启动")
+        return self._portal.call(self._invoke, method, dict(headers), body, auth, access)
+
+    async def _invoke(
+        self,
+        method: str,
+        headers: dict[str, str],
+        body: bytes,
+        auth: AuthContext | None,
+        access: Any,
+    ) -> tuple[int, list[tuple[str, str]], bytes]:
+        status = 500
+        response_headers: list[tuple[str, str]] = []
+        chunks: list[bytes] = []
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message: dict[str, Any]) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+                response_headers.extend(
+                    (key.decode("latin-1"), value.decode("latin-1")) for key, value in message.get("headers") or []
+                )
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body") or b""
+                if chunk:
+                    chunks.append(chunk)
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "query_string": b"",
+            "headers": [
+                (str(key).lower().encode("latin-1"), str(value).encode("latin-1")) for key, value in headers.items()
+            ],
+            "client": ("127.0.0.1", 0),
+            "server": ("127.0.0.1", 80),
+            "state": {},
+            "linkee.auth": auth,
+            "linkee.access": access,
+        }
+        await self._app(scope, receive, send)
+        return status, response_headers, b"".join(chunks)
 
 
 def load_token(environ: Mapping[str, str]) -> str:
@@ -232,7 +368,6 @@ def load_token(environ: Mapping[str, str]) -> str:
             token = secrets.token_urlsafe(32)
             temporary = None
             try:
-                # NamedTemporaryFile creates a private file (0600 on POSIX).
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
                     temporary = Path(stream.name)
                     stream.write(token + "\n")
@@ -260,4 +395,11 @@ def read_settings(environ: Mapping[str, str]) -> tuple[str, int, str, set[str]]:
         for item in str(environ.get("LINKEE_HTTP_ALLOWED_ORIGINS", "")).split(",")
         if item.strip()
     }
-    return host, port, load_token(environ), origins
+    if auth_configured(environ):
+        admin = str(environ.get("LINKEE_ADMIN_TOKEN", "")).strip()
+        if len(admin) < 16:
+            raise ValueError("LINKEE_ADMIN_TOKEN 至少需要 16 个字符")
+        token = str(environ.get("LINKEE_MCP_TOKEN", "")).strip()
+    else:
+        token = load_token(environ)
+    return host, port, token, origins

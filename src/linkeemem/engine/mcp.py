@@ -6,7 +6,6 @@ import json
 import os
 import sqlite3
 import time
-import sys
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -61,9 +60,8 @@ def definitions():
 def load_settings(profile=None):
     settings = DataSettings()
     bound = os.environ.get('LINKEE_PROFILE')
-    if bound and profile and bound != profile:
-        raise PermissionError('This server is bound to a different profile')
-    settings.data.profile = bound or profile or settings.data.profile
+    # 调用方传入的库名优先。未传时用启动时绑定的那一套。
+    settings.data.profile = profile or bound or settings.data.profile
     root = os.environ.get('LINKEE_DATA_ROOT')
     if root:
         settings.data.base_dir = Path(root).expanduser().resolve()
@@ -216,16 +214,17 @@ def handle(message):
     return {'jsonrpc': '2.0', 'id': request_id, 'result': result}
 
 
+def call_tool(name, arguments, caller):
+    del caller
+    return asyncio.run(execute(name, arguments or {}))
+
+
 def main():
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        try:
-            response = handle(json.loads(line))
-        except (ValueError, TypeError, AttributeError) as exc:
-            response = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': str(exc)}}
-        if response is not None:
-            print(json.dumps(response, ensure_ascii=False, default=str), flush=True)
+    from linkeemem.mcp_adapter import create_server, run_stdio
+
+    run_stdio(create_server(
+        'linkeemem-context', '2.1.0', INSTRUCTIONS, lambda: definitions().values(), call_tool,
+    ))
 
 
 if __name__ == '__main__':

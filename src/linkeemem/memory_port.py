@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import contextvars
+import os
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from linkeemem.evolution.memory import user_contents
 
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
+current_person: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_person", default="")
+current_profile: contextvars.ContextVar[str | None] = contextvars.ContextVar("linkee_profile", default=None)
 
-KINDS = {"preference", "decision", "workflow", "summary", "skill", "fact"}
+KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
 
@@ -17,7 +21,7 @@ TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆�
 只输出 JSON：
 {"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"]}]}
 
-kind 只能是 fact、preference、decision、workflow、summary、skill。没有可保留的团队记忆时 items 用空数组。
+kind 只能是 fact、preference、decision、workflow、summary、experience、skill。没有可保留的团队记忆时 items 用空数组。
 
 原始记忆：
 """
@@ -52,6 +56,36 @@ class EnginePlane:
             raise RuntimeError(f"{name} 没有返回对象")
         return unwrap(payload)
 
+    def lookup_memory(self, profile: str, item_id: str) -> dict[str, Any] | None:
+        import json
+        import sqlite3
+
+        from linkeemem.engine.mcp import load_settings
+
+        database = load_settings(profile).data.storage_dir / "memory.db"
+        if not database.exists():
+            return None
+        with sqlite3.connect(database) as connection:
+            row = connection.execute(
+                "SELECT content, metadata, profile FROM memory_v2 WHERE id = ? AND status = 'active'",
+                (item_id,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            metadata = json.loads(row[1] or "{}")
+        except json.JSONDecodeError:
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return {
+            "id": item_id,
+            "content": str(row[0] or ""),
+            "profile": str(row[2] or profile),
+            "person": str(metadata.get("person") or metadata.get("agent") or ""),
+            "layer": str(metadata.get("layer") or "member"),
+        }
+
     def tool_definitions(self) -> list[dict[str, Any]]:
         return list(self._mcp.definitions().values())
 
@@ -59,7 +93,11 @@ class EnginePlane:
 class SharedMemory:
     def __init__(self, plane: DataPlane, profile: str) -> None:
         self.plane = plane
-        self.profile = profile
+        self._profile = profile
+
+    @property
+    def profile(self) -> str:
+        return current_profile.get() or self._profile
 
     def save_record(
         self,
@@ -71,6 +109,7 @@ class SharedMemory:
         metadata: dict[str, Any] | None = None,
         person: str = "",
         layer: str = "member",
+        supersedes: str = "",
     ) -> dict[str, Any]:
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
@@ -79,9 +118,20 @@ class SharedMemory:
         if layer not in LAYERS:
             raise ValueError(f"不支持的 layer：{layer}")
         agent = current_agent.get()
-        who = person.strip()[:80] or agent
+        who = person.strip()[:80] or current_person.get() or agent
+        old_id = supersedes.strip()
 
         def write(operation_id: str) -> dict[str, Any]:
+            if old_id:
+                self._check_replaceable(operation_id, old_id, person=who, layer=layer)
+            duplicate = self._find_duplicate(
+                operation_id, content, kind=kind, scope=scope, session_id=session_id,
+                person=who, layer=layer, exclude=old_id,
+            ) if dedup_enabled() else ""
+            if duplicate:
+                if old_id:
+                    self._archive(operation_id, old_id)
+                return {"id": duplicate, "deduplicated": True}
             record = {
                 **(metadata or {}),
                 "source": "linkeemem",
@@ -89,6 +139,8 @@ class SharedMemory:
                 "person": who,
                 "layer": layer,
             }
+            if old_id:
+                record["supersedes"] = old_id
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
@@ -99,24 +151,13 @@ class SharedMemory:
             }
             if scope == "session":
                 arguments["session_id"] = session_id or "shared"
-            return self.plane.call("lk_memory_save", arguments)
+            saved = self.plane.call("lk_memory_save", arguments)
+            if old_id:
+                self._archive(operation_id, old_id)
+            return saved
 
         saved = self._session("write", session_id or "shared", write)
-
-        def _saved_id(payload: dict[str, Any]) -> str:
-            if not isinstance(payload, dict):
-                return ""
-            direct = payload.get("id")
-            if isinstance(direct, str) and direct:
-                return direct
-            # write path returns a ledger receipt: results[0].details.id
-            for res in payload.get("results") or []:
-                details = res.get("details") if isinstance(res, dict) else None
-                if isinstance(details, dict) and isinstance(details.get("id"), str):
-                    return details["id"]
-            return ""
-
-        return {
+        body = {
             "id": _saved_id(saved),
             "scope": scope,
             "kind": kind,
@@ -125,6 +166,84 @@ class SharedMemory:
             "person": who,
             "layer": layer,
         }
+        if saved.get("deduplicated"):
+            body["deduplicated"] = True
+        if old_id:
+            body["superseded"] = old_id
+        return body
+
+    def _archive(self, operation_id: str, item_id: str) -> None:
+        # Soft delete: the record leaves recall but stays readable via memory_get.
+        self.plane.call(
+            "lk_memory_forget",
+            {"operation_id": operation_id, "profile": self.profile, "item_id": item_id, "hard": False},
+        )
+
+    def _find_duplicate(
+        self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
+        person: str, layer: str, exclude: str,
+    ) -> str:
+        """Return the id of an active memory with the same content, person, kind, scope and layer.
+
+        Only exact matches after normalizing case, whitespace and trailing
+        punctuation count: merging merely similar memories needs a threshold and
+        can lose information. Different people keep their own copies so a team
+        rollup can still see that several people said the same thing.
+        """
+        target = normalize_content(content)
+        if not target:
+            return ""
+        arguments: dict[str, Any] = {
+            "operation_id": operation_id,
+            "profile": self.profile,
+            # Query with the normalized text: the lexical fallback matches whole
+            # whitespace-separated terms, so trailing punctuation would hide the match.
+            "query": target[:500],
+            "top_k": 20,
+            "kinds": [kind],
+            "scope_filter": [scope],
+        }
+        if scope == "session":
+            arguments["session_id"] = session_id or "shared"
+        payload = self.plane.call("lk_memory_recall", arguments)
+        results = payload.get("results") if isinstance(payload, dict) else None
+        for item in results if isinstance(results, list) else []:
+            if not isinstance(item, dict) or str(item.get("id") or "") in ("", exclude):
+                continue
+            metadata = _meta(item)
+            if (
+                item.get("status", "active") == "active"
+                and str(item.get("kind") or "") == kind
+                and str(item.get("scope") or scope) == scope
+                and str(metadata.get("person") or metadata.get("agent") or "") == person
+                and str(metadata.get("layer") or "member") == layer
+                and normalize_content(str(item.get("content") or "")) == target
+            ):
+                return str(item["id"])
+        return ""
+
+    def _check_replaceable(self, operation_id: str, old_id: str, *, person: str, layer: str) -> None:
+        """Only an active memory of the same person and layer in this profile may be replaced.
+
+        The library is shared by every agent, so a wrong or foreign id must not
+        silently archive someone else's memory.
+        """
+        found = self.plane.call(
+            "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": old_id},
+        )
+        item = found.get("item") if isinstance(found, dict) else None
+        if not isinstance(item, dict):
+            raise ValueError(f"supersedes 指向的记忆不存在：{old_id}")
+        if item.get("status", "active") != "active":
+            raise ValueError(f"supersedes 指向的记忆已被替换或删除：{old_id}")
+        if item.get("profile") not in (None, self.profile):
+            raise ValueError("supersedes 指向的记忆不在当前共享库里")
+        metadata = _meta(item)
+        owner = str(metadata.get("person") or metadata.get("agent") or "")
+        if owner != person:
+            raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
+        if str(metadata.get("layer") or "member") != layer:
+            raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
 
     def save_user_turns(self, *, agent_id: str, session_key: str, messages: list[dict[str, str]]) -> int:
         del agent_id
@@ -145,7 +264,7 @@ class SharedMemory:
                         "metadata": {
                             "source": "linkeemem",
                             "agent": current_agent.get(),
-                            "person": current_agent.get(),
+                            "person": current_person.get() or current_agent.get(),
                             "layer": "member",
                             "sessionKey": session_key,
                             "role": "user",
@@ -205,7 +324,7 @@ class SharedMemory:
             return [_public_hit(item) for item in results if isinstance(item, dict)]
 
         hits = self._session("read", "linkee-recall", read)
-        return _filter_layer(hits, layer=layer, person=person)
+        return _newest_first(_filter_layer(hits, layer=layer, person=person))
 
     def rollup(self, *, query: str, top_k: int = 20) -> dict[str, Any]:
         members = self.recall_query(query=query, top_k=top_k, scope_filter=["global", "profile"], layer="member")
@@ -251,6 +370,21 @@ class SharedMemory:
             )
         return {"layer": "team", "count": len(saved), "results": saved}
 
+    def get(self, item_id: str) -> dict[str, Any]:
+        def read(operation_id: str) -> dict[str, Any]:
+            return self.plane.call(
+                "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": item_id},
+            )
+
+        found = self._session("read", "linkee-get", read)
+        item = found.get("item") if isinstance(found, dict) else None
+        if not isinstance(item, dict):
+            return {"id": item_id, "found": False}
+        hit = _public_hit(item)
+        hit["status"] = str(item.get("status") or "active")
+        hit["supersedes"] = str(_meta(item).get("supersedes") or "")
+        return {"id": item_id, "found": True, "item": hit}
+
     def forget(self, item_id: str, *, hard: bool = False) -> dict[str, Any]:
         def write(operation_id: str) -> dict[str, Any]:
             return self.plane.call(
@@ -259,6 +393,13 @@ class SharedMemory:
             )
 
         return self._session("write", "linkee-forget", write)
+
+    def lookup(self, item_id: str) -> dict[str, Any] | None:
+        finder = getattr(self.plane, "lookup_memory", None)
+        if not callable(finder):
+            return None
+        found = finder(self.profile, item_id)
+        return found if isinstance(found, dict) else None
 
     def _session(self, mode: str, session_id: str, action):
         begin: dict[str, Any] = {"mode": mode, "profile": self.profile, "session_id": session_id or "shared"}
@@ -272,6 +413,54 @@ class SharedMemory:
             return action(operation_id)
         finally:
             self.plane.call("lk_operation_close", {"operation_id": operation_id, "profile": self.profile})
+
+
+_TRAILING_PUNCTUATION = "。．.！!？?；;，,、 "
+
+
+def normalize_content(text: str) -> str:
+    """Case-folded text with whitespace collapsed and trailing punctuation removed."""
+    return " ".join(text.split()).casefold().rstrip(_TRAILING_PUNCTUATION)
+
+
+def dedup_enabled() -> bool:
+    """Exact-duplicate suppression is on unless LINKEE_MEMORY_DEDUP is 0, false, off or no."""
+    return os.environ.get("LINKEE_MEMORY_DEDUP", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _saved_id(saved: Any) -> str:
+    """Return the new memory id from either a flat result or a write receipt.
+
+    The storage engine answers memory_save with a receipt whose id sits in
+    ``results[0].details.id``; simpler planes return ``{"id": ...}`` directly.
+    """
+    if not isinstance(saved, dict):
+        return ""
+    if saved.get("id"):
+        return str(saved["id"])
+    for result in saved.get("results") or []:
+        details = result.get("details") if isinstance(result, dict) else None
+        if isinstance(details, dict) and details.get("id"):
+            return str(details["id"])
+    return ""
+
+
+def _timestamp(raw: Any) -> float:
+    """Seconds since the epoch, or 0 when the store gave no usable time."""
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        pass
+    if isinstance(raw, str) and raw:
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds") if seconds > 0 else ""
 
 
 def _meta(item: dict[str, Any]) -> dict[str, Any]:
@@ -290,6 +479,8 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
         "score": score,
         "sessionId": str(metadata.get("sessionKey") or item.get("session_id") or ""),
         "kind": str(item.get("kind") or ""),
+        "id": str(item.get("id") or ""),
+        "name": str(metadata.get("name") or ""),
     }
 
 
@@ -306,7 +497,17 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "person": str(metadata.get("person") or metadata.get("agent") or ""),
         "layer": str(metadata.get("layer") or "member"),
         "sessionKey": hit["sessionId"],
+        "createdAt": _iso(_timestamp(item.get("created_at"))),
     }
+
+
+def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep relevance order, but put newer memories first among equally scored ones.
+
+    Without embeddings every score is 0, so this becomes newest first; agents can
+    then tell a changed preference from the one it replaced.
+    """
+    return sorted(hits, key=lambda hit: (-round(hit["score"], 3), -_timestamp(hit["createdAt"])))
 
 
 def _filter_layer(hits: list[dict[str, Any]], *, layer: str | None, person: str) -> list[dict[str, Any]]:

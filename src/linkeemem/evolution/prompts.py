@@ -1,9 +1,13 @@
 """Prompts for the three LLM steps. Policy follows skill-evolution; wording is local."""
 from __future__ import annotations
 
+import re
+
+_CJK = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+
 
 def summary_prompt(conversation: str) -> str:
-    return f"""你是对话摘要助手。下面是一段多轮对话，请生成一段简洁摘要，用于判断是否沉淀为技能或常用语。
+    return f"""你是对话摘要助手。下面是一段多轮对话，请生成一段简洁摘要，用于判断是否沉淀为经验或常用语。
 
 对话内容：
 {conversation}
@@ -27,10 +31,10 @@ def decision_prompt(
     in_session_hits: int,
     history_threshold: int,
     memory_hits: str,
-    skills: str,
+    experiences: str,
     shortcuts: str,
 ) -> str:
-    return f"""你是经验决策专家。根据对话摘要、用户原话、历史记忆和已有技能/常用语，判断是否生成，以及生成技能还是常用语。
+    return f"""你是经验决策专家。根据对话摘要、用户原话、历史记忆和已有经验/常用语，判断是否生成经验或常用语。生成的经验仍是记忆，要等后续评测通过后才成为可直接使用的技能。
 
 对话摘要：
 {summary}
@@ -51,19 +55,19 @@ def decision_prompt(
 相关历史记忆：
 {memory_hits}
 
-已有技能：
-{skills}
+已有经验：
+{experiences}
 
 已有常用语：
 {shortcuts}
 
 规则：
-1. skill：对话里有前后依赖的多步骤操作，并且历史记忆有相似内容，或本会话相似原话不少于 2 条。已有同名或同内容技能时 action 用 update，targetId 填该技能 id；内容全新才 create。探索性的第一次任务用 skip。
+1. experience：对话里有前后依赖的多步骤操作，并且历史记忆有相似内容，或本会话相似原话不少于 2 条。已有同名或同内容经验时 action 用 update，targetId 填该经验的记忆 id；内容全新才 create。探索性的第一次任务用 skip。这里生成的是待评测经验，不是正式技能。
 2. shortcut：不是多步骤流程，且频次达到阈值。描述用用户原话。若只是把已有常用语里的城市、日期、人名换成别的，action 用 update，newDescription 写成带 {{占位符}} 的泛化句，targetId 填已有常用语 id。已有完全相同的描述不要 create。
 3. skip：闲聊、一次性事务、频次不够、或没有复用价值。
 4. confidence 低于 0.5 会被丢弃，没有把握就直接 skip。
 
-只输出一个 JSON 对象。decision 只能是 skill、shortcut、skip 三者之一。action 只能是 create、update、skip 三者之一。skillName 用英文 kebab-case。下面示例里的 skip 只说明字段形状，必须改成你的实际判断。
+只输出一个 JSON 对象。decision 只能是 experience、shortcut、skip 三者之一。action 只能是 create、update、skip 三者之一。skillName 用英文 kebab-case，它是经验的名字，形式与技能稿相同。下面示例里的 skip 只说明字段形状，必须改成你的实际判断。
 
 {{
   "decision": "skip",
@@ -77,9 +81,47 @@ def decision_prompt(
 }}"""
 
 
-def skill_prompt(*, title: str, summary: str, conversation: str) -> str:
-    return f"""把下面这段真实执行记录提炼成可复用技能。正文语言与用户消息一致，name 使用英文 kebab-case。保留对话里真正执行过的命令和修复，不要编造没出现过的脚本。
+def prose_language(*parts: str) -> str:
+    """中文字符超过非空白字符的 15% 时，正文用中文，否则用英文。"""
+    compact = re.sub(r"\s+", "", "".join(parts))
+    if not compact:
+        return "中文"
+    if len(_CJK.findall(compact)) / len(compact) > 0.15:
+        return "中文"
+    return "English"
 
+
+def _language_rule(language: str) -> str:
+    if language == "中文":
+        return "写作语言：中文。description、shortcut，以及 SKILL.md 里的标题、步骤、失败原因和做法都用中文。只有 name 使用英文 kebab-case。"
+    return "写作语言：English。description、shortcut，以及 SKILL.md 里的标题、步骤、失败原因和做法都用英文。只有 name 使用英文 kebab-case。"
+
+
+def skill_prompt(
+    *,
+    title: str,
+    summary: str,
+    conversation: str,
+    prior_memories: str = "",
+    prior_experience: str = "",
+) -> str:
+    language_rule = _language_rule(prose_language(title, summary, conversation, prior_memories, prior_experience))
+    prior = prior_experience.strip()
+    memories = prior_memories.strip()
+    context = ""
+    if prior or memories:
+        context = (
+            "相关的已有记忆和要修订的旧经验，与这次对话一起作为输入。"
+            "旧内容里仍然有效的步骤、约束和失败原因要保留，并合进这次对话里新出现的做法。"
+            "两边都没有出现过的命令和脚本不要编造。"
+        )
+        if prior:
+            context += f"\n\n要修订的旧经验：\n{prior[:4000]}"
+        if memories:
+            context += f"\n\n相关记忆：\n{memories[:6000]}"
+        context += "\n"
+    return f"""把下面这段真实执行记录提炼成一条待评测经验。正文仍使用 SKILL.md 的形式。{language_rule}保留对话里真正执行过的命令和修复，不要编造没出现过的脚本。这条经验还不能当作可直接使用的技能。
+{context}
 标题：{title}
 摘要：
 {summary}
@@ -90,7 +132,7 @@ def skill_prompt(*, title: str, summary: str, conversation: str) -> str:
 只输出 JSON：
 {{
   "name": "kebab-case-name",
-  "description": "何时使用该技能，包含用户可能的说法",
+  "description": "何时想起这条经验，包含用户可能的说法",
   "shortcut": "一句能触发它的常用说法",
   "skillMd": "完整 SKILL.md，含 frontmatter 的 name、description、shortcut，以及步骤、失败原因和正确做法",
   "scripts": [{{"filename": "run.sh", "content": "..."}}],
@@ -98,6 +140,18 @@ def skill_prompt(*, title: str, summary: str, conversation: str) -> str:
 }}
 
 没有可复用脚本或参考文档时，对应数组用空数组。"""
+
+
+def material_prompt(*, source: str, content: str) -> str:
+    return f"""下面是新进入共享记忆的一段资料，来源是 {source}。抽出值得长期保留的事实、偏好或决定，最多 5 条。没有可保留内容时 items 用空数组。
+
+资料：
+{content[:4000]}
+
+只输出 JSON：
+{{"items":[{{"content":"一句话","kind":"fact"}}]}}
+
+kind 只能是 fact、preference、decision、workflow、summary。"""
 
 
 def shortcut_prompt(*, user_query: str, summary: str) -> str:

@@ -2,7 +2,7 @@
 
 一份共享记忆。WorkBuddy、OpenClaw、DSH、Codex 以及其他能拉起本地 MCP 的智能体，接的是同一个服务、同一份数据。
 
-对话里的事实和偏好、文档、表格、图谱，以及从任务里收出来的技能和常用语，都在这一份 LinKeeMem 里。换一个智能体不用把背景再讲一遍。
+这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体不用把背景再讲一遍。
 
 ## 共享方式
 
@@ -36,7 +36,7 @@ python3 -m venv .venv
 - `LINKEE_LLM_API_KEY`
 - `LINKEE_LLM_MODEL`
 
-这三项留空时，共享记忆的读写仍然可用。技能生成把提示词交回当前智能体，由它自己的模型完成。填了这三项时，服务改为自己请求模型。
+这三项留空时，记忆的读写仍然可用。经验生成把提示词交回当前智能体，由它自己的模型完成。三项都填上之后，服务在进程里自己请求模型，并在空闲后后台沉淀。
 
 在当前机器上生成配置。Windows 用虚拟环境里的 `python`，macOS 和 Linux 用 `.venv/bin/python`：
 
@@ -52,11 +52,11 @@ WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `l
 
 OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台机器上的智能体指向同一个启动脚本：Windows 是 `scripts/run_mcp.ps1`，macOS 和 Linux 是 `scripts/run_mcp.sh`。
 
-再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前召回、遇到可保留事实时写入，并在多步骤任务结束后沉淀技能。
+再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前检索、遇到可保留内容时写入，并在多步骤任务结束后把过程收成待评测的经验。
 
 ## 云端
 
-云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的技能进化轮次。
+云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的经验生成轮次。
 
 在服务器上安装依赖后直接启动。未设置令牌时，首次启动会自动生成随机令牌，保存到项目的 `data/http/mcp_token`，后续启动复用。默认只监听本机，由反向代理提供 HTTPS：
 
@@ -87,23 +87,33 @@ mem.example.com {
 
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
-## 工具
+## 记忆里有什么
 
-| 工具 | 作用 |
-| --- | --- |
-| `memory_recall` | 从共享记忆召回，不按智能体过滤 |
-| `memory_save` | 写入事实、偏好、决定或流程 |
-| `memory_forget` | 按 id 删除 |
-| `evolution_ingest` | 提交一轮对话。默认满 3 轮或 16000 字后开始生成 |
-| `evolution_continue` | 把智能体自己的模型输出交回，继续生成 |
-| `evolution_run` | 立刻处理这段对话 |
-| `evolution_status` | 查看 profile、技能数、常用语数、模型是否配好 |
-| `shortcut_list` / `create` / `update` / `delete` | 共享常用语 |
-| 文档、表格、图谱工具 | 与记忆同一份数据。名称以工具列表为准，例如 `kb_search` |
+五块都在同一份 `data/memory` 里，默认 profile 是 `shared`：
 
-`memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`skill`。
+| 内容 | 写入 | 检索 | 位置 |
+| --- | --- | --- | --- |
+| 记忆条目：事实、偏好、决定、流程、摘要 | `memory_save` | `memory_recall` | `storage/shared/memory.db` |
+| 经验：技能形式的 SKILL.md，`status=pending` | `evolution_ingest` 或 `evolution_run` 生成后写入 | `memory_recall`，`kind` 为 `experience` | 同上 |
+| 文档 | `kb_add_text`、`kb_add_file`、`kb_add_path` | `kb_search` | `storage/shared/chroma` |
+| 表格 | `db_import_csv`、`db_import_records`、`db_import_path` | `db_list_tables`、`db_query_sql`、`db_query_nl` | `storage/shared/demo.db` |
+| 图谱 | `graph_upsert_triples`、`graph_add_triples_from_text` | `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse` | `storage/shared/graph.json` |
 
-技能文件写在 `data/evolution/skills/shared/<name>/SKILL.md`。记忆、文档、表格和图谱写在 `data/`。
+没配模型时，服务不会在后台监听对话，智能体加载 `skills/linkeemem/SKILL.md` 后自己调用工具。配了模型后，同一个进程会在空闲后沉淀：对话凑满轮次就生成经验，新写入的文档、表格和图谱会抽出事实放进记忆条目。一次检索仍要按问题分别调用，`memory_recall` 只查记忆条目和已经生成的经验。
+
+`memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
+
+经验默认在同一 `sessionKey` 满 3 轮或 16000 字，并且空闲满 60 秒后生成。`dream_configure` 可以改 `idleSeconds`、`accumulateRounds`、`accumulateMaxChars`、`intervalSeconds` 和 `enabled`，改动写在 `data/evolution/evolution.sqlite`，重启后仍有效。首次启动时，空闲秒数和检查间隔也可以用 `LINKEE_DREAM_IDLE_SECONDS`、`LINKEE_DREAM_INTERVAL_SECONDS` 指定。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，智能体用自己的模型只输出 JSON，再调用 `evolution_continue`。要立刻生成就调用 `evolution_run`。评测通过前，经验留在记忆里，还不能当作可直接使用的技能。
+
+常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete`，写在 `data/evolution/evolution.sqlite`。`evolution_status` 查看 profile、经验是否写入同一份记忆、常用语数，以及模型是否已配置。
+
+### 新旧与去重
+
+- 新旧：召回结果的 `createdAt` 是写入时间（UTC）。内容矛盾时以较新的为准。
+- 替换：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
+- 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
+
+召回建议配置 embedding（`LINKEE__EMBEDDING__API_BASE`、`LINKEE__EMBEDDING__API_KEY`、`LINKEE__EMBEDDING__MODEL`）。不配时退化为按空格切词的关键词匹配，中文整句很难命中。另外每次召回中 `scope=profile` 的记忆最多 4 条（`global` 和 `session` 各 2 条），`top_k` 不会突破这个上限。
 
 ## 交给别人
 
@@ -116,5 +126,11 @@ python -m unittest discover -s tests -v
 ```
 
 这组测试不访问模型。
+
+### 升级 MCP SDK
+
+本地 stdio 和远程 `/mcp` 使用同一套 MCP SDK 适配逻辑，支持 `2026-07-28` 和旧版握手客户端。远程客户端的 `Accept` 应同时包含 `application/json` 和 `text/event-stream`，普通工具调用返回 JSON。
+
+升级时，先在 `pyproject.toml` 更新 `mcp` 的固定版本，再重新安装项目并运行验证命令。发布前，用新版和旧版客户端验证工具列表、记忆写入与召回，并检查远程 Bearer 鉴权和调用者归属。若 SDK 的 Python 接口发生变化，在 `src/linkeemem/mcp_adapter.py` 调整接口映射。若需回滚，恢复上一个已验证的 SDK 版本并重新安装。若升级同时修改了适配代码，部署上一个已验证的项目版本。
 
 仓库内部分组件采用 Apache-2.0，许可证文件随目录提供。

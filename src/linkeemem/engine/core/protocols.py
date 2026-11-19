@@ -207,7 +207,7 @@ class MemoryItem(BaseModel):
     scope: Literal["global", "profile", "session"] = "profile"
     profile: str | None = None
     session_id: str | None = None
-    kind: Literal["preference", "decision", "workflow", "summary", "skill", "fact"] = "fact"
+    kind: Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"] = "fact"
     status: Literal["active", "archived"] = "active"
     content: str
     score: float = 0.0
@@ -386,7 +386,7 @@ class MemoryStore(Protocol):
         scope: Literal["global", "profile", "session"] = "profile",
         profile: str | None = None,
         session_id: str | None = None,
-        kind: Literal["preference", "decision", "workflow", "summary", "skill", "fact"] = "fact",
+        kind: Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"] = "fact",
         metadata: dict[str, Any] | None = None,
     ) -> str: ...
 
@@ -401,6 +401,8 @@ class MemoryStore(Protocol):
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
     ) -> list[MemoryItem]: ...
+
+    async def get(self, item_id: str) -> MemoryItem | None: ...
 
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         """Soft-delete by default (status=archived). `hard=True` deletes the row."""

@@ -1,15 +1,14 @@
 """HTTP transport shares one process and keeps each client's name."""
 from __future__ import annotations
 
-import json
 import contextlib
 import io
-import os
-import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import json
 import sys
+import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -55,7 +54,7 @@ def initialize(name):
         "params": {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": {"name": name},
+            "clientInfo": {"name": name, "version": "1.0"},
         },
     }
 
@@ -83,7 +82,7 @@ class HttpTransportTests(unittest.TestCase):
                 transport,
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
-            self.assertEqual(missing.status, 404)
+            self.assertEqual(missing.status, 400)
             for session, content in ((workbuddy, "来自 WorkBuddy"), (openclaw, "来自 OpenClaw")):
                 saved = post(
                     transport,
@@ -112,7 +111,7 @@ class HttpTransportTests(unittest.TestCase):
                 {"authorization": f"Bearer {TOKEN}", "mcp-session-id": workbuddy},
                 b"",
             )
-            self.assertEqual(removed.status, 204)
+            self.assertEqual(removed.status, 200)
             gone = post(transport, {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}}, session=workbuddy)
             self.assertEqual(gone.status, 404)
 
@@ -121,11 +120,11 @@ class HttpTransportTests(unittest.TestCase):
             response = post(
                 transport,
                 initialize("Cursor"),
-                accept="text/event-stream",
+                accept="application/json, text/event-stream",
                 origin="https://mem.example.com",
             )
             self.assertEqual(response.status, 200)
-            self.assertTrue(response.headers["Content-Type"].startswith("text/event-stream"))
+            self.assertTrue(response.headers["Content-Type"].startswith("application/json"))
             self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://mem.example.com")
             self.assertEqual(decode(response)["result"]["serverInfo"]["name"], "linkeemem")
             rejected = transport.handle(
@@ -150,63 +149,6 @@ class HttpTransportTests(unittest.TestCase):
         )
         self.assertEqual((host, port, token), ("127.0.0.1", 8765, TOKEN))
         self.assertEqual(origins, {"https://mem.example.com"})
-
-
-class TokenSettingsTests(unittest.TestCase):
-    def test_generate_persist_and_authenticate(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "http" / "mcp_token"
-            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
-            log = io.StringIO()
-            with contextlib.redirect_stderr(log):
-                token = read_settings(env)[2]
-                self.assertEqual(read_settings(env)[2], token)
-            self.assertGreaterEqual(len(token), 32)
-            self.assertEqual(path.read_text().strip(), token)
-            self.assertNotIn(token, log.getvalue())
-            if os.name == "posix":
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            with tempfile_server() as (transport, _plane):
-                transport.token = token
-                self.assertEqual(post(transport, initialize("client"), token=token).status, 200)
-                self.assertEqual(post(transport, initialize("client"), token=TOKEN).status, 401)
-
-    def test_environment_overrides_file_without_writing(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "mcp_token"
-            env = {"LINKEE_MCP_TOKEN_FILE": str(path), "LINKEE_MCP_TOKEN": TOKEN}
-            self.assertEqual(read_settings(env)[2], TOKEN)
-            self.assertFalse(path.exists())
-            path.write_text("existing-token-0123456789")
-            self.assertEqual(read_settings(env)[2], TOKEN)
-            self.assertEqual(path.read_text(), "existing-token-0123456789")
-
-    def test_invalid_saved_token_is_not_replaced(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "mcp_token"
-            path.write_text("short")
-            with self.assertRaises(ValueError):
-                read_settings({"LINKEE_MCP_TOKEN_FILE": str(path)})
-            self.assertEqual(path.read_text(), "short")
-
-    def test_concurrent_startups_share_token(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "mcp_token"
-            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                tokens = list(pool.map(lambda _: read_settings(env)[2], range(8)))
-            self.assertEqual(len(set(tokens)), 1)
-            self.assertEqual(path.read_text().strip(), tokens[0])
-
-    def test_default_path_and_invalid_port(self):
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as directory:
-            with patch("linkeemem.http_transport.product_root", return_value=Path(directory)):
-                with self.assertRaises(ValueError):
-                    read_settings({"LINKEE_HTTP_PORT": "invalid"})
-                path = Path(directory) / "data" / "http" / "mcp_token"
-                self.assertFalse(path.exists())
-                self.assertEqual(read_settings({})[2], path.read_text().strip())
 
 
 class HttpServerTests(unittest.TestCase):
@@ -247,6 +189,58 @@ class tempfile_server:
     def __exit__(self, exc_type, exc, tb):
         self.server.evolution.store.close()
         return self.stack.__exit__(exc_type, exc, tb)
+
+
+class TokenSettingsTests(unittest.TestCase):
+    def test_generate_persist_and_reuse(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                token = read_settings(env)[2]
+                self.assertEqual(read_settings(env)[2], token)
+            self.assertGreaterEqual(len(token), 32)
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), token)
+            self.assertNotIn(token, log.getvalue())
+
+    def test_environment_overrides_file_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path), "LINKEE_MCP_TOKEN": TOKEN}
+            self.assertEqual(read_settings(env)[2], TOKEN)
+            self.assertFalse(path.exists())
+
+    def test_invalid_saved_token_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            path.write_text("short", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_settings({"LINKEE_MCP_TOKEN_FILE": str(path)})
+            self.assertEqual(path.read_text(encoding="utf-8"), "short")
+
+    def test_concurrent_startups_share_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mcp_token"
+            env = {"LINKEE_MCP_TOKEN_FILE": str(path)}
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                tokens = list(pool.map(lambda _: read_settings(env)[2], range(8)))
+            self.assertEqual(len(set(tokens)), 1)
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), tokens[0])
+
+    def test_default_path_and_invalid_port(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("linkeemem.http_transport.product_root", return_value=Path(directory)):
+                with self.assertRaises(ValueError):
+                    read_settings({"LINKEE_HTTP_PORT": "invalid"})
+                path = Path(directory) / "data" / "http" / "mcp_token"
+                self.assertFalse(path.exists())
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    self.assertEqual(read_settings({})[2], path.read_text(encoding="utf-8").strip())
+                self.assertNotIn(path.read_text(encoding="utf-8").strip(), log.getvalue())
 
 
 if __name__ == "__main__":

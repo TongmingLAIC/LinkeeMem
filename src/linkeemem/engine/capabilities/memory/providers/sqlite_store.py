@@ -54,7 +54,7 @@ from linkeemem.engine.core.registry import memory_registry
 _log = get_logger("memory.sqlite")
 
 Scope = Literal["global", "profile", "session"]
-Kind = Literal["preference", "decision", "workflow", "summary", "skill", "fact"]
+Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
 # Hybrid retrieval: cosine is primary, IDF lexical coverage is a weighted
 # tiebreak (chosen over pure fusion on a 10-benchmark offline replay — it
@@ -448,6 +448,22 @@ class SQLiteMemoryStore:
         # so session-level prefs still win over global on equal-score items.
         merged.sort(key=lambda m: (-m.score, _scope_priority(m.scope)))
         return merged[:top_k]
+
+    # ------------------------------------------------------------- get
+
+    async def get(self, item_id: str) -> MemoryItem | None:
+        """Return one item by id, active or archived, or None if it does not exist."""
+
+        def _run() -> MemoryItem | None:
+            with closing(self._conn()) as conn, conn:
+                row = conn.execute(
+                    "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
+                    "embedding, created_at, updated_at, archived_at FROM memory_v2 WHERE id=?",
+                    (item_id,),
+                ).fetchone()
+            return _row_to_item(row) if row else None
+
+        return await asyncio.to_thread(_run)
 
     # ------------------------------------------------------------- forget
 

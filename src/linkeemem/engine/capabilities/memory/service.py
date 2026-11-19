@@ -29,7 +29,7 @@ from .short_term import ShortTermMemory, Turn
 _log = get_logger("memory.service")
 
 Scope = Literal["global", "profile", "session"]
-Kind = Literal["preference", "decision", "workflow", "summary", "skill", "fact"]
+Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
 
 class MemoryService:
@@ -114,6 +114,10 @@ class MemoryService:
             include_archived=include_archived,
         )
         return [h.model_dump() for h in hits]
+
+    async def get(self, item_id: str) -> dict[str, Any] | None:
+        item = await self.long_term.get(item_id)
+        return item.model_dump() if item else None
 
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         return await self.long_term.forget(item_id, hard=hard)
