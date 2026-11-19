@@ -129,6 +129,10 @@ python -m unittest discover -s tests -v
 
 这组测试不访问模型。
 
+### 排查变慢
+
+每次存储调用都会计时，分成 `setup`（读取配置和工具列表）、`operation`（打开或关闭操作）、`assemble`（装配存储）、`call`（执行）、`close`（关闭存储）几个阶段。超过 `LINKEE_SLOW_MS`（默认 1000 毫秒）的调用会在标准错误打印一行 `[linkeemem slow]`。设置 `LINKEE_TIMING_FILE` 后，每次调用都追加一行 JSON 到这个文件，可以事后统计哪个阶段随数据量增长。记录里只有工具名、返回条数和耗时，不含记忆内容。
+
 ### 升级 MCP SDK
 
 本地 stdio 和远程 `/mcp` 使用同一套 MCP SDK 适配逻辑，支持 `2026-07-28` 和旧版握手客户端。远程客户端的 `Accept` 应同时包含 `application/json` 和 `text/event-stream`，普通工具调用返回 JSON。
