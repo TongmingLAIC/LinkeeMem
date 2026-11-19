@@ -115,7 +115,16 @@ mem.example.com {
 - 替换：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
 - 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
 
-召回建议配置 embedding（`LINKEE__EMBEDDING__API_BASE`、`LINKEE__EMBEDDING__API_KEY`、`LINKEE__EMBEDDING__MODEL`）。不配时退化为按空格切词的关键词匹配，中文整句很难命中。另外每次召回中 `scope=profile` 的记忆最多 4 条（`global` 和 `session` 各 2 条），`top_k` 不会突破这个上限。
+### 召回
+
+`memory_recall` 用 SQLite FTS5 做关键词召回。中文不按空格切，按相邻两个字配对，“王五什么时候去健身”能找到“王五每周三下午去健身房”。查询里至少 20% 的词出现在一条记忆中，这条才会返回；完全无关的查询返回空列表，不再凑数。阈值用 `LINKEE_RECALL_MIN_COVERAGE` 调整，取 0 到 1，默认 0.2。
+
+- 排序：先按相关度，相同时较新的在前。`score` 在 0 到 1 之间。
+- 条数：最多返回 `top_k` 条，各 scope 一起排，不再限制 `profile` 最多 4 条。
+- 过滤：`person`、`layer` 在库里先过滤，再取前 `top_k` 条。
+- 局限：只认字面。“爱喝什么茶”找不到“喜欢喝绿茶”，同义改写要等向量召回。
+
+旧库首次启动时自动补列、建索引，不需要手动迁移。所用 SQLite 不带 FTS5 时，退回逐条比对，结果相同，只是记忆多了会慢。
 
 ## 交给别人
 

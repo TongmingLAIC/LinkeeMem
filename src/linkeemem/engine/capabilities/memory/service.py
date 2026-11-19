@@ -94,6 +94,9 @@ class MemoryService:
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
+        person: str | None = None,
+        layer: str | None = None,
+        exact: bool = False,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
         effective_profile = (
@@ -112,6 +115,9 @@ class MemoryService:
             kinds=kinds,
             scope_filter=scope_filter,
             include_archived=include_archived,
+            person=person,
+            layer=layer,
+            exact=exact,
         )
         return [h.model_dump() for h in hits]
 

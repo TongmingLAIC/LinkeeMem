@@ -37,18 +37,25 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import sqlite3
 import struct
 import time
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Iterable, Literal, Sequence
+from typing import Any, Literal, Sequence
 
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryItem
 from linkeemem.engine.core.registry import memory_registry
+from linkeemem.engine.capabilities.memory.search_text import (
+    content_key,
+    fts_match,
+    index_terms,
+    query_terms,
+)
 
 _log = get_logger("memory.sqlite")
 
@@ -57,6 +64,37 @@ Kind = Literal["preference", "decision", "workflow", "summary", "experience", "s
 
 
 # ----------------------------------------------------------------- helpers
+
+DEFAULT_MIN_COVERAGE = 0.2
+_COLUMNS = (
+    "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
+    "m.embedding, m.created_at, m.updated_at, m.archived_at"
+)
+
+
+def min_coverage() -> float:
+    """Share of the query's terms a memory must contain to be returned by keyword recall."""
+    raw = os.environ.get("LINKEE_RECALL_MIN_COVERAGE", "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_MIN_COVERAGE
+    except ValueError:
+        value = DEFAULT_MIN_COVERAGE
+    return min(max(value, 0.0), 1.0)
+
+
+def _load_meta(meta_json: str | None) -> dict[str, Any]:
+    try:
+        meta = json.loads(meta_json) if meta_json else {}
+    except json.JSONDecodeError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _owner(meta: dict[str, Any]) -> tuple[str | None, str]:
+    """Person and layer stored as columns so recall can filter on them in SQL."""
+    person = str(meta.get("person") or meta.get("agent") or "").strip() or None
+    layer = str(meta.get("layer") or "member").strip() or "member"
+    return person, layer
 
 
 def _pack(vec: list[float]) -> bytes:
@@ -168,6 +206,66 @@ class SQLiteMemoryStore:
                 "ON memory_v2(scope) WHERE status='active' AND scope='global'"
             )
             self._migrate_v1_if_needed(conn)
+            self._fts = self._upgrade_search_schema(conn)
+
+    def _upgrade_search_schema(self, conn: sqlite3.Connection) -> bool:
+        """Add the search columns and the FTS5 index; return whether FTS5 is available.
+
+        Safe to run on every start and on databases written by older versions:
+        missing columns are added, rows without search terms are filled in,
+        and a newly created index is built from the existing rows.
+        """
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
+        for column in ("person", "layer", "content_key", "terms"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_owner "
+            "ON memory_v2(profile, person, layer) WHERE status='active'"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_content_key "
+            "ON memory_v2(content_key) WHERE status='active'"
+        )
+        # Fill derived columns before the FTS triggers exist, so the index is
+        # built once from final values instead of updated row by row.
+        had_fts = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_fts'"
+        ).fetchone() is not None
+        pending = conn.execute("SELECT id, content, metadata FROM memory_v2 WHERE terms IS NULL").fetchall()
+        for item_id, content, meta_json in pending:
+            person, layer = _owner(_load_meta(meta_json))
+            conn.execute(
+                "UPDATE memory_v2 SET person=?, layer=?, content_key=?, terms=? WHERE id=?",
+                (person, layer, content_key(content or ""), index_terms(content or ""), item_id),
+            )
+        if pending:
+            _log.info("memory_search_backfill", extra={"rows": len(pending)})
+        try:
+            conn.executescript(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                    terms, content='memory_v2', content_rowid='rowid', tokenize='unicode61'
+                );
+                CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.rowid, new.terms);
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.rowid, old.terms);
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE OF terms ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.rowid, old.terms);
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.rowid, new.terms);
+                END;
+                """
+            )
+        except sqlite3.OperationalError as exc:
+            # SQLite built without FTS5: recall scans the filtered rows instead.
+            _log.warning("memory_fts_unavailable", extra={"err": repr(exc)})
+            return False
+        if not had_fts:
+            conn.execute("INSERT INTO memory_fts(memory_fts) VALUES ('rebuild')")
+        return True
 
     def _migrate_v1_if_needed(self, conn: sqlite3.Connection) -> None:
         """Copy rows from the legacy ``memory`` table into ``memory_v2``.
@@ -251,14 +349,15 @@ class SQLiteMemoryStore:
         if self._embedding is not None and content.strip():
             vec = await self._embedding.embed_query(content)
             emb = _pack(vec)
+        person, layer = _owner(metadata or {})
 
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
                 conn.execute(
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -271,6 +370,10 @@ class SQLiteMemoryStore:
                         emb,
                         ts,
                         ts,
+                        person,
+                        layer,
+                        content_key(content),
+                        index_terms(content),
                     ),
                 )
 
@@ -289,9 +392,19 @@ class SQLiteMemoryStore:
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
-        # advanced — let callers tune the per-scope budget for ablation
+        # advanced — cap how many items each scope may contribute
         per_scope: dict[str, int] | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        exact: bool = False,
     ) -> list[MemoryItem]:
+        """Return up to ``top_k`` memories relevant to ``query``.
+
+        Session, profile and global items are ranked together; ``per_scope``
+        optionally caps each scope. ``person`` and ``layer`` filter in SQL.
+        With ``exact`` the query is matched as whole content after
+        normalization, which is what exact-duplicate checks need.
+        """
         valid_scopes = {"session", "profile", "global"}
         allowed_scopes = valid_scopes if scope_filter is None else set(scope_filter)
         invalid_scopes = allowed_scopes - valid_scopes
@@ -299,85 +412,57 @@ class SQLiteMemoryStore:
             raise CapabilityError(
                 "memory", f"unsupported scope filter: {sorted(invalid_scopes)!r}"
             )
-        if not allowed_scopes:
+        top_k = max(int(top_k), 1)
+        scope_clauses: list[str] = []
+        bind: list[Any] = []
+        if "session" in allowed_scopes and session_id:
+            scope_clauses.append("(m.scope='session' AND m.session_id=?)")
+            bind.append(session_id)
+        if "profile" in allowed_scopes and profile:
+            scope_clauses.append("(m.scope='profile' AND m.profile=?)")
+            bind.append(profile)
+        if "global" in allowed_scopes:
+            scope_clauses.append("m.scope='global'")
+        if not scope_clauses:
             return []
+        clauses = ["(" + " OR ".join(scope_clauses) + ")"]
+        if not include_archived:
+            clauses.append("m.status='active'")
+        if kinds:
+            clauses.append(f"m.kind IN ({','.join('?' for _ in kinds)})")
+            bind.extend(kinds)
+        if person:
+            clauses.append("m.person=?")
+            bind.append(person)
+        if layer:
+            clauses.append("m.layer=?")
+            bind.append(layer)
+        where = " AND ".join(clauses)
 
-        # Default per-scope budget: 2 (session) + 4 (profile) + 2 (global) = 8.
-        budgets: dict[str, int] = {
-            "session": 2 if "session" in allowed_scopes else 0,
-            "profile": 4 if "profile" in allowed_scopes else 0,
-            "global": 2 if "global" in allowed_scopes else 0,
-        }
-        if per_scope:
-            budgets.update({
-                k: v for k, v in per_scope.items()
-                if k in budgets and k in allowed_scopes
-            })
-
-        # If no embedding, fall back to lexical scoring within the same
-        # scope filters so the contract stays identical.
-        scoring = self._score_with_embedding if self._embedding else self._score_lexical
-        qv = await self._embedding.embed_query(query) if self._embedding else None
-
-        merged: list[MemoryItem] = []
-        seen: set[str] = set()
-
-        async def _slice(scope: Scope, where: str, params: list[Any], budget: int) -> list[MemoryItem]:
-            if budget <= 0:
+        if exact:
+            key = content_key(query)
+            if not key:
                 return []
-            return await asyncio.to_thread(
-                self._select_and_score,
-                scope=scope,
-                where=where,
-                params=params,
-                budget=budget,
-                kinds=list(kinds) if kinds else None,
-                include_archived=include_archived,
-                qvec=qv,
-                lexical_query=query,
-                scoring=scoring,
-            )
+            scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
+        elif self._embedding is not None:
+            qv = await self._embedding.embed_query(query)
+            scored = await asyncio.to_thread(self._by_embedding, where, bind, qv)
+        else:
+            scored = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
 
-        # session
-        if session_id and budgets["session"] > 0:
-            for item in await _slice(
-                "session",
-                "scope='session' AND session_id=?",
-                [session_id],
-                budgets["session"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
-
-        # profile
-        if profile and budgets["profile"] > 0:
-            for item in await _slice(
-                "profile",
-                "scope='profile' AND profile=?",
-                [profile],
-                budgets["profile"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
-
-        # global
-        if budgets["global"] > 0:
-            for item in await _slice(
-                "global",
-                "scope='global'",
-                [],
-                budgets["global"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
-
-        # Final rank: by score desc, but keep stable scope ordering for ties
-        # so session-level prefs still win over global on equal-score items.
-        merged.sort(key=lambda m: (-m.score, _scope_priority(m.scope)))
-        return merged[:top_k]
+        # Equal scores: session before profile before global, then newest.
+        scored.sort(key=lambda pair: (-pair[0], _scope_priority(pair[1].scope), -_created(pair[1])))
+        caps = dict(per_scope or {})
+        taken: dict[str, int] = {}
+        out: list[MemoryItem] = []
+        for _, item in scored:
+            if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
+                continue
+            taken[item.scope] = taken.get(item.scope, 0) + 1
+            out.append(item)
+            if len(out) >= top_k:
+                break
+        return out
 
     # ------------------------------------------------------------- get
 
@@ -460,70 +545,74 @@ class SQLiteMemoryStore:
 
     # ----------------------------------------------------------- internals
 
-    def _select_and_score(
-        self,
-        *,
-        scope: Scope,
-        where: str,
-        params: list[Any],
-        budget: int,
-        kinds: list[str] | None,
-        include_archived: bool,
-        qvec: list[float] | None,
-        lexical_query: str,
-        scoring,
-    ) -> list[MemoryItem]:
-        clauses = [where]
-        bind: list[Any] = list(params)
-        if not include_archived:
-            clauses.append("status='active'")
-        if kinds:
-            placeholders = ",".join("?" for _ in kinds)
-            clauses.append(f"kind IN ({placeholders})")
-            bind.extend(kinds)
-        sql = (
-            "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
-            "embedding, created_at, updated_at, archived_at "
-            "FROM memory_v2 WHERE " + " AND ".join(clauses)
-        )
+    def _rows(self, sql: str, bind: list[Any]) -> list[tuple]:
         with closing(self._conn()) as conn, conn:
-            rows = conn.execute(sql, bind).fetchall()
-        if not rows:
+            return conn.execute(sql, bind).fetchall()
+
+    def _exact(self, where: str, bind: list[Any], key: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        rows = self._rows(
+            f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} AND m.content_key=? "
+            "ORDER BY m.created_at DESC LIMIT ?",
+            [*bind, key, top_k],
+        )
+        return [(1.0, _row_to_item(row, score=1.0)) for row in rows]
+
+    def _by_embedding(self, where: str, bind: list[Any], qvec: list[float]) -> list[tuple[float, MemoryItem]]:
+        rows = self._rows(f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where}", bind)
+        out: list[tuple[float, MemoryItem]] = []
+        for row in rows:
+            score = _cosine(qvec, _unpack(row[8])) if (qvec and row[8]) else 0.0
+            out.append((score, _row_to_item(row, score=score)))
+        return out
+
+    def _by_keywords(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        """BM25 over the FTS5 index, keeping rows that cover enough of the query.
+
+        The score blends term coverage with BM25 relative to the best hit, both
+        in 0..1, so callers can compare and threshold scores. Rows that match
+        none of the query terms are never returned.
+        """
+        terms = query_terms(query)
+        if not terms:
             return []
-        scored = scoring(rows, qvec=qvec, lexical_query=lexical_query)
-        scored.sort(key=lambda pair: -pair[0])
-        return [item for _, item in scored[:budget]]
-
-    @staticmethod
-    def _score_with_embedding(
-        rows: Iterable[tuple],
-        *,
-        qvec: list[float] | None,
-        lexical_query: str,  # unused
-    ) -> list[tuple[float, MemoryItem]]:
-        out: list[tuple[float, MemoryItem]] = []
+        if self._fts:
+            # BM25 in SQLite is lower-is-better; negate to get higher-is-better.
+            rows = self._rows(
+                f"SELECT {_COLUMNS}, m.terms, -bm25(memory_fts) FROM memory_fts "
+                f"JOIN memory_v2 m ON m.rowid = memory_fts.rowid "
+                f"WHERE memory_fts MATCH ? AND {where} ORDER BY bm25(memory_fts) LIMIT ?",
+                [fts_match(terms), *bind, max(top_k * 5, 50)],
+            )
+        else:
+            rows = [
+                (*row, None)
+                for row in self._rows(f"SELECT {_COLUMNS}, m.terms FROM memory_v2 m WHERE {where}", bind)
+            ]
+        wanted = set(terms)
+        threshold = min_coverage()
+        candidates: list[tuple[float, float, tuple]] = []
         for row in rows:
-            emb_blob = row[8]
-            score = _cosine(qvec, _unpack(emb_blob)) if (qvec and emb_blob) else 0.0
+            have = set((row[12] or "").split())
+            coverage = len(wanted & have) / len(wanted)
+            if coverage <= 0 or coverage < threshold:
+                continue
+            strength = float(row[13]) if row[13] is not None else coverage
+            candidates.append((coverage, strength, row[:12]))
+        if not candidates:
+            return []
+        best = max(strength for _, strength, _ in candidates) or 1.0
+        out: list[tuple[float, MemoryItem]] = []
+        for coverage, strength, row in candidates:
+            score = round(0.5 * coverage + 0.5 * max(strength, 0.0) / best, 4)
             out.append((score, _row_to_item(row, score=score)))
         return out
 
-    @staticmethod
-    def _score_lexical(
-        rows: Iterable[tuple],
-        *,
-        qvec: list[float] | None,  # unused
-        lexical_query: str,
-    ) -> list[tuple[float, MemoryItem]]:
-        terms = [t for t in lexical_query.lower().split() if t]
-        out: list[tuple[float, MemoryItem]] = []
-        for row in rows:
-            content = row[6]
-            lc = content.lower()
-            hits = sum(1 for t in terms if t in lc)
-            score = hits / max(len(terms), 1)
-            out.append((score, _row_to_item(row, score=score)))
-        return out
+
+def _created(item: MemoryItem) -> float:
+    try:
+        return float(item.created_at)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _scope_priority(scope: str) -> int:

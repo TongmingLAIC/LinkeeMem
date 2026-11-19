@@ -400,6 +400,9 @@ class MemoryStore(Protocol):
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
+        person: str | None = None,
+        layer: str | None = None,
+        exact: bool = False,
     ) -> list[MemoryItem]: ...
 
     async def get(self, item_id: str) -> MemoryItem | None: ...

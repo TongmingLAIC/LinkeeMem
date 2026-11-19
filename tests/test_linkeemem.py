@@ -598,9 +598,10 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertTrue(again["deduplicated"])
                 self.assertNotIn("deduplicated", first)
                 self.assertEqual(len(plane.saved), 1)
-                # The lookup query is normalized, so a stored "…迁移" is found by a new "…迁移。" too.
-                queries = [args["query"] for name, args in plane.calls if name == "lk_memory_recall"]
-                self.assertEqual(queries[0], "发布前先跑迁移")
+                # The lookup is an exact match in the store, filtered to the same person and layer.
+                lookup = next(args for name, args in plane.calls if name == "lk_memory_recall")
+                self.assertTrue(lookup["exact"])
+                self.assertEqual((lookup["person"], lookup["layer"]), ("张三", "member"))
                 # Same words from another person, another kind or the team layer are kept.
                 server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision", "person": "李四"})
                 server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "workflow", "person": "张三"})

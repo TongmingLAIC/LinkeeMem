@@ -6,6 +6,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+# normalize_content is shared with the store, so its exact-match key and the dedup check agree.
+from linkeemem.engine.capabilities.memory.search_text import normalize_content
 from linkeemem.evolution.memory import user_contents
 
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
@@ -200,12 +202,15 @@ class SharedMemory:
         arguments: dict[str, Any] = {
             "operation_id": operation_id,
             "profile": self.profile,
-            # Query with the normalized text: the lexical fallback matches whole
-            # whitespace-separated terms, so trailing punctuation would hide the match.
-            "query": target[:500],
-            "top_k": 20,
+            # Exact lookup by normalized content in the store, independent of
+            # ranking and of how many similar memories exist.
+            "query": content,
+            "exact": True,
+            "top_k": 5,
             "kinds": [kind],
             "scope_filter": [scope],
+            "person": person,
+            "layer": layer,
         }
         if scope == "session":
             arguments["session_id"] = session_id or "shared"
@@ -321,6 +326,11 @@ class SharedMemory:
             }
             if scope_filter:
                 arguments["scope_filter"] = scope_filter
+            # Filter in the store so top_k counts only matching memories.
+            if layer in LAYERS:
+                arguments["layer"] = layer
+                if layer == "member" and person.strip():
+                    arguments["person"] = person.strip()
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
@@ -419,12 +429,6 @@ class SharedMemory:
             self.plane.call("lk_operation_close", {"operation_id": operation_id, "profile": self.profile})
 
 
-_TRAILING_PUNCTUATION = "。．.！!？?；;，,、 "
-
-
-def normalize_content(text: str) -> str:
-    """Case-folded text with whitespace collapsed and trailing punctuation removed."""
-    return " ".join(text.split()).casefold().rstrip(_TRAILING_PUNCTUATION)
 
 
 def dedup_enabled() -> bool:

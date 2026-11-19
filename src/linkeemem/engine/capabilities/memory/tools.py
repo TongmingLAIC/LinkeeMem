@@ -65,6 +65,9 @@ def build_memory_tools(
         kinds: list[str] | None = None,
         profile: str | None = None,
         session_id: str | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        exact: bool = False,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -83,6 +86,9 @@ def build_memory_tools(
             top_k=top_k,
             kinds=kinds,
             scope_filter=scope_filter,
+            person=person or None,
+            layer=layer or None,
+            exact=exact,
         )
         return {"query": query, "count": len(hits), "results": hits}
 
@@ -133,8 +139,8 @@ def build_memory_tools(
         ToolSpec(
             name="memory_recall",
             description=(
-                "Look up relevant memories by semantic similarity, automatically "
-                "merging session-, profile-, and global-scope items. Use this when "
+                "Look up relevant memories, ranking session-, profile- and global-scope "
+                "items together and returning up to top_k that match the query. Use this when "
                 "the user references prior context or stable preferences. "
                 "Optional `scope_filter` restricts which scopes contribute (e.g. "
                 "['profile','global'] to ignore session memories)."
@@ -155,6 +161,11 @@ def build_memory_tools(
                     },
                     "profile": {"type": "string"},
                     "session_id": {"type": "string"},
+                    "person": {"type": "string", "description": "Only memories recorded for this person."},
+                    "layer": {"type": "string", "enum": ["member", "team"],
+                              "description": "Only personal (member) or team memories."},
+                    "exact": {"type": "boolean", "default": False,
+                              "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
                 },
                 "required": ["query"],
             },

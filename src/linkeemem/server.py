@@ -76,7 +76,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按语义召回。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时新的在前；createdAt 是写入时间（UTC），内容矛盾时以较新的为准。",
+        "description": "按内容召回：关键词匹配，中文按字词切分，只返回与查询相关的记忆，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时新的在前；createdAt 是写入时间（UTC），内容矛盾时以较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {

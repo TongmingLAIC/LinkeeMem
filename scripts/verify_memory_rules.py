@@ -50,7 +50,7 @@ def main() -> int:
             old = call("memory_save", {"content": "张三喜欢用 A 方案", "kind": "preference", "person": "张三"})
             check("memory_save 返回非空 id", bool(old["id"]), repr(old["id"]))
             time.sleep(1.1)
-            newer = call("memory_save", {"content": "张三也在评估 C 方案", "kind": "preference", "person": "张三"})
+            newer = call("memory_save", {"content": "张三喜欢用 C 方案", "kind": "preference", "person": "张三"})
             hits = call("memory_recall", {"query": "张三"})["results"]
             check("召回结果带 createdAt", all(hit.get("createdAt") for hit in hits))
             check("相关度相同时新的在前", [hit["id"] for hit in hits[:2]] == [newer["id"], old["id"]],
