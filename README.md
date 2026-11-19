@@ -85,6 +85,8 @@ mem.example.com {
 
 支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器实际使用的令牌。令牌使用服务端环境变量或令牌文件中的值，放在每个开发者自己的 MCP 配置里，不要写进仓库。
 
+上面这一把令牌就是正常的 MCP 接入。本地 stdio 和云端 HTTP 都这样用，接入方读写同一份库，不经过管理平台。团队管理是企业增强：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。
+
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
 ## 记忆里有什么
