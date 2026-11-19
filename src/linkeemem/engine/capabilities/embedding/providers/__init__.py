@@ -9,13 +9,6 @@ from __future__ import annotations
 # Always-on: only deps are httpx, already required.
 from . import openai_compatible  # noqa: F401
 
-# Local ONNX (onnxruntime + tokenizers ship with chromadb). Defensive import:
-# fails only when the provider is actually requested without the runtime.
-try:
-    from . import local_onnx  # noqa: F401
-except Exception:  # pragma: no cover — optional extra
-    pass
-
 # Optional: needs sentence-transformers. We try/except so a base install
 # still loads cleanly and the user gets a clear error only when they
 # actually ask for this provider via config.

@@ -46,36 +46,10 @@ def _build_hook_chain(settings: Settings) -> HookChain | None:
     return HookChain(chain_hooks) if chain_hooks else None
 
 
-# Assembling a data plane per request is cheap EXCEPT for embedding models:
-# an ONNX/sentence-transformers session takes hundreds of ms to load. Share
-# one provider per configuration for the lifetime of the process.
-_EMBEDDING_CACHE: dict[tuple, EmbeddingProvider] = {}
-
-
-def _shared_embedding(settings: Settings) -> EmbeddingProvider | None:
-    cfg = settings.embedding
-    local = cfg.provider in {"local_onnx", "huggingface"}
-    if not local and not (cfg.api_key or settings.llm.api_key):
-        return None  # remote embedding without credentials — lexical recall
-    if not local:
-        # Remote providers own httpx clients that DataPlane.aclose() may
-        # close; keep the old per-plane behaviour for them.
-        try:
-            return build_embedding(cfg, fallback_llm=settings.llm)
-        except Exception:  # noqa: BLE001
-            return None
-    key = (cfg.provider, str(cfg.model), cfg.batch_size)
-    if key in _EMBEDDING_CACHE:
-        return _EMBEDDING_CACHE[key]
-    try:
-        provider = build_embedding(cfg, fallback_llm=settings.llm)
-    except Exception:  # noqa: BLE001 — recall degrades to lexical, not fatal
-        return None
-    _EMBEDDING_CACHE[key] = provider
-    return provider
-
-
 async def assemble_data_plane(settings: Settings, *, enable: set[str] | None = None, text_client=None, workspace_enable=None):
+    """An optional explicit text utility client supports custom capability pipelines;
+    the default never creates conversation clients or any agent loop.
+    """
     defaults = {"kb", "db", "graph", "skills", "memory"}
     active = defaults if enable is None else set(enable)
     unknown = active - defaults
@@ -85,8 +59,8 @@ async def assemble_data_plane(settings: Settings, *, enable: set[str] | None = N
 
     client = fallback_client = text_client
     embedding: EmbeddingProvider | None = None
-    if {"kb", "memory"} & active:
-        embedding = _shared_embedding(settings)
+    if "kb" in active:
+        embedding = build_embedding(settings.embedding, fallback_llm=settings.llm)
 
     kb = (
         build_kb_service(settings, llm_client=fallback_client, embedding=embedding)

@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-import re
 import sqlite3
 import struct
 import time
@@ -55,68 +54,6 @@ _log = get_logger("memory.sqlite")
 
 Scope = Literal["global", "profile", "session"]
 Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
-
-# Hybrid retrieval: cosine is primary, IDF lexical coverage is a weighted
-# tiebreak (chosen over pure fusion on a 10-benchmark offline replay — it
-# keeps semantic generalization while exact-term evidence breaks near-ties).
-_HYBRID_LEXICAL_W = 0.1
-_BM25_K1 = 1.2
-_BM25_B = 0.75
-
-_WORD_RE = re.compile(r"[a-z0-9]+")
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
-
-
-def _tokenize(text: str) -> list[str]:
-    """Lowercase word tokens + CJK character bigrams (CJK has no spaces)."""
-    tokens = _WORD_RE.findall(text.lower())
-    for run in _CJK_RE.findall(text):
-        if len(run) == 1:
-            tokens.append(run)
-        else:
-            tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
-    return tokens
-
-
-# Long memories are embedded as overlapping windows so matches deep inside a
-# document still surface; the blob stores a small (n, dim) header followed by
-# n vectors. Legacy blobs (raw packed floats, no matching header) decode as a
-# single window.
-_WINDOW_CHARS = 1200
-_WINDOW_OVERLAP = 200
-_WINDOW_MAX = 4
-_WINDOW_MAGIC = 0x6C6B31  # "lk1"
-
-
-def _window_slices(length: int) -> list[tuple[int, int]]:
-    if length <= _WINDOW_CHARS:
-        return [(0, length)]
-    step = _WINDOW_CHARS - _WINDOW_OVERLAP
-    out = []
-    start = 0
-    while start < length and len(out) < _WINDOW_MAX:
-        end = min(start + _WINDOW_CHARS, length)
-        out.append((start, end))
-        if end >= length:
-            break
-        start += step
-    return out
-
-
-def _pack_windows(vecs: list[list[float]]) -> bytes:
-    n = len(vecs)
-    dim = len(vecs[0]) if vecs else 0
-    header = struct.pack("<3I", _WINDOW_MAGIC, n, dim)
-    return header + b"".join(_pack(v) for v in vecs)
-
-
-def _unpack_windows(blob: bytes) -> list[list[float]]:
-    if len(blob) >= 12:
-        magic, n, dim = struct.unpack("<3I", blob[:12])
-        if magic == _WINDOW_MAGIC and n > 0 and dim > 0 and 12 + n * dim * 4 == len(blob):
-            data = struct.unpack(f"<{n * dim}f", blob[12:])
-            return [list(data[i * dim : (i + 1) * dim]) for i in range(n)]
-    return [_unpack(blob)]  # legacy single-vector blob
 
 
 # ----------------------------------------------------------------- helpers
@@ -312,9 +249,8 @@ class SQLiteMemoryStore:
         meta_json = json.dumps(metadata or {}, ensure_ascii=False)
         emb: bytes | None = None
         if self._embedding is not None and content.strip():
-            windows = [content[s:e] for s, e in _window_slices(len(content))]
-            vecs = await self._embedding.embed_texts(windows)
-            emb = _pack_windows(vecs)
+            vec = await self._embedding.embed_query(content)
+            emb = _pack(vec)
 
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
@@ -367,8 +303,6 @@ class SQLiteMemoryStore:
             return []
 
         # Default per-scope budget: 2 (session) + 4 (profile) + 2 (global) = 8.
-        # top_k scales the budgets so `top_k` is not silently capped at 8:
-        # the profile scope (the memory pool callers query) gets the slack.
         budgets: dict[str, int] = {
             "session": 2 if "session" in allowed_scopes else 0,
             "profile": 4 if "profile" in allowed_scopes else 0,
@@ -379,10 +313,6 @@ class SQLiteMemoryStore:
                 k: v for k, v in per_scope.items()
                 if k in budgets and k in allowed_scopes
             })
-        elif top_k > sum(budgets.values()):
-            budgets["profile" if budgets.get("profile") else "session"] += (
-                top_k - sum(budgets.values())
-            )
 
         # If no embedding, fall back to lexical scoring within the same
         # scope filters so the contract stays identical.
@@ -565,87 +495,33 @@ class SQLiteMemoryStore:
         return [item for _, item in scored[:budget]]
 
     @staticmethod
-    def _lexical_scores(rows: Iterable[tuple], *, lexical_query: str) -> list[float]:
-        """IDF-weighted BM25 coverage over candidate rows, CJK-aware.
+    def _score_with_embedding(
+        rows: Iterable[tuple],
+        *,
+        qvec: list[float] | None,
+        lexical_query: str,  # unused
+    ) -> list[tuple[float, MemoryItem]]:
+        out: list[tuple[float, MemoryItem]] = []
+        for row in rows:
+            emb_blob = row[8]
+            score = _cosine(qvec, _unpack(emb_blob)) if (qvec and emb_blob) else 0.0
+            out.append((score, _row_to_item(row, score=score)))
+        return out
 
-        Scores live in [0, 1]-ish space (coverage of the query's IDF mass)
-        so they can be blended with cosine similarity. A small substring
-        bonus rewards exact containment, which term-level matching misses
-        for multi-word answers.
-        """
-        rows = list(rows)
-        q_tokens = _tokenize(lexical_query)
-        if not rows or not q_tokens:
-            return [0.0] * len(rows)
-        q_norm = re.sub(r"\s+", " ", lexical_query.lower()).strip()
-        doc_tokens = [_tokenize(row[6] or "") for row in rows]
-        doc_sets = [set(t) for t in doc_tokens]
-        n = len(rows)
-        df: dict[str, int] = {}
-        for s in doc_sets:
-            for t in s:
-                df[t] = df.get(t, 0) + 1
-        avg_len = sum(len(t) for t in doc_tokens) / n or 1.0
-        idf = {
-            t: math.log(1 + (n - df_t + 0.5) / (df_t + 0.5))
-            for t, df_t in df.items()
-        }
-        total_idf = sum(idf.get(t, 0.0) for t in set(q_tokens)) or 1.0
-        scores: list[float] = []
-        for i, toks in enumerate(doc_tokens):
-            s = doc_sets[i]
-            bm25 = 0.0
-            for t in set(q_tokens):
-                if t not in s:
-                    continue
-                tf = toks.count(t)
-                idf_t = idf.get(t, 0.0)
-                bm25 += idf_t * (tf * (_BM25_K1 + 1)) / (
-                    tf + _BM25_K1 * (1 - _BM25_B + _BM25_B * len(toks) / avg_len)
-                )
-            coverage = min(bm25 / total_idf, 1.5) / 1.5
-            bonus = 0.15 if q_norm and q_norm in (rows[i][6] or "").lower() else 0.0
-            scores.append(min(coverage + bonus, 1.0))
-        return scores
-
-    @classmethod
+    @staticmethod
     def _score_lexical(
-        cls,
         rows: Iterable[tuple],
         *,
         qvec: list[float] | None,  # unused
         lexical_query: str,
     ) -> list[tuple[float, MemoryItem]]:
-        rows = list(rows)
-        scores = cls._lexical_scores(rows, lexical_query=lexical_query)
-        return [
-            (sc, _row_to_item(row, score=sc))
-            for sc, row in zip(scores, rows)
-        ]
-
-    @classmethod
-    def _score_with_embedding(
-        cls,
-        rows: Iterable[tuple],
-        *,
-        qvec: list[float] | None,
-        lexical_query: str,
-    ) -> list[tuple[float, MemoryItem]]:
-        """Hybrid: cosine similarity primary, IDF lexical coverage as a
-        weighted tiebreak (semantic match dominates; exact-term evidence
-        breaks near-ties and rescues rows whose embedding is missing)."""
-        rows = list(rows)
-        if not rows:
-            return []
-        lex = cls._lexical_scores(rows, lexical_query=lexical_query)
+        terms = [t for t in lexical_query.lower().split() if t]
         out: list[tuple[float, MemoryItem]] = []
-        for sc_lex, row in zip(lex, rows):
-            emb_blob = row[8]
-            cos = 0.0
-            if qvec and emb_blob:
-                # multi-window memory: the best-matching window represents it
-                cos = max(_cosine(qvec, w) for w in _unpack_windows(emb_blob))
-            score = cos + _HYBRID_LEXICAL_W * sc_lex
+        for row in rows:
+            content = row[6]
+            lc = content.lower()
+            hits = sum(1 for t in terms if t in lc)
+            score = hits / max(len(terms), 1)
             out.append((score, _row_to_item(row, score=score)))
         return out
 
