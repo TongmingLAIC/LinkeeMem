@@ -67,7 +67,7 @@ class EnginePlane:
             return None
         with sqlite3.connect(database) as connection:
             row = connection.execute(
-                "SELECT content, metadata, profile FROM memory_v2 WHERE id = ? AND status = 'active'",
+                "SELECT content, metadata, profile, kind FROM memory_v2 WHERE id = ? AND status = 'active'",
                 (item_id,),
             ).fetchone()
         if not row:
@@ -82,6 +82,7 @@ class EnginePlane:
             "id": item_id,
             "content": str(row[0] or ""),
             "profile": str(row[2] or profile),
+            "kind": str(row[3] or ""),
             "person": str(metadata.get("person") or metadata.get("agent") or ""),
             "layer": str(metadata.get("layer") or "member"),
         }
@@ -152,6 +153,9 @@ class SharedMemory:
             if scope == "session":
                 arguments["session_id"] = session_id or "shared"
             saved = self.plane.call("lk_memory_save", arguments)
+            # Confirm the new record exists before retiring the old one, so a
+            # failed or skipped write never leaves neither record active.
+            _require_saved_id(saved)
             if old_id:
                 self._archive(operation_id, old_id)
             return saved
@@ -253,7 +257,7 @@ class SharedMemory:
 
         def write(operation_id: str) -> int:
             for content in contents:
-                self.plane.call(
+                _require_saved_id(self.plane.call(
                     "lk_memory_save",
                     {
                         "operation_id": operation_id,
@@ -270,7 +274,7 @@ class SharedMemory:
                             "role": "user",
                         },
                     },
-                )
+                ))
             return len(contents)
 
         return self._session("write", session_key, write)
@@ -443,6 +447,24 @@ def _saved_id(saved: Any) -> str:
         if isinstance(details, dict) and details.get("id"):
             return str(details["id"])
     return ""
+
+
+def _require_saved_id(saved: Any) -> str:
+    """The id of a record the store actually wrote; raise if it wrote none.
+
+    The engine reports a failed or skipped write as a receipt, not an
+    exception. Returning an empty id would let the caller believe the memory
+    was kept.
+    """
+    item_id = _saved_id(saved)
+    if item_id:
+        return item_id
+    reason = ""
+    for result in (saved.get("results") or []) if isinstance(saved, dict) else []:
+        if isinstance(result, dict) and (result.get("error") or result.get("status")):
+            reason = str(result.get("error") or result.get("status"))
+            break
+    raise RuntimeError(f"存储没有写入这条记忆{f'（{reason}）' if reason else ''}")
 
 
 def _timestamp(raw: Any) -> float:

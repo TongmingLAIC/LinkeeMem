@@ -641,7 +641,11 @@ class EvolutionService:
         action = str(decision.get("action") or "").lower()
         prior_experience = ""
         if action == "update" and target:
-            matched = next((item.get("content") or "" for item in remembered if item.get("id") == target), "")
+            matched = next(
+                (item.get("content") or "" for item in remembered
+                 if item.get("id") == target and item.get("kind") == "experience"),
+                "",
+            )
             prior_experience = self._prior_experience(target) or matched
             remembered = [item for item in remembered if item.get("id") != target]
         prompt = skill_prompt(
@@ -680,9 +684,18 @@ class EvolutionService:
 
     def _prior_experience(self, item_id: str) -> str:
         found = self.memory.lookup(item_id)
-        if not isinstance(found, dict):
+        if not isinstance(found, dict) or found.get("kind") != "experience":
             return ""
         return str(found.get("content") or "").strip()
+
+    def _replaceable_experience(self, item_id: str) -> str:
+        """The id to supersede, only when it names an active experience.
+
+        targetId comes from model output, so it may point at any memory in the
+        recall results (a fact, someone's preference) or at nothing at all.
+        """
+        found = self.memory.lookup(item_id) if item_id else None
+        return item_id if isinstance(found, dict) and found.get("kind") == "experience" else ""
 
     def _shortcut(
         self,
@@ -745,14 +758,13 @@ class EvolutionService:
         title = str(draft.get("name") or "experience")
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
-        if action == "update" and target:
-            self.memory.forget(target)
-        saved = self.memory.save_record(
-            content=content,
-            kind="experience",
-            scope="profile",
-            session_id=session_key,
-            metadata={
+        replace = self._replaceable_experience(target) if action == "update" else ""
+        record = {
+            "content": content,
+            "kind": "experience",
+            "scope": "profile",
+            "session_id": session_key,
+            "metadata": {
                 "name": title,
                 "description": str(draft.get("description") or "")[:500],
                 "shortcut": str(draft.get("shortcut") or "")[:200],
@@ -762,7 +774,16 @@ class EvolutionService:
                 "scripts": _files(draft.get("scripts")),
                 "references": _files(draft.get("references")),
             },
-        )
+        }
+        try:
+            # supersedes keeps the old experience readable and refuses to
+            # retire one that belongs to another person or layer.
+            saved = self.memory.save_record(**record, supersedes=replace)
+        except ValueError:
+            if not replace:
+                raise
+            replace = ""
+            saved = self.memory.save_record(**record)
         try:
             confidence = float(payload.get("confidence") or 0)
         except (TypeError, ValueError):
@@ -770,7 +791,7 @@ class EvolutionService:
         return {
             "outcome": "experience",
             "status": "pending",
-            "action": "update" if action == "update" and target else "create",
+            "action": "update" if replace else "create",
             "id": saved["id"],
             "name": title,
             "description": str(draft.get("description") or ""),

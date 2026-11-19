@@ -218,7 +218,14 @@ class IngestLedger:
                 "graph_add_path", "graph_add_triples_from_text", "graph_upsert_triples",
                 "db_update_csv", "db_update_path", "db_update_records", "db_delete_path",
             }
-            if previous and not replaces_table and not replaces_source:
+            # Memory writes are not imports. Each save creates a new record and
+            # each forget acts on the current state, so an earlier receipt with
+            # the same arguments proves nothing: the content may have been
+            # deleted since, or someone else may be saying the same thing.
+            # Exact-duplicate suppression for memory belongs to the caller,
+            # which can check that the earlier record is still active.
+            writes_memory = getattr(surface, "value", surface) == "memory"
+            if previous and not replaces_table and not replaces_source and not writes_memory:
                 receipt = IngestReceipt(
                     profile=self._profile,
                     revision=int(state["revision"]),
