@@ -16,3 +16,8 @@ docs/LinKeeMem开发者同步.pptx
 docs/LinKeeMem开发者同步.updated.pptx
 docs/RedKnot宣传文案(1).docx
 docs/skill-evolution-MCP对接需求.md
+
+# Local secrets (keep the example configuration)
+.env
+.env.*
+!.env.example
