@@ -103,7 +103,8 @@ class DataPlane:
             return
         self._closed = True
         seen = set()
-        for resource in (self.services.db, self.services.graph, self.services.kb,
+        memory_store = getattr(self.services.memory, 'long_term', None)
+        for resource in (self.services.db, self.services.graph, self.services.kb, memory_store,
                          self.services.embedding, self.services.fallback_client, self.services.client):
             if resource is None or id(resource) in seen:
                 continue

@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from linkeemem.engine.config import EmbeddingConfig, LLMConfig
+from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.registry import embedding_registry
 
 # Import providers so they register on module load.
 from . import providers  # noqa: F401
+
+_log = get_logger("embedding.factory")
 
 
 def build_embedding(cfg: EmbeddingConfig, *, fallback_llm: LLMConfig | None = None):
@@ -47,4 +50,23 @@ def build_embedding(cfg: EmbeddingConfig, *, fallback_llm: LLMConfig | None = No
     return embedding_registry.create(cfg.provider, **kwargs)
 
 
-__all__ = ["build_embedding"]
+def build_memory_embedding(cfg: EmbeddingConfig):
+    """The embedder for memory vector recall, or None when it is not configured.
+
+    Memory only uses vectors when ``api_base`` is set explicitly. Unlike
+    ``build_embedding`` it never borrows the text model's gateway or key: a
+    chat endpoint usually has no embedding model, and every save and recall
+    would then wait on a failing request.
+    """
+    if cfg.api_base is None:
+        return None
+    if cfg.api_key is None:
+        cfg = cfg.model_copy(update={"api_key": ""})
+    try:
+        return build_embedding(cfg)
+    except Exception as exc:  # noqa: BLE001 - recall still works by keywords
+        _log.warning("memory_embedding_unavailable", extra={"err": repr(exc)})
+        return None
+
+
+__all__ = ["build_embedding", "build_memory_embedding"]

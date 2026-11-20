@@ -1,51 +1,45 @@
-"""SQLite-backed long-term memory with scope-typed recall (v1.0).
+"""SQLite-backed long-term memory: keyword recall, optional vector recall, and their fusion.
 
-Schema (v1.0):
-    CREATE TABLE memory_v2 (
-        id          TEXT PRIMARY KEY,
-        scope       TEXT NOT NULL CHECK(scope IN ('global','profile','session')),
-        profile     TEXT,
-        session_id  TEXT,
-        kind        TEXT NOT NULL DEFAULT 'fact',
-        status      TEXT NOT NULL DEFAULT 'active',
-        content     TEXT NOT NULL,
-        metadata    TEXT,                       -- JSON
-        embedding   BLOB,                       -- float32 packed
-        created_at  REAL NOT NULL,
-        updated_at  REAL NOT NULL,
-        archived_at REAL                        -- NULL unless soft-deleted
-    );
-    CREATE INDEX idx_mem2_scope_profile  ON memory_v2(scope, profile)         WHERE status='active';
-    CREATE INDEX idx_mem2_scope_session  ON memory_v2(scope, session_id)      WHERE status='active';
-    CREATE INDEX idx_mem2_scope_global   ON memory_v2(scope)                  WHERE status='active' AND scope='global';
+Tables:
+    memory_v2   one row per memory: scope, profile, session, kind, status,
+                content, metadata (JSON), created_at (write time), occurred_at
+                (event time), person and layer (owner, for SQL filtering),
+                content_key (exact-duplicate key) and terms (search terms).
+    memory_fts  FTS5 index over ``terms``, kept in sync by triggers.
+    memory_vec  one vector per memory and the model that produced it.
 
-Recall is the union of three scope-conditioned top-k retrievals (session,
-profile, global), with caller-controlled per-scope budgets. The default
-distribution (2 + 4 + 2) gives a balanced 8-item context that fits inside
-typical LLM prompt budgets without bleeding tenant boundaries.
+Recall:
+    keyword     BM25 over memory_fts; a memory must contain a minimum share
+                of the query terms (LINKEE_RECALL_MIN_COVERAGE).
+    vector      cosine similarity against vectors of the configured model;
+                a memory must reach LINKEE_RECALL_MIN_SIMILARITY.
+    fusion      reciprocal rank fusion of both lists when vectors are
+                available; otherwise keyword results alone.
+    exact       normalized-content lookup used by duplicate checks.
 
-Migration: if the legacy v0.2 ``memory`` table exists, rows are copied
-into ``memory_v2`` with ``scope='profile', profile=<old_namespace>`` so
-existing deployments don't lose data on upgrade.
+Vectors are optional and never block a write: a memory is stored first,
+then embedded within LINKEE_MEMORY_EMBED_TIMEOUT seconds; if that fails it
+stays keyword-only until ``backfill_vectors`` runs. Vector search scans the
+filtered rows with numpy, which is fine for tens of thousands of memories.
 
-Recall uses cosine similarity in Python; for tens of thousands of items
-this is fine. Outgrow it ⇒ register a Postgres+pgvector or Qdrant
-provider under ``memory_registry``.
+Older databases are upgraded in place on open: missing columns are added
+and filled, the FTS index is built, and a legacy ``memory`` table is copied
+into ``memory_v2``.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import math
 import os
 import sqlite3
-import struct
 import time
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
+
+import numpy as np
 
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
@@ -67,6 +61,10 @@ Kind = Literal["preference", "decision", "workflow", "summary", "experience", "s
 # ----------------------------------------------------------------- helpers
 
 DEFAULT_MIN_COVERAGE = 0.2
+DEFAULT_MIN_SIMILARITY = 0.4
+DEFAULT_EMBED_TIMEOUT_S = 5.0
+# Reciprocal rank fusion constant, as in Cormack et al. (2009) and most hybrid search engines.
+RRF_K = 60
 _COLUMNS = (
     "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
     "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at"
@@ -84,6 +82,31 @@ def min_coverage() -> float:
     except ValueError:
         value = DEFAULT_MIN_COVERAGE
     return min(max(value, 0.0), 1.0)
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = default
+    return min(max(value, low), high)
+
+
+def min_similarity() -> float:
+    """Cosine similarity a memory needs to be returned by vector recall alone."""
+    return _env_float("LINKEE_RECALL_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, -1.0, 1.0)
+
+
+def embed_timeout() -> float:
+    """Seconds one embedding request may take during save or recall before it is skipped."""
+    return _env_float("LINKEE_MEMORY_EMBED_TIMEOUT", DEFAULT_EMBED_TIMEOUT_S, 0.1, 120.0)
+
+
+def _model_name(embedding: Any) -> str:
+    """Identifies which model produced a vector, so vectors of another model are never compared."""
+    model = getattr(embedding, "model", None) or getattr(embedding, "_model", None) or ""
+    return f"{getattr(embedding, 'name', type(embedding).__name__)}:{model}"
 
 
 def _load_meta(meta_json: str | None) -> dict[str, Any]:
@@ -118,26 +141,6 @@ def _occurred(meta: dict[str, Any], default: float) -> float:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
-
-
-def _pack(vec: list[float]) -> bytes:
-    return struct.pack(f"{len(vec)}f", *vec)
-
-
-def _unpack(data: bytes) -> list[float]:
-    n = len(data) // 4
-    return list(struct.unpack(f"{n}f", data))
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0 or nb == 0:
-        return 0.0
-    return dot / (na * nb)
 
 
 def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
@@ -185,7 +188,13 @@ class SQLiteMemoryStore:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._embedding = embedding
+        self._model = _model_name(embedding) if embedding is not None else ""
         self._init_schema()
+
+    async def aclose(self) -> None:
+        close = getattr(self._embedding, "aclose", None)
+        if callable(close):
+            await close()
 
     # ------------------------------------------------------------- schema
 
@@ -231,6 +240,20 @@ class SQLiteMemoryStore:
             )
             self._migrate_v1_if_needed(conn)
             self._fts = self._upgrade_search_schema(conn)
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS memory_vec (
+                    id         TEXT PRIMARY KEY,
+                    model      TEXT NOT NULL,
+                    dim        INTEGER NOT NULL,
+                    vec        BLOB NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS memory_vec_ad AFTER DELETE ON memory_v2 BEGIN
+                    DELETE FROM memory_vec WHERE id = old.id;
+                END;
+                """
+            )
 
     def _upgrade_search_schema(self, conn: sqlite3.Connection) -> bool:
         """Add the search columns and the FTS5 index; return whether FTS5 is available.
@@ -378,10 +401,6 @@ class SQLiteMemoryStore:
         item_id = uuid.uuid4().hex
         ts = time.time()
         meta_json = json.dumps(metadata or {}, ensure_ascii=False)
-        emb: bytes | None = None
-        if self._embedding is not None and content.strip():
-            vec = await self._embedding.embed_query(content)
-            emb = _pack(vec)
         person, layer = _owner(metadata or {})
         occurred = _occurred(metadata or {}, ts)
 
@@ -401,7 +420,7 @@ class SQLiteMemoryStore:
                         "active",
                         content,
                         meta_json,
-                        emb,
+                        None,
                         ts,
                         ts,
                         person,
@@ -413,7 +432,87 @@ class SQLiteMemoryStore:
                 )
 
         await asyncio.to_thread(_run)
+        await self._add_vector(item_id, content)
         return item_id
+
+    async def _add_vector(self, item_id: str, content: str) -> bool:
+        """Embed one saved memory; on failure or timeout keep it keyword-only for a later backfill."""
+        if self._embedding is None or not content.strip():
+            return False
+        try:
+            vectors = await asyncio.wait_for(self._embedding.embed_texts([content]), embed_timeout())
+        except Exception as exc:  # noqa: BLE001 - any provider failure leaves the memory keyword-only
+            _log.warning("memory_vector_skipped", extra={"id": item_id, "err": type(exc).__name__})
+            return False
+        await asyncio.to_thread(self._put_vectors, [(item_id, vectors[0])])
+        return True
+
+    def _put_vectors(self, pairs: list[tuple[str, list[float]]]) -> None:
+        now = time.time()
+        with closing(self._conn()) as conn, conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO memory_vec (id, model, dim, vec, updated_at) "
+                "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memory_v2 WHERE id=?)",
+                [
+                    (item_id, self._model, len(vec), np.asarray(vec, dtype=np.float32).tobytes(), now, item_id)
+                    for item_id, vec in pairs
+                ],
+            )
+
+    # ------------------------------------------------------------- vectors
+
+    async def vector_status(self) -> dict[str, Any]:
+        """How many active memories have a vector from the current model."""
+        def _run() -> dict[str, Any]:
+            with closing(self._conn()) as conn:
+                total = conn.execute("SELECT count(*) FROM memory_v2 WHERE status='active'").fetchone()[0]
+                done = conn.execute(
+                    "SELECT count(*) FROM memory_v2 m JOIN memory_vec v ON v.id=m.id "
+                    "WHERE m.status='active' AND v.model=?",
+                    (self._model,),
+                ).fetchone()[0]
+            return {"model": self._model, "active": int(total), "withVector": int(done), "missing": int(total - done)}
+
+        if self._embedding is None:
+            return {"model": "", "active": 0, "withVector": 0, "missing": 0, "enabled": False}
+        return {**await asyncio.to_thread(_run), "enabled": True}
+
+    async def backfill_vectors(self, *, batch_size: int = 32, limit: int | None = None) -> dict[str, Any]:
+        """Embed active memories that have no vector from the current model, oldest first.
+
+        Stops at the first failed batch and reports it, so it can be run again
+        later and continues where it stopped. Vectors from another model are
+        replaced.
+        """
+        if self._embedding is None:
+            raise CapabilityError("memory", "no embedding model configured for memory")
+        batch_size = max(1, int(batch_size))
+
+        def _missing(n: int) -> list[tuple[str, str]]:
+            with closing(self._conn()) as conn:
+                return conn.execute(
+                    "SELECT m.id, m.content FROM memory_v2 m LEFT JOIN memory_vec v "
+                    "ON v.id=m.id AND v.model=? WHERE m.status='active' AND v.id IS NULL "
+                    "ORDER BY m.created_at LIMIT ?",
+                    (self._model, n),
+                ).fetchall()
+
+        embedded = 0
+        error = ""
+        while limit is None or embedded < limit:
+            want = batch_size if limit is None else min(batch_size, limit - embedded)
+            rows = [(rid, text) for rid, text in await asyncio.to_thread(_missing, want) if (text or "").strip()]
+            if not rows:
+                break
+            try:
+                vectors = await self._embedding.embed_texts([text for _, text in rows])
+            except Exception as exc:  # noqa: BLE001 - report and stop; the next run resumes here
+                error = f"{type(exc).__name__}: {exc}"[:300]
+                break
+            await asyncio.to_thread(self._put_vectors, [(rid, vec) for (rid, _), vec in zip(rows, vectors)])
+            embedded += len(rows)
+        status = await self.vector_status()
+        return {"embedded": embedded, "missing": status["missing"], "model": self._model, "error": error}
 
     # ------------------------------------------------------------- recall
 
@@ -479,11 +578,10 @@ class SQLiteMemoryStore:
             if not key:
                 return []
             scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
-        elif self._embedding is not None:
-            qv = await self._embedding.embed_query(query)
-            scored = await asyncio.to_thread(self._by_embedding, where, bind, qv)
         else:
-            scored = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
+            keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
+            vector = await self._by_vector(where, bind, query, top_k)
+            scored = _fuse(keyword, vector) if vector else keyword
 
         # Equal scores: the most recent event first, then session before profile before global.
         scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
@@ -592,13 +690,39 @@ class SQLiteMemoryStore:
         )
         return [(1.0, _row_to_item(row, score=1.0)) for row in rows]
 
-    def _by_embedding(self, where: str, bind: list[Any], qvec: list[float]) -> list[tuple[float, MemoryItem]]:
-        rows = self._rows(f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where}", bind)
-        out: list[tuple[float, MemoryItem]] = []
-        for row in rows:
-            score = _cosine(qvec, _unpack(row[8])) if (qvec and row[8]) else 0.0
-            out.append((score, _row_to_item(row, score=score)))
-        return out
+    async def _by_vector(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        """Memories whose vector is close enough to the query's; empty when vectors are off or failing."""
+        if self._embedding is None:
+            return []
+        try:
+            qvec = await asyncio.wait_for(self._embedding.embed_query(query), embed_timeout())
+        except Exception as exc:  # noqa: BLE001 - fall back to keyword recall for this call
+            _log.warning("memory_vector_recall_skipped", extra={"err": type(exc).__name__})
+            return []
+        return await asyncio.to_thread(self._nearest, where, bind, qvec, max(top_k * 5, 50))
+
+    def _nearest(self, where: str, bind: list[Any], qvec: list[float], limit: int) -> list[tuple[float, MemoryItem]]:
+        query = np.asarray(qvec, dtype=np.float32)
+        norm = float(np.linalg.norm(query))
+        if not norm:
+            return []
+        rows = self._rows(
+            f"SELECT {_COLUMNS}, v.vec FROM memory_v2 m JOIN memory_vec v ON v.id = m.id "
+            f"WHERE {where} AND v.model=? AND v.dim=?",
+            [*bind, self._model, len(query)],
+        )
+        if not rows:
+            return []
+        matrix = np.frombuffer(b"".join(row[-1] for row in rows), dtype=np.float32).reshape(len(rows), len(query))
+        norms = np.linalg.norm(matrix, axis=1)
+        norms[norms == 0] = np.inf
+        similarity = (matrix @ query) / (norms * norm)
+        threshold = min_similarity()
+        order = [int(i) for i in np.argsort(-similarity) if similarity[i] >= threshold][:limit]
+        return [
+            (float(similarity[i]), _row_to_item(rows[i][:-1], score=round(float(similarity[i]), 4)))
+            for i in order
+        ]
 
     def _by_keywords(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         """BM25 over the FTS5 index, keeping rows that cover enough of the query.
@@ -641,6 +765,28 @@ class SQLiteMemoryStore:
             score = round(0.5 * coverage + 0.5 * max(strength, 0.0) / best, 4)
             out.append((score, _row_to_item(row, score=score)))
         return out
+
+
+def _fuse(*ranked: list[tuple[float, MemoryItem]]) -> list[tuple[float, MemoryItem]]:
+    """Reciprocal rank fusion of keyword and vector results, scaled to 0..1.
+
+    Ranks, not raw scores, are combined, so BM25 and cosine values never need
+    to be on the same scale. A memory first in every list scores 1.0; one
+    found by only one list can still rank high.
+    """
+    total: dict[str, float] = {}
+    items: dict[str, MemoryItem] = {}
+    for results in ranked:
+        ordered = sorted(results, key=lambda pair: (-pair[0], -_when(pair[1])))
+        for rank, (_, item) in enumerate(ordered, start=1):
+            total[item.id] = total.get(item.id, 0.0) + 1.0 / (RRF_K + rank)
+            items.setdefault(item.id, item)
+    best = len(ranked) / (RRF_K + 1)
+    out: list[tuple[float, MemoryItem]] = []
+    for item_id, value in total.items():
+        score = round(value / best, 4)
+        out.append((score, items[item_id].model_copy(update={"score": score})))
+    return out
 
 
 def _when(item: MemoryItem) -> float:

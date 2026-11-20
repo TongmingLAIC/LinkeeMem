@@ -76,13 +76,18 @@ class OpenAICompatibleEmbedding:
         self._max_batch_tokens = max_batch_tokens
         # Resolve dimension: explicit arg > known default > probe on first call.
         self.dimension = dimension or _KNOWN_DIMS.get(model, 0)
+        headers = {"Content-Type": "application/json"}
+        # Local endpoints often need no key; an empty "Bearer " header is rejected by httpx.
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
         )
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     async def aclose(self) -> None:
         await self._client.aclose()

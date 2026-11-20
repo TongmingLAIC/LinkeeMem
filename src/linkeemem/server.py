@@ -114,7 +114,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配，中文按字词切分，只返回与查询相关的记忆，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
+        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {

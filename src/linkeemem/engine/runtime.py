@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 from linkeemem.engine.capabilities.db import build_db_service, build_db_tools
 from linkeemem.engine.capabilities.embedding import build_embedding
+from linkeemem.engine.capabilities.embedding.factory import build_memory_embedding
 from linkeemem.engine.capabilities.graph import build_graph_service, build_graph_tools
 from linkeemem.engine.capabilities.hooks import AuditLogHook, DestructiveSqlHook, PathAllowlistHook
 from linkeemem.engine.capabilities.ingest import (
@@ -75,7 +76,8 @@ async def assemble_data_plane(settings: Settings, *, enable: set[str] | None = N
         if 'skills' in active else None)
     memory = (
         build_memory_service(
-            settings, llm_client=fallback_client, embedding=embedding, auto_embedding=False,
+            settings, llm_client=fallback_client,
+            embedding=build_memory_embedding(settings.embedding), auto_embedding=False,
         )
         if "memory" in active else None
     )
