@@ -46,6 +46,47 @@ python scripts/render_mcp_config.py
 
 生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。
 
+## WSL 中使用 uv 配置环境
+
+项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`。
+
+首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装：
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+进入自己克隆的项目目录后，安装或重新同步依赖：
+
+```bash
+cd /path/to/LinkeeMem
+uv sync --locked
+uv pip check
+```
+
+请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
+
+### 启动
+
+配置好环境后，在 WSL Bash 中进入项目目录，直接启动 HTTP 服务：
+
+```bash
+cd /path/to/LinkeeMem
+uv run --locked python scripts/run_http.py
+```
+
+默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
+
+本地 stdio MCP 使用以下命令，由 MCP 客户端启动并通过标准输入输出通信：
+
+```bash
+uv run --locked python scripts/run_mcp.py
+```
+
+终端执行 stdio 命令时，进程会等待协议消息，不会打开网页。
+
 ## 接入
 
 WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `linkeemem` 这段加进 `%USERPROFILE%\.workbuddy\mcp.json` 的 `mcpServers`。保存后完全退出并重启，在列表里点「信任」。编辑的是 `mcp.json`，不是 `.mcp.json`。

@@ -5,3 +5,8 @@ __pycache__/
 data/
 integrations/mcp.json
 .pytest_cache/
+
+# Local secrets (keep the example configuration)
+.env
+.env.*
+!.env.example
