@@ -213,6 +213,7 @@ class MemoryItem(BaseModel):
     score: float = 0.0
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: str | None = None
+    occurred_at: str | None = None  # when the remembered event happened; created_at by default
 
     # ---- v0.2 compat shim ------------------------------------------------
     namespace: str | None = None  # populated by providers that still use it

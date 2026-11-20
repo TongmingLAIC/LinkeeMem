@@ -31,6 +31,7 @@ CLOCK_SKEW = 30
 MEMBER_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_import_conversation",
         "memory_recall",
         "memory_forget",
         "kb_search",
@@ -77,6 +78,7 @@ TEAM_BOT_SCOPES = frozenset(
 INGESTOR_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_import_conversation",
         "evolution_ingest",
         "db_import_csv",
         "db_import_records",

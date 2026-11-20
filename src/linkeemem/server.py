@@ -61,8 +61,46 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "可选。被本条推翻的旧记忆 id（来自 memory_recall）。只能替换同一个 person、同一 layer 的有效记录；旧记录转为已替换，不再被召回，但可用 memory_get 查到。",
                 },
+                "occurredAt": {
+                    "type": "string",
+                    "description": "可选。这件事发生的时间，ISO 8601，例如 2026-11-03 或 2026-11-03T14:00:00+08:00。不带时区按 UTC。不传等于写入时间。用户说的是过去的事（上周、去年五月）时填写。",
+                },
             },
             "required": ["content"],
+        },
+    },
+    "memory_import_conversation": {
+        "name": "memory_import_conversation",
+        "description": (
+            "把一段已有的对话记录导入共享记忆，每一轮存成一条，带说话人和发生时间，之后能用 memory_recall 按内容和时间查到。"
+            "用于导入历史聊天，不用于当前对话（当前对话用 memory_save 或 evolution_ingest）。"
+            "不触发经验生成。一次最多 100 轮，超过请分批。同一句话在同一时间只存一次。"
+        ),
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "sessionKey": {"type": "string", "description": "这段对话的标识，例如会话 id。"},
+                "occurredAt": {
+                    "type": "string",
+                    "description": "整段对话的发生时间，ISO 8601。某一轮自带 occurredAt 时以那一轮为准。",
+                },
+                "messages": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "speaker": {"type": "string", "description": "说话人名字；不填时用 role。"},
+                            "role": {"type": "string"},
+                            "occurredAt": {"type": "string"},
+                        },
+                        "required": ["content"],
+                    },
+                },
+                "person": {"type": "string"},
+                "layer": {"type": "string", "enum": ["member", "team"]},
+            },
+            "required": ["messages"],
         },
     },
     "memory_get": {
@@ -76,7 +114,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配，中文按字词切分，只返回与查询相关的记忆，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时新的在前；createdAt 是写入时间（UTC），内容矛盾时以较新的为准。",
+        "description": "按内容召回：关键词匹配，中文按字词切分，只返回与查询相关的记忆，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -383,6 +421,18 @@ class Server:
                 person=str(arguments.get("person") or ""),
                 layer=layer,
                 supersedes=str(arguments.get("supersedes") or ""),
+                occurred_at=arguments.get("occurredAt") or "",
+            )
+        if name == "memory_import_conversation":
+            auth = current_auth.get()
+            if auth is not None:
+                arguments = stamp_save(auth, arguments)
+            return self.memory.save_conversation(
+                session_key=str(arguments.get("sessionKey") or ""),
+                messages=arguments.get("messages") if isinstance(arguments.get("messages"), list) else [],
+                occurred_at=arguments.get("occurredAt") or "",
+                person=str(arguments.get("person") or ""),
+                layer=str(arguments.get("layer") or "member"),
             )
         if name == "memory_get":
             item_id = str(arguments.get("id") or "").strip()

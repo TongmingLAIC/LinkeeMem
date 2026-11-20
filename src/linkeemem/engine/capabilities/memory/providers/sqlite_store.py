@@ -43,6 +43,7 @@ import struct
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -68,8 +69,11 @@ Kind = Literal["preference", "decision", "workflow", "summary", "experience", "s
 DEFAULT_MIN_COVERAGE = 0.2
 _COLUMNS = (
     "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
-    "m.embedding, m.created_at, m.updated_at, m.archived_at"
+    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at"
 )
+# Positions after _COLUMNS in keyword-recall rows.
+_TERMS = 13
+_STRENGTH = 14
 
 
 def min_coverage() -> float:
@@ -97,6 +101,25 @@ def _owner(meta: dict[str, Any]) -> tuple[str | None, str]:
     return person, layer
 
 
+def _occurred(meta: dict[str, Any], default: float) -> float:
+    """When the remembered event happened, from ``metadata.occurredAt``; the write time otherwise.
+
+    Accepts epoch seconds or ISO 8601. Text without a timezone is read as UTC.
+    """
+    value = meta.get("occurredAt")
+    if isinstance(value, bool) or value in (None, ""):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return default
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
 def _pack(vec: list[float]) -> bytes:
     return struct.pack(f"{len(vec)}f", *vec)
 
@@ -118,7 +141,7 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 
 def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
-    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived = row
+    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived, occurred_at = row
     try:
         meta = json.loads(meta_json) if meta_json else {}
     except json.JSONDecodeError:
@@ -134,6 +157,7 @@ def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
         score=score,
         metadata=meta,
         created_at=str(created_at),
+        occurred_at=str(occurred_at if occurred_at is not None else created_at),
     )
 
 
@@ -219,6 +243,15 @@ class SQLiteMemoryStore:
         for column in ("person", "layer", "content_key", "terms"):
             if column not in columns:
                 conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
+        if "occurred_at" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN occurred_at REAL")
+        for item_id, meta_json, created in conn.execute(
+            "SELECT id, metadata, created_at FROM memory_v2 WHERE occurred_at IS NULL"
+        ).fetchall():
+            conn.execute(
+                "UPDATE memory_v2 SET occurred_at=? WHERE id=?",
+                (_occurred(_load_meta(meta_json), created), item_id),
+            )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_owner "
             "ON memory_v2(profile, person, layer) WHERE status='active'"
@@ -350,14 +383,15 @@ class SQLiteMemoryStore:
             vec = await self._embedding.embed_query(content)
             emb = _pack(vec)
         person, layer = _owner(metadata or {})
+        occurred = _occurred(metadata or {}, ts)
 
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
                 conn.execute(
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)",
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -374,6 +408,7 @@ class SQLiteMemoryStore:
                         layer,
                         content_key(content),
                         index_terms(content),
+                        occurred,
                     ),
                 )
 
@@ -450,8 +485,8 @@ class SQLiteMemoryStore:
         else:
             scored = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
 
-        # Equal scores: session before profile before global, then newest.
-        scored.sort(key=lambda pair: (-pair[0], _scope_priority(pair[1].scope), -_created(pair[1])))
+        # Equal scores: the most recent event first, then session before profile before global.
+        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
         caps = dict(per_scope or {})
         taken: dict[str, int] = {}
         out: list[MemoryItem] = []
@@ -473,7 +508,7 @@ class SQLiteMemoryStore:
             with closing(self._conn()) as conn, conn:
                 row = conn.execute(
                     "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at FROM memory_v2 WHERE id=?",
+                    "embedding, created_at, updated_at, archived_at, occurred_at FROM memory_v2 WHERE id=?",
                     (item_id,),
                 ).fetchone()
             return _row_to_item(row) if row else None
@@ -552,7 +587,7 @@ class SQLiteMemoryStore:
     def _exact(self, where: str, bind: list[Any], key: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         rows = self._rows(
             f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} AND m.content_key=? "
-            "ORDER BY m.created_at DESC LIMIT ?",
+            "ORDER BY m.occurred_at DESC, m.created_at DESC LIMIT ?",
             [*bind, key, top_k],
         )
         return [(1.0, _row_to_item(row, score=1.0)) for row in rows]
@@ -592,12 +627,12 @@ class SQLiteMemoryStore:
         threshold = min_coverage()
         candidates: list[tuple[float, float, tuple]] = []
         for row in rows:
-            have = set((row[12] or "").split())
+            have = set((row[_TERMS] or "").split())
             coverage = len(wanted & have) / len(wanted)
             if coverage <= 0 or coverage < threshold:
                 continue
-            strength = float(row[13]) if row[13] is not None else coverage
-            candidates.append((coverage, strength, row[:12]))
+            strength = float(row[_STRENGTH]) if row[_STRENGTH] is not None else coverage
+            candidates.append((coverage, strength, row[:_TERMS]))
         if not candidates:
             return []
         best = max(strength for _, strength, _ in candidates) or 1.0
@@ -608,11 +643,13 @@ class SQLiteMemoryStore:
         return out
 
 
-def _created(item: MemoryItem) -> float:
-    try:
-        return float(item.created_at)
-    except (TypeError, ValueError):
-        return 0.0
+def _when(item: MemoryItem) -> float:
+    for value in (item.occurred_at, item.created_at):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
 
 
 def _scope_priority(scope: str) -> int:

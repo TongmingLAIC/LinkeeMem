@@ -248,6 +248,26 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(response.status, 200, response.body)
         return response
 
+    def test_member_import_is_stamped_with_the_token_person(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp)
+            try:
+                self._as("zhangsan", self.store, workspace="alpha")
+                call(server, "memory_import_conversation", {
+                    "person": "lisi", "layer": "team", "profile": "beta",
+                    "messages": [{"speaker": "王五", "content": "下周发布"}],
+                })
+                saves = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
+                self.assertEqual(saves[-1]["profile"], "alpha")
+                self.assertEqual(
+                    (saves[-1]["metadata"]["person"], saves[-1]["metadata"]["layer"]), ("zhangsan", "member"),
+                )
+                self._as("bot", self.store, workspace="alpha", role="team_bot")
+                denied = call(server, "memory_import_conversation", {"messages": [{"content": "x"}]})
+                self.assertTrue(denied["result"]["isError"])
+            finally:
+                server.evolution.store.close()
+
     def test_jwt_ignores_client_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)

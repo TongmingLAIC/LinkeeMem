@@ -21,7 +21,8 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 
 写入：
 
-- 用户说出可长期保留的事实、偏好或决定：先 `memory_recall` 看有没有相关旧记录，再 `memory_save`。
+- 用户说出可长期保留的事实、偏好或决定：先 `memory_recall` 看有没有相关旧记录，再 `memory_save`。说的是过去某个时间发生的事（上周、去年五月），换算成具体日期填进 `occurredAt`。
+- 用户要把一段已有的聊天记录存进来：`memory_import_conversation`，每轮带说话人，一次最多 100 轮。
 - 文档：`kb_add_text`、`kb_add_file` 或 `kb_add_path`。
 - 表格：`db_import_csv`、`db_import_records` 或 `db_import_path`。
 - 图谱：`graph_upsert_triples` 或 `graph_add_triples_from_text`。
@@ -38,7 +39,7 @@ description: 使用 LinKeeMem 共享记忆。回答前按内容检索记忆条�
 { "query": "用户对发布流程有什么要求" }
 ```
 
-召回结果按相关度排序，相关度相同时新的在前。每条带 `createdAt`（写入时间，UTC）。两条内容矛盾时，以 `createdAt` 较新的为准。
+召回结果按相关度排序，相关度相同时事件较新的在前。每条带 `createdAt`（写入时间）和 `occurredAt`（事件发生时间），都是 UTC。回答「什么时候」用 `occurredAt`。两条内容矛盾时，以 `occurredAt` 较新的为准。
 
 召回按字面匹配，只返回相关的记录，可能为空。为空时换用记忆里可能出现的原词（人名、项目名、关键名词）再查一次，不要因为一次为空就断定没有记录。
 

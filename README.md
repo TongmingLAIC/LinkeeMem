@@ -111,15 +111,16 @@ mem.example.com {
 
 ### 新旧与去重
 
-- 新旧：召回结果的 `createdAt` 是写入时间（UTC）。内容矛盾时以较新的为准。
+- 时间：召回结果带两个时间，都是 UTC。`createdAt` 是写入时间；`occurredAt` 是事件发生的时间，`memory_save` 传 `occurredAt`（ISO 8601，不带时区按 UTC）时以它为准，不传时等于写入时间。内容矛盾时以 `occurredAt` 较新的为准。旧库启动时自动补上这一列，旧记录取写入时间。
 - 替换：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
-- 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
+- 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。显式传了 `occurredAt` 时，发生时间也要相同才算重复，同一句话在不同时间说过就各存一条。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
+- 导入历史对话：`memory_import_conversation` 把一段已有的对话按轮写入，每轮一条，内容前加说话人，带 `sessionKey` 和 `occurredAt`（整段给一个，或每轮各给一个）。一次最多 100 轮，约 10 秒；先检查全部轮次再写，有一轮格式不对就一条都不写。不触发经验生成。重复导入同一段不会多存。
 
 ### 召回
 
 `memory_recall` 用 SQLite FTS5 做关键词召回。中文不按空格切，按相邻两个字配对，“王五什么时候去健身”能找到“王五每周三下午去健身房”。查询里至少 20% 的词出现在一条记忆中，这条才会返回；完全无关的查询返回空列表，不再凑数。阈值用 `LINKEE_RECALL_MIN_COVERAGE` 调整，取 0 到 1，默认 0.2。
 
-- 排序：先按相关度，相同时较新的在前。`score` 在 0 到 1 之间。
+- 排序：先按相关度，相同时 `occurredAt` 较新的在前。`score` 在 0 到 1 之间。
 - 条数：最多返回 `top_k` 条，各 scope 一起排，不再限制 `profile` 最多 4 条。
 - 过滤：`person`、`layer` 在库里先过滤，再取前 `top_k` 条。
 - 局限：只认字面。“爱喝什么茶”找不到“喜欢喝绿茶”，同义改写要等向量召回。

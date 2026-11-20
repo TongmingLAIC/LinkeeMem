@@ -17,6 +17,7 @@ current_profile: contextvars.ContextVar[str | None] = contextvars.ContextVar("li
 KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
+MAX_IMPORT_TURNS = 100
 
 TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆。合并重复内容，去掉一次性密码、密钥和只属于个人的闲聊。团队决定、共同流程和共享事实要保留，并写上相关的人。
 
@@ -113,6 +114,7 @@ class SharedMemory:
         person: str = "",
         layer: str = "member",
         supersedes: str = "",
+        occurred_at: Any = "",
     ) -> dict[str, Any]:
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
@@ -123,20 +125,22 @@ class SharedMemory:
         agent = current_agent.get()
         who = person.strip()[:80] or current_person.get() or agent
         old_id = supersedes.strip()
+        extra = dict(metadata or {})
+        occurred = event_time(occurred_at or extra.pop("occurredAt", ""))
 
         def write(operation_id: str) -> dict[str, Any]:
             if old_id:
                 self._check_replaceable(operation_id, old_id, person=who, layer=layer)
             duplicate = self._find_duplicate(
                 operation_id, content, kind=kind, scope=scope, session_id=session_id,
-                person=who, layer=layer, exclude=old_id,
+                person=who, layer=layer, exclude=old_id, occurred=occurred,
             ) if dedup_enabled() else ""
             if duplicate:
                 if old_id:
                     self._archive(operation_id, old_id)
                 return {"id": duplicate, "deduplicated": True}
             record = {
-                **(metadata or {}),
+                **extra,
                 "source": "linkeemem",
                 "agent": agent,
                 "person": who,
@@ -144,6 +148,8 @@ class SharedMemory:
             }
             if old_id:
                 record["supersedes"] = old_id
+            if occurred:
+                record["occurredAt"] = occurred
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
@@ -176,7 +182,99 @@ class SharedMemory:
             body["deduplicated"] = True
         if old_id:
             body["superseded"] = old_id
+        if occurred:
+            body["occurredAt"] = occurred
         return body
+
+    def save_conversation(
+        self,
+        *,
+        session_key: str,
+        messages: list[Any],
+        occurred_at: Any = "",
+        person: str = "",
+        layer: str = "member",
+    ) -> dict[str, Any]:
+        """Store each turn of a past conversation as its own memory, with speaker and time.
+
+        Used to bring existing chat history into memory. Every turn is checked
+        before anything is written, so bad input stores nothing. Turns go
+        through the same exact-duplicate check as memory_save, and a repeated
+        line at a different time is a different memory. Experience generation
+        is not triggered.
+        """
+        if layer not in LAYERS:
+            raise ValueError(f"不支持的 layer：{layer}")
+        if not isinstance(messages, list) or not messages:
+            raise ValueError("messages 不能为空")
+        if len(messages) > MAX_IMPORT_TURNS:
+            raise ValueError(f"一次最多导入 {MAX_IMPORT_TURNS} 轮，请分批调用")
+        default_time = event_time(occurred_at)
+        agent = current_agent.get()
+        who = person.strip()[:80] or current_person.get() or agent
+        key = session_key.strip() or "imported"
+        turns: list[tuple[str, dict[str, Any], str]] = []
+        for index, message in enumerate(messages):
+            if not isinstance(message, dict):
+                raise ValueError(f"第 {index + 1} 轮不是对象")
+            text = str(message.get("content") or "").strip()
+            if not text:
+                continue
+            speaker = str(message.get("speaker") or message.get("role") or "").strip()[:80]
+            when = event_time(message.get("occurredAt") or "") or default_time
+            content = (f"{speaker}：{text}" if speaker else text)[:4000]
+            metadata: dict[str, Any] = {
+                "source": "conversation",
+                "agent": agent,
+                "person": who,
+                "layer": layer,
+                "sessionKey": key,
+                "turn": index,
+            }
+            if speaker:
+                metadata["speaker"] = speaker
+            if when:
+                metadata["occurredAt"] = when
+            turns.append((content, metadata, when))
+        if not turns:
+            raise ValueError("messages 里没有可保存的内容")
+
+        def write(operation_id: str) -> dict[str, Any]:
+            ids: list[str] = []
+            duplicates = 0
+            for content, metadata, when in turns:
+                duplicate = self._find_duplicate(
+                    operation_id, content, kind="summary", scope="profile", session_id="",
+                    person=who, layer=layer, exclude="", occurred=when,
+                ) if dedup_enabled() else ""
+                if duplicate:
+                    duplicates += 1
+                    ids.append(duplicate)
+                    continue
+                saved = self.plane.call(
+                    "lk_memory_save",
+                    {
+                        "operation_id": operation_id,
+                        "profile": self.profile,
+                        "content": content,
+                        "scope": "profile",
+                        "kind": "summary",
+                        "metadata": metadata,
+                    },
+                )
+                ids.append(_require_saved_id(saved))
+            return {"ids": ids, "deduplicated": duplicates}
+
+        result = self._session("write", key, write)
+        return {
+            "sessionKey": key,
+            "profile": self.profile,
+            "person": who,
+            "layer": layer,
+            "saved": len(result["ids"]) - result["deduplicated"],
+            "deduplicated": result["deduplicated"],
+            "ids": result["ids"],
+        }
 
     def _archive(self, operation_id: str, item_id: str) -> None:
         # Soft delete: the record leaves recall but stays readable via memory_get.
@@ -187,7 +285,7 @@ class SharedMemory:
 
     def _find_duplicate(
         self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
-        person: str, layer: str, exclude: str,
+        person: str, layer: str, exclude: str, occurred: str = "",
     ) -> str:
         """Return the id of an active memory with the same content, person, kind, scope and layer.
 
@@ -206,7 +304,8 @@ class SharedMemory:
             # ranking and of how many similar memories exist.
             "query": content,
             "exact": True,
-            "top_k": 5,
+            # The same line can be stored for several event times; look past them.
+            "top_k": 20,
             "kinds": [kind],
             "scope_filter": [scope],
             "person": person,
@@ -226,6 +325,7 @@ class SharedMemory:
                 and str(item.get("scope") or scope) == scope
                 and str(metadata.get("person") or metadata.get("agent") or "") == person
                 and str(metadata.get("layer") or "member") == layer
+                and str(metadata.get("occurredAt") or "") == occurred
                 and normalize_content(str(item.get("content") or "")) == target
             ):
                 return str(item["id"])
@@ -485,6 +585,34 @@ def _timestamp(raw: Any) -> float:
     return 0.0
 
 
+def event_time(value: Any) -> str:
+    """Normalize an event time to ISO 8601 UTC; empty when not given.
+
+    Accepts epoch seconds, ``2023-05-08`` or a full ISO 8601 time. A time
+    without a timezone is read as UTC.
+    """
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool):
+        raise ValueError("occurredAt 格式不对")
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+    else:
+        text = str(value).strip()
+        if not text:
+            return ""
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"occurredAt 格式不对：{text}，请用 ISO 8601，例如 2023-05-08T13:56:00+08:00") from None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        seconds = parsed.timestamp()
+    if seconds <= 0:
+        raise ValueError("occurredAt 必须晚于 1970 年")
+    return _iso(seconds)
+
+
 def _iso(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds") if seconds > 0 else ""
 
@@ -524,6 +652,7 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "layer": str(metadata.get("layer") or "member"),
         "sessionKey": hit["sessionId"],
         "createdAt": _iso(_timestamp(item.get("created_at"))),
+        "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
     }
 
 
@@ -533,7 +662,10 @@ def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Without embeddings every score is 0, so this becomes newest first; agents can
     then tell a changed preference from the one it replaced.
     """
-    return sorted(hits, key=lambda hit: (-round(hit["score"], 3), -_timestamp(hit["createdAt"])))
+    return sorted(
+        hits,
+        key=lambda hit: (-round(hit["score"], 3), -_timestamp(hit.get("occurredAt") or hit["createdAt"])),
+    )
 
 
 def _filter_layer(hits: list[dict[str, Any]], *, layer: str | None, person: str) -> list[dict[str, Any]]:
