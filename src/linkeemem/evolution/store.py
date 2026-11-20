@@ -15,6 +15,13 @@ def _now() -> int:
     return int(time.time() * 1000)
 
 
+# Background generation retries a conversation or material this many times after
+# a temporary model failure (rate limit, timeout, server error), then gives up.
+MAX_DREAM_ATTEMPTS = 3
+# A claim older than this belongs to a process that died mid-generation.
+STALE_CLAIM_MS = 30 * 60 * 1000
+
+
 def safe_skill_name(raw: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:60]
     if slug:
@@ -94,6 +101,24 @@ class EvolutionStore:
             );
             """
         )
+        # Older databases: claimed work is kept until it finishes, so a model
+        # failure or a crash can hand it back instead of losing it.
+        self._add_columns("dream_sessions", {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "claimed_at": "INTEGER",
+            "inflight": "TEXT",
+        })
+        self._add_columns("dream_materials", {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "claimed_at": "INTEGER",
+        })
+        self._db.commit()
+
+    def _add_columns(self, table: str, columns: dict[str, str]) -> None:
+        present = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+        for name, ddl in columns.items():
+            if name not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
         self._db.close()
@@ -404,11 +429,13 @@ class EvolutionStore:
 
     def claim_due_sessions(self, *, now: int, idle_ms: int, rounds: int, chars: int) -> list[dict[str, Any]]:
         with self._lock:
+            self._recover_stale_sessions(now)
             rows = self._db.execute(
                 """
-                SELECT session_key, agent_id, messages, rounds, chars, updated_at
+                SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts
                 FROM dream_sessions
-                WHERE status = 'pending' AND (? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)
+                WHERE status = 'pending' AND inflight IS NULL
+                  AND (? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)
                 """,
                 (now, idle_ms, rounds, chars),
             ).fetchall()
@@ -417,10 +444,16 @@ class EvolutionStore:
                 updated = self._db.execute(
                     """
                     UPDATE dream_sessions
-                    SET messages = '[]', rounds = 0, chars = 0, status = 'running'
+                    SET inflight = ?, messages = '[]', rounds = 0, chars = 0, status = 'running', claimed_at = ?
                     WHERE session_key = ? AND status = 'pending' AND updated_at = ?
                     """,
-                    (row["session_key"], row["updated_at"]),
+                    (
+                        json.dumps({"messages": json.loads(row["messages"]), "rounds": row["rounds"], "chars": row["chars"]},
+                                   ensure_ascii=False),
+                        now,
+                        row["session_key"],
+                        row["updated_at"],
+                    ),
                 )
                 if updated.rowcount != 1:
                     continue
@@ -430,6 +463,7 @@ class EvolutionStore:
                         "agent_id": row["agent_id"],
                         "messages": json.loads(row["messages"]),
                         "updated_at": int(row["updated_at"]),
+                        "attempts": int(row["attempts"] or 0),
                     }
                 )
             self._db.commit()
@@ -444,18 +478,84 @@ class EvolutionStore:
                 """,
                 (session_key, claimed_updated_at),
             )
+            # New turns arrived while generating: keep them, drop the finished part.
+            self._db.execute(
+                "UPDATE dream_sessions SET inflight = NULL, attempts = 0, claimed_at = NULL WHERE session_key = ?",
+                (session_key,),
+            )
             self._db.commit()
+
+    def retry_dream_session(self, session_key: str) -> bool:
+        """Hand a claimed conversation back after a temporary model failure.
+
+        Returns False once it has failed MAX_DREAM_ATTEMPTS times; it is then
+        dropped so a permanently failing model does not retry it forever.
+        """
+        with self._lock:
+            kept = self._release_session(session_key)
+            self._db.commit()
+        return kept
+
+    def _release_session(self, session_key: str) -> bool:
+        row = self._db.execute(
+            "SELECT messages, rounds, chars, attempts, inflight FROM dream_sessions WHERE session_key = ?",
+            (session_key,),
+        ).fetchone()
+        if row is None or not row["inflight"]:
+            return False
+        attempts = int(row["attempts"] or 0) + 1
+        if attempts >= MAX_DREAM_ATTEMPTS:
+            self._db.execute(
+                "UPDATE dream_sessions SET inflight = NULL, claimed_at = NULL, attempts = 0 WHERE session_key = ?",
+                (session_key,),
+            )
+            self._db.execute(
+                "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'running' AND rounds = 0",
+                (session_key,),
+            )
+            return False
+        inflight = json.loads(row["inflight"])
+        messages = [*inflight["messages"], *json.loads(row["messages"])]
+        self._db.execute(
+            """
+            UPDATE dream_sessions
+            SET messages = ?, rounds = ?, chars = ?, status = 'pending', attempts = ?, inflight = NULL, claimed_at = NULL
+            WHERE session_key = ?
+            """,
+            (
+                json.dumps(messages, ensure_ascii=False),
+                int(row["rounds"]) + int(inflight["rounds"]),
+                int(row["chars"]) + int(inflight["chars"]),
+                attempts,
+                session_key,
+            ),
+        )
+        return True
+
+    def _recover_stale_sessions(self, now: int) -> None:
+        """Return conversations claimed by a process that died before finishing."""
+        stale = self._db.execute(
+            "SELECT session_key FROM dream_sessions WHERE inflight IS NOT NULL AND claimed_at < ?",
+            (now - STALE_CLAIM_MS,),
+        ).fetchall()
+        for row in stale:
+            self._release_session(row["session_key"])
+        # Claims made before this version kept nothing to hand back.
+        self._db.execute(
+            "DELETE FROM dream_sessions WHERE status = 'running' AND inflight IS NULL AND claimed_at IS NULL AND rounds = 0"
+        )
 
     def take_pending_session(self, session_key: str) -> str:
         """立刻生成前独占这条会话。running 表示后台已经领走，不能再生成一次。"""
         with self._lock:
+            self._recover_stale_sessions(_now())
             row = self._db.execute(
-                "SELECT status FROM dream_sessions WHERE session_key = ?",
+                "SELECT status, inflight FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
             if row is None:
                 return "idle"
-            if row["status"] == "running":
+            if row["status"] == "running" or row["inflight"]:
                 return "running"
             removed = self._db.execute(
                 "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'pending'",
@@ -495,6 +595,11 @@ class EvolutionStore:
 
     def claim_materials(self, limit: int = 5) -> list[dict[str, Any]]:
         with self._lock:
+            self._db.execute(
+                "UPDATE dream_materials SET status = 'pending', claimed_at = NULL "
+                "WHERE status = 'running' AND (claimed_at IS NULL OR claimed_at < ?)",
+                (_now() - STALE_CLAIM_MS,),
+            )
             rows = self._db.execute(
                 """
                 SELECT id, source, content FROM dream_materials
@@ -504,7 +609,9 @@ class EvolutionStore:
             ).fetchall()
             claimed = [dict(row) for row in rows]
             for item in claimed:
-                self._db.execute("UPDATE dream_materials SET status = 'running' WHERE id = ?", (item["id"],))
+                self._db.execute(
+                    "UPDATE dream_materials SET status = 'running', claimed_at = ? WHERE id = ?", (_now(), item["id"]),
+                )
             self._db.commit()
         return claimed
 
@@ -512,6 +619,19 @@ class EvolutionStore:
         with self._lock:
             self._db.execute("UPDATE dream_materials SET status = 'done' WHERE id = ?", (material_id,))
             self._db.commit()
+
+    def retry_material(self, material_id: str) -> bool:
+        """Put a material back after a temporary model failure; give up after MAX_DREAM_ATTEMPTS."""
+        with self._lock:
+            row = self._db.execute("SELECT attempts FROM dream_materials WHERE id = ?", (material_id,)).fetchone()
+            attempts = int(row["attempts"] or 0) + 1 if row else MAX_DREAM_ATTEMPTS
+            status = "pending" if attempts < MAX_DREAM_ATTEMPTS else "failed"
+            self._db.execute(
+                "UPDATE dream_materials SET status = ?, attempts = ?, claimed_at = NULL WHERE id = ?",
+                (status, attempts, material_id),
+            )
+            self._db.commit()
+        return status == "pending"
 
     def dream_counts(self) -> dict[str, int]:
         with self._lock:

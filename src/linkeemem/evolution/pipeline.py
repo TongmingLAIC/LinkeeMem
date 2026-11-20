@@ -75,6 +75,11 @@ def skip_reason(messages: list[dict[str, str]]) -> str | None:
     return None
 
 
+def _transient(exc: BaseException) -> bool:
+    """Whether a failed generation step is worth retrying later (rate limit, timeout, server error)."""
+    return bool(getattr(exc, "transient", False))
+
+
 def extract_json(text: str) -> dict[str, Any]:
     raw = text.strip()
     if raw.startswith("```"):
@@ -196,6 +201,8 @@ class EvolutionService:
             "shortcuts": self.store.count_shortcuts(),
             "llmConfigured": self.settings.llm_configured,
             "modelMode": "configured" if self.llm.configured else "agent",
+            # The most recent failed model call, cleared by the next successful one.
+            "lastModelError": getattr(self.llm, "last_error", None),
             "dataDir": str(self.settings.data_dir),
             "capabilities": {"skills": skills, "shortcuts": shortcuts},
             "accumulateRounds": timing["accumulateRounds"],
@@ -289,11 +296,18 @@ class EvolutionService:
                         )
                     except Exception as exc:  # noqa: BLE001
                         outcome = {"outcome": "skip", "reason": str(exc)}
-                    store.finish_dream_session(session["session_key"], session["updated_at"])
+                    if outcome.get("retry"):
+                        outcome["willRetry"] = store.retry_dream_session(session["session_key"])
+                    else:
+                        store.finish_dream_session(session["session_key"], session["updated_at"])
                     session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
                 for item in store.claim_materials():
-                    material_outcomes.append(self._dream_material(item))
-                    store.finish_material(item["id"])
+                    result = self._dream_material(item)
+                    if result.pop("retry", False):
+                        result["willRetry"] = store.retry_material(item["id"])
+                    else:
+                        store.finish_material(item["id"])
+                    material_outcomes.append(result)
             finally:
                 if token is not None:
                     current_profile.reset(token)
@@ -320,7 +334,7 @@ class EvolutionService:
         try:
             parsed = extract_json(self.llm.complete(material_prompt(source=source, content=item["content"])))
         except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
-            return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc)}
+            return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc), "retry": _transient(exc)}
         raw_items = parsed.get("items")
         if not isinstance(raw_items, list):
             return {"id": item["id"], "source": source, "saved": 0, "reason": "缺少 items"}
@@ -534,7 +548,7 @@ class EvolutionService:
         try:
             summary = extract_json(self.llm.complete(summary_prompt(conversation), max_tokens=800))
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
-            return {"outcome": "skip", "reason": f"摘要失败：{exc}"}
+            return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
         if not summary_text:
             return {"outcome": "skip", "reason": "摘要为空"}
@@ -564,7 +578,7 @@ class EvolutionService:
                 )
             )
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
-            return {"outcome": "skip", "reason": f"决策失败：{exc}"}
+            return {"outcome": "skip", "reason": f"决策失败：{exc}", "retry": _transient(exc)}
         return self._apply(
             decision,
             session_key=session_key,
@@ -670,7 +684,7 @@ class EvolutionService:
         try:
             draft = extract_json(self.llm.complete(prompt, max_tokens=4000))
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
-            return {"outcome": "skip", "reason": f"经验生成失败：{exc}"}
+            return {"outcome": "skip", "reason": f"经验生成失败：{exc}", "retry": _transient(exc)}
         return self._commit_experience(
             draft,
             session_key=session_key,

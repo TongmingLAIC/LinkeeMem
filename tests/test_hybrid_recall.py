@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import zlib
 import time
 import unittest
 from contextlib import closing
@@ -25,10 +26,15 @@ CONCEPTS = [
 ]
 
 
+BUCKETS = 256
+
+
 def concept_vector(text: str) -> list[float]:
+    """Shared concepts make texts similar; a per-text bucket keeps unrelated texts apart."""
     vec = [1.0 if any(word in text for word in words) else 0.0 for words in CONCEPTS]
-    vec.append(0.05)  # keeps unrelated texts from having a zero vector
-    return vec
+    buckets = [0.0] * BUCKETS
+    buckets[zlib.crc32(text.encode("utf-8")) % BUCKETS] = 0.3
+    return vec + buckets
 
 
 class FakeEmbedder:
@@ -36,7 +42,7 @@ class FakeEmbedder:
 
     def __init__(self, model="concepts-v1", *, fail=False, hang=False):
         self.model = model
-        self.dimension = len(CONCEPTS) + 1
+        self.dimension = len(CONCEPTS) + BUCKETS
         self.fail = fail
         self.hang = hang
         self.calls = 0

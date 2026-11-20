@@ -578,6 +578,9 @@ class SQLiteMemoryStore:
             if not key:
                 return []
             scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
+        elif not query_terms(query):
+            # Only spaces or punctuation: nothing to look for, by keywords or by meaning.
+            return []
         else:
             keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
             vector = await self._by_vector(where, bind, query, top_k)

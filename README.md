@@ -150,6 +150,13 @@ mem.example.com {
 
 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete`，写在 `data/evolution/evolution.sqlite`。`evolution_status` 查看 profile、经验是否写入同一份记忆、常用语数，以及模型是否已配置。
 
+模型出错时，记忆的读写不受影响，只是经验和事实暂时生成不了：
+
+- 单次模型请求最多等 `LINKEE_LLM_TIMEOUT` 秒（默认 60）。超时、断线和非 JSON 的响应都算模型出错，`evolution_run` 返回 `outcome: skip` 和原因，不会报错中断。
+- 后台沉淀遇到限流（429）、超时或服务端错误时，这段对话或材料放回队列，下一轮检查再试，最多 3 次，之后放弃。请求本身有误（如 400、401）不重试。
+- 进程在生成途中退出时，已领走的对话不会丢：30 分钟后自动放回队列，也不会再挡住这段对话的 `evolution_run`。
+- `evolution_status` 的 `lastModelError` 是最近一次失败的时间和原因，下一次成功后清空。
+
 ### 新旧与去重
 
 - 时间：召回结果带两个时间，都是 UTC。`createdAt` 是写入时间；`occurredAt` 是事件发生的时间，`memory_save` 传 `occurredAt`（ISO 8601，不带时区按 UTC）时以它为准，不传时等于写入时间。内容矛盾时以 `occurredAt` 较新的为准。旧库启动时自动补上这一列，旧记录取写入时间。
@@ -187,6 +194,23 @@ mem.example.com {
 
 旧库首次启动时自动补列、建索引、建向量表，不需要手动迁移。所用 SQLite 不带 FTS5 时，关键词一路退回逐条比对，结果相同，只是记忆多了会慢。
 
+## 备份与重置
+
+`scripts/data_admin.py` 处理记忆库（`LINKEE_DATA_ROOT`）和经验库（`SKILL_EVOLUTION_DATA_DIR`），不碰 `data/http` 下的令牌：
+
+```bash
+python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
+python scripts/data_admin.py list
+python scripts/data_admin.py restore data/backups/<目录> --yes
+python scripts/data_admin.py reset --yes                   # 清空
+python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
+```
+
+- `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
+- `restore` 和 `reset` 前先停掉智能体或 HTTP 服务。`backup` 可以在服务运行时做，数据库用 SQLite 在线备份，不会拷到写了一半的状态。
+- 初始数据的格式见 `scripts/seed_example.json`：`memories` 逐条走 `memory_save`，`conversations` 走 `memory_import_conversation`，和智能体写入的数据一样建索引。
+- 备份目录默认是 `data/backups`，可用 `LINKEE_BACKUP_DIR` 改。
+
 ## 交给别人
 
 把整个 `LinKeeMem` 目录打包。不要带 `.venv/` 和 `data/`。对方按上面的安装步骤在自己的机器上创建虚拟环境，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
@@ -197,7 +221,16 @@ mem.example.com {
 python -m unittest discover -s tests -v
 ```
 
-这组测试不访问模型。
+这组测试不访问模型。其中 `tests/test_recall_regression.py` 是一组固定的中文召回用例，改了召回逻辑后它失败，说明用户看到的结果变了。
+
+### 压测
+
+`scripts/stress_memory.py` 在临时目录里跑，不碰 `data/`：
+
+```bash
+python scripts/stress_memory.py long --ops 6000      # 单进程连续写、查、删，按每 500 次报告耗时，看会不会越用越慢
+python scripts/stress_memory.py procs --procs 8 --writes 100   # 多个进程同时写同一个库，报告出错、丢失和最慢一次
+```
 
 ### 排查变慢
 

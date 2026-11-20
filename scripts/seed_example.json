@@ -1,0 +1,18 @@
+{
+  "memories": [
+    {"content": "发布前先跑数据库迁移，再切流量", "kind": "workflow", "person": "张三", "layer": "team"},
+    {"content": "每周一上午十点开站会", "kind": "fact", "person": "张三", "layer": "team"},
+    {"content": "李四喜欢喝绿茶，不喝咖啡", "kind": "preference", "person": "李四"},
+    {"content": "张三改用 B 方案，A 方案性能不够", "kind": "decision", "person": "张三", "occurredAt": "2026-10-15"}
+  ],
+  "conversations": [
+    {
+      "sessionKey": "demo-kickoff",
+      "occurredAt": "2026-11-03T10:00:00+08:00",
+      "messages": [
+        {"speaker": "王五", "content": "测试环境部署脚本放在 scripts/deploy.sh"},
+        {"speaker": "李四", "content": "好的，周末值班轮到我"}
+      ]
+    }
+  ]
+}
