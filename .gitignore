@@ -5,3 +5,14 @@ __pycache__/
 data/
 integrations/mcp.json
 .pytest_cache/
+
+# 客户介绍、宣传稿和讲解稿只留在本地
+docs/_build_customer_deck.py
+docs/build_briefing.py
+docs/LinKeeMem客户介绍.md
+docs/LinKeeMem客户介绍.pptx
+docs/LinKeeMem宣传文案.docx
+docs/LinKeeMem开发者同步.pptx
+docs/LinKeeMem开发者同步.updated.pptx
+docs/RedKnot宣传文案(1).docx
+docs/skill-evolution-MCP对接需求.md
