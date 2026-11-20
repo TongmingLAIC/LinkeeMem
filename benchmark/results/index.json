@@ -1,0 +1,530 @@
+{
+  "benchmark": null,
+  "runs": [
+    {
+      "benchmark": "memoryagentbench",
+      "tasks": 8,
+      "queries": 50,
+      "memories_ingested": 2240,
+      "answer_hit@1": 0.16,
+      "answer_hit@3": 0.32,
+      "answer_hit@4": 0.36,
+      "evidence_hit@4": 0.3,
+      "mrr": 0.235,
+      "avg_ingest_ms_per_unit": 154.4,
+      "avg_recall_ms": 96.5,
+      "avg_startup_ms": 1091.5,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "Accurate_Retrieval_r0",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Accurate_Retrieval_r1",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Conflict_Resolution_r0",
+          "memories": 18,
+          "queries": 8
+        },
+        {
+          "task_id": "Conflict_Resolution_r1",
+          "memories": 92,
+          "queries": 8
+        },
+        {
+          "task_id": "Long_Range_Understanding_r0",
+          "memories": 400,
+          "queries": 1
+        },
+        {
+          "task_id": "Long_Range_Understanding_r1",
+          "memories": 255,
+          "queries": 1
+        },
+        {
+          "task_id": "Test_Time_Learning_r0",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Test_Time_Learning_r1",
+          "memories": 275,
+          "queries": 8
+        }
+      ]
+    },
+    {
+      "benchmark": "groupmembench",
+      "tasks": 4,
+      "queries": 32,
+      "memories_ingested": 1600,
+      "answer_hit@1": 0.0,
+      "answer_hit@3": 0.0,
+      "answer_hit@4": 0.0,
+      "evidence_hit@4": 0.0,
+      "mrr": 0.0,
+      "avg_ingest_ms_per_unit": 119.0,
+      "avg_recall_ms": 93.3,
+      "avg_startup_ms": 1090.6,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "Finance_Regulatory_Complianc",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Healthcare_Electronic_Health_Re",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Manufacturing_Production_Line_Opti",
+          "memories": 400,
+          "queries": 8
+        },
+        {
+          "task_id": "Technology_MeetingScheduleAgent",
+          "memories": 400,
+          "queries": 8
+        }
+      ]
+    },
+    {
+      "benchmark": "perltqa",
+      "tasks": 2,
+      "queries": 20,
+      "memories_ingested": 95,
+      "answer_hit@1": 0.55,
+      "answer_hit@3": 0.75,
+      "answer_hit@4": 0.75,
+      "evidence_hit@4": 1.0,
+      "mrr": 0.9,
+      "avg_ingest_ms_per_unit": 115.7,
+      "avg_recall_ms": 89.1,
+      "avg_startup_ms": 1091.5,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "Wang_Xiaoming",
+          "memories": 47,
+          "queries": 10
+        },
+        {
+          "task_id": "Li_Hua",
+          "memories": 48,
+          "queries": 10
+        }
+      ],
+      "e2e_queries": 20,
+      "e2e_hit": 0.4,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.4,
+      "avg_reader_ms": 6279.5
+    },
+    {
+      "benchmark": "locomo",
+      "tasks": 2,
+      "queries": 20,
+      "memories_ingested": 600,
+      "answer_hit@1": 0.25,
+      "answer_hit@3": 0.4,
+      "answer_hit@4": 0.4,
+      "evidence_hit@4": 0.8,
+      "mrr": 0.6042,
+      "avg_ingest_ms_per_unit": 107.1,
+      "avg_recall_ms": 88.4,
+      "avg_startup_ms": 1092.3,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "conv-26",
+          "memories": 300,
+          "queries": 10
+        },
+        {
+          "task_id": "conv-30",
+          "memories": 300,
+          "queries": 10
+        }
+      ],
+      "e2e_queries": 20,
+      "e2e_hit": 0.3,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.3,
+      "avg_reader_ms": 8008.9
+    },
+    {
+      "benchmark": "longmemeval",
+      "tasks": 23,
+      "queries": 23,
+      "memories_ingested": 805,
+      "answer_hit@1": 0.1739,
+      "answer_hit@3": 0.2609,
+      "answer_hit@4": 0.2609,
+      "evidence_hit@4": 0.7391,
+      "mrr": 0.7283,
+      "avg_ingest_ms_per_unit": 140.2,
+      "avg_recall_ms": 85.0,
+      "avg_startup_ms": 1085.2,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "4b24c848",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "2698e78f",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "0ddfec37",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "71315a70",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "9ea5eabc",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "7024f17c",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "36b9f61e",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "e5ba910e_abs",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "gpt4_2f91af09",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "89527b6b",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "6ae235be",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "1568498a",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "1b9b7252",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "afdc33df",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "75832dbd",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "95228167",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "09d032c9",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "a06e4cfe",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "76d63226",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "b46e15ee",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "gpt4_e072b769",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "gpt4_2487a7cb",
+          "memories": 35,
+          "queries": 1
+        },
+        {
+          "task_id": "d01c6aa8",
+          "memories": 35,
+          "queries": 1
+        }
+      ],
+      "e2e_queries": 23,
+      "e2e_hit": 0.1739,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.1739,
+      "avg_reader_ms": 10541.9
+    },
+    {
+      "benchmark": "meme",
+      "tasks": 4,
+      "queries": 24,
+      "memories_ingested": 256,
+      "answer_hit@1": 1.0,
+      "answer_hit@3": 1.0,
+      "answer_hit@4": 1.0,
+      "evidence_hit@4": 1.0,
+      "mrr": 1.0,
+      "avg_ingest_ms_per_unit": 110.4,
+      "avg_recall_ms": 83.4,
+      "avg_startup_ms": 1086.5,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "pl_001",
+          "memories": 79,
+          "queries": 6
+        },
+        {
+          "task_id": "pl_002",
+          "memories": 59,
+          "queries": 6
+        },
+        {
+          "task_id": "pl_003",
+          "memories": 55,
+          "queries": 6
+        },
+        {
+          "task_id": "pl_004",
+          "memories": 63,
+          "queries": 6
+        }
+      ],
+      "e2e_queries": 24,
+      "e2e_hit": 1.0,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 1.0,
+      "avg_reader_ms": 10213.1
+    },
+    {
+      "benchmark": "prefeval",
+      "tasks": 12,
+      "queries": 12,
+      "memories_ingested": 359,
+      "answer_hit@1": 0.3333,
+      "answer_hit@3": 0.5833,
+      "answer_hit@4": 0.6667,
+      "evidence_hit@4": 0.6667,
+      "mrr": 0.4514,
+      "avg_ingest_ms_per_unit": 111.6,
+      "avg_recall_ms": 82.0,
+      "avg_startup_ms": 1088.6,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "prefeval_0",
+          "memories": 29,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_1",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_2",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_3",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_4",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_5",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_6",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_7",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_8",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_9",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_10",
+          "memories": 30,
+          "queries": 1
+        },
+        {
+          "task_id": "prefeval_11",
+          "memories": 30,
+          "queries": 1
+        }
+      ],
+      "e2e_queries": 12,
+      "e2e_hit": 0.0833,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.0833,
+      "avg_reader_ms": 9923.1
+    },
+    {
+      "benchmark": "realtalk",
+      "tasks": 3,
+      "queries": 22,
+      "memories_ingested": 42,
+      "answer_hit@1": 1.0,
+      "answer_hit@3": 1.0,
+      "answer_hit@4": 1.0,
+      "evidence_hit@4": 1.0,
+      "mrr": 1.0,
+      "avg_ingest_ms_per_unit": 144.4,
+      "avg_recall_ms": 81.4,
+      "avg_startup_ms": 1088.5,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "realtalk_3BRArY48ZEM",
+          "memories": 6,
+          "queries": 6
+        },
+        {
+          "task_id": "realtalk_D8K1AAxkg0g",
+          "memories": 22,
+          "queries": 8
+        },
+        {
+          "task_id": "realtalk_EMVL3jo83OQ",
+          "memories": 14,
+          "queries": 8
+        }
+      ],
+      "e2e_queries": 22,
+      "e2e_hit": 0.5455,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.5455,
+      "avg_reader_ms": 9451.5
+    },
+    {
+      "benchmark": "membench",
+      "tasks": 2,
+      "queries": 30,
+      "memories_ingested": 800,
+      "answer_hit@1": 0.7,
+      "answer_hit@3": 0.8667,
+      "answer_hit@4": 0.9,
+      "evidence_hit@4": 0.8667,
+      "mrr": 0.7639,
+      "avg_ingest_ms_per_unit": 107.3,
+      "avg_recall_ms": 83.4,
+      "avg_startup_ms": 1088.8,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "aggregative",
+          "memories": 400,
+          "queries": 15
+        },
+        {
+          "task_id": "comparative",
+          "memories": 400,
+          "queries": 15
+        }
+      ],
+      "e2e_queries": 30,
+      "e2e_hit": 0.0,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.0,
+      "avg_reader_ms": 9283.5
+    },
+    {
+      "benchmark": "memorybench_thuir",
+      "tasks": 3,
+      "queries": 28,
+      "memories_ingested": 900,
+      "answer_hit@1": 0.25,
+      "answer_hit@3": 0.3571,
+      "answer_hit@4": 0.3571,
+      "evidence_hit@4": 0.3571,
+      "mrr": 0.2976,
+      "avg_ingest_ms_per_unit": 145.1,
+      "avg_recall_ms": 85.9,
+      "avg_startup_ms": 1090.1,
+      "client_stats": null,
+      "task_details": [
+        {
+          "task_id": "DialSim-bigbang",
+          "memories": 300,
+          "queries": 10
+        },
+        {
+          "task_id": "DialSim-friends",
+          "memories": 300,
+          "queries": 10
+        },
+        {
+          "task_id": "DialSim-theoffice",
+          "memories": 300,
+          "queries": 8
+        }
+      ],
+      "e2e_queries": 28,
+      "e2e_hit": 0.0357,
+      "e2e_idk_rate": 0.0,
+      "e2e_answerable": 0.0357,
+      "avg_reader_ms": 10389.7
+    }
+  ]
+}

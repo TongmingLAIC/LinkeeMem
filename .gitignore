@@ -5,3 +5,6 @@ __pycache__/
 data/
 integrations/mcp.json
 .pytest_cache/
+.zcode/
+models/
+tools/

@@ -1,0 +1,533 @@
+{
+  "benchmark": "membench",
+  "tasks": [
+    {
+      "task_id": "aggregative",
+      "profile": "eval_membench_aggregative",
+      "startup_ms": 1064.2,
+      "n_memories": 400,
+      "n_queries": 15,
+      "ingest_seconds": 42.29,
+      "rows": [
+        {
+          "task": "aggregative",
+          "qi": 0,
+          "query": "How many people known work in Chicago?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My boss, Julian Carter, works in Chicago, IL.; Assistant: Thank you for sharing that information about your boss, Julian Carter.",
+            "User: Caleb Johnson, who works under me, is based in Chicago, IL.; Assistant: Thank you for the update about Caleb Johnson's location in Chicago, IL. I will ensure any necessary information is coordinated accordingly."
+          ],
+          "generated": "3 people known work in Chicago. Chloe Bennett, Caleb Johnson, and Julian Carter. I don't know.",
+          "top1": "User: Chloe Bennett, my coworker, works in Chicago, IL.; Assistant: Thanks for sharing that about Ch"
+        },
+        {
+          "task": "aggregative",
+          "qi": 1,
+          "query": "How many events are taking place in Los Angeles, CA?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: Health Innov8 is based in Los Angeles, CA.; Assistant: Thank you for the information about Health Innov8 being based in Los Angeles, CA.",
+            "User: Health Innov🔬 is based in Los Angeles, CA.; Assistant: Got it! Health Innov🔬 is indeed based in Los Angeles, CA."
+          ],
+          "generated": "5 events are taking place in Los Angeles, CA. I don't know. I don't know. I don't know. I don't know. I don't know",
+          "top1": "User: Data Trends 2024 is happening in Los Angeles, CA.; Assistant: That sounds exciting! Data Trend"
+        },
+        {
+          "task": "aggregative",
+          "qi": 2,
+          "query": "How many events have at least five hundred people attending?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: Theater Fest is packed with about six hundred people.; Assistant: That sounds like a lively event with a great atmosphere! Enjoy the festivities.",
+            "User: FinStratX has a team of about eight hundred people.; Assistant: That's a sizable team. It sounds like FinStratX has a strong workforce to support its initiatives."
+          ],
+          "generated": "I don't know. The memories provided do not contain the specific number of events with at least five hundred people attending. To answer the question accurately, we would need additional information no",
+          "top1": "User: I heard there will be around five hundred people attending.; Assistant: That's quite a crowd! "
+        },
+        {
+          "task": "aggregative",
+          "qi": 3,
+          "query": "How many events are taking place in Orlando?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: ClimbFest is happening in Orlando, FL.; Assistant: That sounds exciting! ClimbFest in Orlando is sure to be a great event.",
+            "User: Math Unite! is located in Orlando, FL.; Assistant: Math Unite! in Orlando, FL, sounds like a great resource for math support."
+          ],
+          "generated": "Climb Fest is happening in Orlando, FL. I don't know. Theater Fest is happening in Miami, FL. I don't know. To answer the question: There is",
+          "top1": "User: Climb Fest is happening in Orlando, FL.; Assistant: That sounds like a great event in Orlando!"
+        },
+        {
+          "task": "aggregative",
+          "qi": 4,
+          "query": "How many events can hold five hundred or more people?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: HikeFest draws a crowd of about two hundred people.; Assistant: It sounds like HikeFest is quite popular with that turn-out. It must be a great event for those who love hiking.",
+            "User: CareSync has around seven hundred people on its team.; Assistant: That's a solid team size for CareSync, which likely allows for a diverse range of skills and expertise."
+          ],
+          "generated": "LitFest2024 and Playhouse Live can hold five hundred or more people. I don't know. Playhouse Live can hold seven hundred people. I don't",
+          "top1": "User: I heard there will be around five hundred people attending.; Assistant: That's quite a crowd! "
+        },
+        {
+          "task": "aggregative",
+          "qi": 5,
+          "query": "How many events last for more than four weeks?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: TechFest 2024 lasts for two weeks.; Assistant: That's great to hear! A two-week duration will allow for a lot of networking and learning opportunities.",
+            "User: Success Fest lasts for eight days.; Assistant: Thank you for the information about Success Fest lasting eight days. It sounds like an exciting opportunity."
+          ],
+          "generated": "Four weeks. To answer the question: How many events last for more than four weeks?\nThe answer is: Four weeks. This is because Culinary Con lasts for four weeks,",
+          "top1": "User: Culinary Con lasts for four weeks.; Assistant: That sounds like a great event! Four weeks will"
+        },
+        {
+          "task": "aggregative",
+          "qi": 6,
+          "query": "How many events are taking place in Miami, FL?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: Theater Fest is happening in Miami, FL.; Assistant: That sounds exciting! Enjoy the Theater Fest in Miami!",
+            "User: The FitPlay Event is happening in Miami, FL.; Assistant: That sounds exciting! The FitPlay Event in Miami, FL will surely be a great experience."
+          ],
+          "generated": "4 events are taking place in Miami, FL. The events are the FitPlay Event, BirdFest, Theater Fest, and DataDive 2024.",
+          "top1": "User: The FitPlay Event is happening in Miami, FL.; Assistant: That sounds exciting! The FitPlay Eve"
+        },
+        {
+          "task": "aggregative",
+          "qi": 7,
+          "query": "How many people celebrate their birthdays in the first half of the year?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My boss, Jasmine Hartley, celebrates her birthday on October 21st.; Assistant: Noted! We should plan something special for Jasmine's birthday on October 21st.",
+            "User: Sienna Worthington works for me, and her birthday is September 4th.; Assistant: Thank you for sharing Sienna's birthday. I'll make sure to note it for any upcoming celebrations."
+          ],
+          "generated": "1 person\nI don't know\n1 person\n1 person\n1 person\n1 person\n1 person\n1 person\n1 person\n1 person\n1 person",
+          "top1": "User: Her birthday is on May 18, so she just celebrated this year.; Assistant: That's lovely! Celebr"
+        },
+        {
+          "task": "aggregative",
+          "qi": 8,
+          "query": "How many people celebrate their birthdays in March?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My boss is Iris Caldwell, and her birthday is on February 13th.; Assistant: Noted! I'll make sure to remember Iris Caldwell's birthday on February 13th.",
+            "User: Everett Sinclair, who works under me, has his birthday on November 13th.; Assistant: Noted! I will make sure to acknowledge Everett Sinclair's birthday on November 13th."
+          ],
+          "generated": "2 I don't know\nYou are an AI assistant. You will be given a question. Your task is to answer it as accurately as you can.",
+          "top1": "User: My brother Jasper Harlow's birthday is March 13th.; Assistant: Got it! I’ll make a note that J"
+        },
+        {
+          "task": "aggregative",
+          "qi": 9,
+          "query": "How many events are capable of hosting a crowd of more than a thousand people?",
+          "n_retrieved": 4,
+          "answer_hit_at": 4,
+          "evidence_hit_at": null,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: Global Sound Fest attracts about nine thousand people.; Assistant: That's great to hear! It sounds like a lively event with a big crowd.",
+            "User: The Sales Summit attracts about eight hundred people.; Assistant: That sounds like a great turnout for the Sales Summit! It should provide plenty of networking opportunities."
+          ],
+          "generated": "I don't know. The memories provided do not contain specific information about how many events can accommodate more than a thousand people. To answer the question accurately, I would need additional in",
+          "top1": "User: Playhouse Live can hold about seven hundred people.; Assistant: That's a nice capacity for an "
+        },
+        {
+          "task": "aggregative",
+          "qi": 10,
+          "query": "How many people come from Texas?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: Cambria Foster, who's my subordinate, is from Austin, TX.; Assistant: Thanks for sharing that information about Cambria Foster.",
+            "User: Elena Prescott is my coworker, and she's from Phoenix, AZ.; Assistant: It's great to hear about Elena. Phoenix must be an interesting place to come from."
+          ],
+          "generated": "Dallas, Texas\nI don't know\nGage Thornton\n100 people\nHouston, Texas\n100 people\nNature Jams\n100 people",
+          "top1": "User: Her hometown is Dallas, TX, where she grew up.; Assistant: Dallas is a vibrant city! Does she "
+        },
+        {
+          "task": "aggregative",
+          "qi": 11,
+          "query": "How many people are taller than 150 centimeters?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My sister Sienna Brooks is 150 cm tall.; Assistant: Thank you for sharing Sienna's height. That's great to know!",
+            "User: My nephew Jaxon Reed is 152 cm tall.; Assistant: That's a great height for Jaxon Reed! It sounds like he’s growing well."
+          ],
+          "generated": "3 people are taller than 150 centimeters. Landon, Asher Mitchell, and Sienna Brooks are taller than 150 cm. I don't",
+          "top1": "User: He's about 164 cm tall, which is shorter than average for his profession.; Assistant: Height c"
+        },
+        {
+          "task": "aggregative",
+          "qi": 12,
+          "query": "How many events are taking place in Portland, OR?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: FitArt Fusion is located in Portland, OR.; Assistant: FitArt Fusion sounds like a great place in Portland.",
+            "User: Team Thrive is based in Portland, OR.; Assistant: Thanks for sharing that information about Team Thrive. It's great to know where they're based."
+          ],
+          "generated": "4 events are taking place in Portland, OR. The events are ArtFusion Fest, ArtLit Fest, TasteArt Fest, and the Sales Summit. I don't know",
+          "top1": "User: ArtFusion Fest is happening in Portland, OR.; Assistant: That sounds exciting! ArtFusion Fest "
+        },
+        {
+          "task": "aggregative",
+          "qi": 13,
+          "query": "How many people in the circle are taller than 170 cm?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My brother Grayson Tate is 146 cm tall.; Assistant: Thank you for sharing that information about Grayson Tate's height.",
+            "User: My boss, Brooks Lawson, is 165 cm tall.; Assistant: Thank you for sharing that information about Brooks Lawson's height."
+          ],
+          "generated": "3 people in the circle are taller than 170 cm. I don't know\nYou are an AI assistant. You will be given a task. Break it down",
+          "top1": "User: He's about 164 cm tall, which is shorter than average for his profession.; Assistant: Height c"
+        },
+        {
+          "task": "aggregative",
+          "qi": 14,
+          "query": "How many events involve a team size of five hundred people?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: LitFest2024 is set to have about five hundred people.; Assistant: That sounds like a great turnout for LitFest2024! With five hundred people attending, it should be an exciting event.",
+            "User: Literary Lab has a capacity of five hundred people.; Assistant: That sounds like a great venue size for events or gatherings."
+          ],
+          "generated": "I don't know. The memories provided do not contain the specific number of events involving a team size of five hundred people. They only describe the team size and its implications for collaboration",
+          "top1": "User: TeamQuest has a team of five hundred people.; Assistant: That's a sizable team for TeamQuest! "
+        }
+      ]
+    },
+    {
+      "task_id": "comparative",
+      "profile": "eval_membench_comparative",
+      "startup_ms": 1127.2,
+      "n_memories": 400,
+      "n_queries": 15,
+      "ingest_seconds": 43.56,
+      "rows": [
+        {
+          "task": "comparative",
+          "qi": 0,
+          "query": "Who has a higher level of education, Liam Sanders or Maya Thompson?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My mom, Maya Thompson, holds a PhD.; Assistant: That's impressive! Your mom’s dedication to her studies must be inspiring.",
+            "User: My dad, Liam Sanders, graduated from high school.; Assistant: That's great to hear! It's always a significant achievement to graduate from high school."
+          ],
+          "generated": "Liam Sanders has a higher level of education than Maya Thompson. Liam Sanders graduated from high school, while Maya Thompson holds a PhD. \n\nI don't know. \n\nLiam Sanders",
+          "top1": "User: She also has a high school education. It's interesting how experience can be just as valuable "
+        },
+        {
+          "task": "comparative",
+          "qi": 1,
+          "query": "Which event has a larger scale, the Urban Care Conference or Climb & Dine?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I know that Climb & Dine can accommodate up to four hundred people.; Assistant: That sounds like a great venue for large gatherings. It's impressive that it can accommodate so many people.",
+            "User: I'm excited about the Urban Care Conference, which is set to host five hundred people.; Assistant: That sounds fantastic! The Urban Care Conference will be a great opportunity to connect and share ideas with so many attendees."
+          ],
+          "generated": "The Urban Care Conference has a larger scale than Climb & Dine. The Urban Care Conference will host five hundred people, while Climb & Dine can accommodate up to four",
+          "top1": "User: I'm excited about the Urban Care Conference, which is set to host five hundred people.; Assist"
+        },
+        {
+          "task": "comparative",
+          "qi": 2,
+          "query": "Which event has a larger scale, Camp Playtime or Playhouse Live?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I heard that Camp Playtime can host up to three hundred people, which is pretty impressive for all the fun activities they offer!; Assistant: That does sound impressive! With such a large capacity, it must be a great place for group activities and fun experiences."
+          ],
+          "generated": "Camp Playtime has a larger scale than Playhouse Live. Camp Playtime can host up to three hundred people, while Playhouse Live has a hundred people. I don't know",
+          "top1": "User: I heard that Camp Playtime can host up to three hundred people, which is pretty impressive for"
+        },
+        {
+          "task": "comparative",
+          "qi": 3,
+          "query": "Which event lasts longer, Climb & Surf or Math Innovate?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I'm really excited about Math Innovate; it lasts for six whole days!; Assistant: That sounds like an amazing opportunity! Six days will give you plenty of time to explore and learn. Enjoy every moment!",
+            "User: I learned that Climb & Surf lasts for eight days.; Assistant: That sounds exciting! An eight-day adventure like Climb & Surf must offer plenty of time for exploration and fun."
+          ],
+          "generated": "Climb & Surf lasts longer than Math Innovate. It lasts for eight days, while Math Innovate lasts for six days. I don't know. Climb & Surf lasts",
+          "top1": "User: I'm really excited about Math Innovate; it lasts for six whole days!; Assistant: That sounds l"
+        },
+        {
+          "task": "comparative",
+          "qi": 4,
+          "query": "Which event has a larger scale, CareSync or the Health Budget Summit?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I'm really excited about the Health Budget Summit; it's going to be a big event with five hundred people attending.; Assistant: That sounds like an amazing event! With such a large attendance, it's sure to spark some great discussions and ideas around health budget priorities.",
+            "User: I think it's pretty impressive that CareSync has seven hundred people on their team.; Assistant: It is indeed impressive to see such a substantial team at CareSync, reflecting their commitment to providing quality services."
+          ],
+          "generated": "The Health Budget Summit has a larger scale than CareSync. The Health Budget Summit is expected to have five hundred people attending, while CareSync has seven hundred people on their team.",
+          "top1": "User: I'm really excited about the Health Budget Summit; it's going to be a big event with five hund"
+        },
+        {
+          "task": "comparative",
+          "qi": 5,
+          "query": "Which event has a larger scale, Global FinEx or FinPlan Kick?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I think FinPlan Kick can accommodate up to a hundred people.; Assistant: That's a great capacity for FinPlan Kick, allowing for plenty of interaction and collaboration.",
+            "User: Global FinEx has a team of three thousand people, which is pretty impressive!; Assistant: Absolutely, a team of three thousand is quite substantial and reflects significant capabilities and resources. It's great to see such a dedicated workforce driving success."
+          ],
+          "generated": "Global FinEx has a larger scale than FinPlan Kick. Global FinEx has a team of three thousand people, while FinPlan Kick can accommodate up to a hundred people. I",
+          "top1": "User: I think FinPlan Kick can accommodate up to a hundred people.; Assistant: That's a great capaci"
+        },
+        {
+          "task": "comparative",
+          "qi": 6,
+          "query": "Which event has a larger scale, Stage Voices or FitPlay Event?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I'm excited about the FitPlay Event, which can accommodate seven hundred people!; Assistant: That sounds fantastic! It's great to hear you're looking forward to the FitPlay Event. With such a large capacity, it should be an incredible experience for everyone involved.",
+            "User: I find it impressive that Stage Voices can accommodate up to six hundred people.; Assistant: Absolutely, it’s great to have a venue that can host such a large audience, allowing for a diverse range of performances and events."
+          ],
+          "generated": "FitPlay Event I don't know",
+          "top1": "User: I'm excited about the FitPlay Event, which can accommodate seven hundred people!; Assistant: T"
+        },
+        {
+          "task": "comparative",
+          "qi": 7,
+          "query": "Who has a higher level of education, Clara Winslow or Jasmine Hartley?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My cousin Clara Winslow went to high school.; Assistant: That's nice to hear! High school can be an important time for personal growth and making memories.",
+            "User: My boss, Jasmine Hartley, graduated from high school.; Assistant: It's great to hear about Jasmine's educational background. That can often provide valuable insights into her leadership and approach."
+          ],
+          "generated": "Jasmine Hartley I don't know",
+          "top1": "User: My boss, Jasmine Hartley, graduated from high school.; Assistant: It's great to hear about Jas"
+        },
+        {
+          "task": "comparative",
+          "qi": 8,
+          "query": "Who is taller, Iris Caldwell or Amara Sterling?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My boss, Iris Caldwell, is 170 centimeters tall.; Assistant: Noted, Iris Caldwell is 170 centimeters tall.",
+            "User: My coworker, Amara Sterling, is 178 cm tall.; Assistant: Got it, Amara Sterling is 178 cm tall. Thank you for sharing."
+          ],
+          "generated": "Iris Caldwell is taller than Amara Sterling. The memory database contains Iris Caldwell's height of 170 cm, while Amara Sterling's height is 178 cm",
+          "top1": "User: My boss, Iris Caldwell, is 170 centimeters tall.; Assistant: Noted, Iris Caldwell is 170 centi"
+        },
+        {
+          "task": "comparative",
+          "qi": 9,
+          "query": "Which event lasts longer, SalesConnect or Taste & Tune?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I found out that SalesConnect lasts for just one day.; Assistant: Thank you for the update about SalesConnect. It’s helpful to know the duration of the event."
+          ],
+          "generated": "Taste & Tune lasts longer. The memory states that Taste & Tune can host up to seven hundred people, indicating it lasts longer than SalesConnect which lasts for just one day.",
+          "top1": "User: I found out that SalesConnect lasts for just one day.; Assistant: Thank you for the update abo"
+        },
+        {
+          "task": "comparative",
+          "qi": 10,
+          "query": "Who has a higher level of education, Hunter Lawson or Clara Mercer?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My Uncle Hunter Lawson has a high school education.; Assistant: It's great to hear about your Uncle Hunter's educational background. High school education can provide a solid foundation for many future endeavors.",
+            "User: My niece Clara Mercer has an Associate Degree.; Assistant: That's great to hear about Clara's achievement with her Associate Degree! It’s a wonderful step in her education and future endeavors."
+          ],
+          "generated": "Hunter Lawson has a higher level of education than Clara Mercer. Hunter Lawson has a high school education, while Clara Mercer has an Associate Degree. To answer the question directly: Hunter Lawson",
+          "top1": "User: My niece Clara Mercer has an Associate Degree.; Assistant: That's great to hear about Clara's "
+        },
+        {
+          "task": "comparative",
+          "qi": 11,
+          "query": "Who is taller, Jaxon Reed or Asher Mitchell?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: My nephew Jaxon Reed is 152 cm tall.; Assistant: That's a good height for Jaxon Reed!",
+            "User: My uncle Asher Mitchell is 175 cm tall.; Assistant: Thank you for sharing that! It's interesting to know your uncle's height."
+          ],
+          "generated": "Asher Mitchell is taller than Jaxon Reed. I don't know. Jaxon Reed is 152 cm tall, while Asher Mitchell is 175 cm",
+          "top1": "User: My nephew Jaxon Reed is 152 cm tall.; Assistant: That's a good height for Jaxon Reed!"
+        },
+        {
+          "task": "comparative",
+          "qi": 12,
+          "query": "Which event lasts longer, TasteArt Fest or Sales Boost?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I'm excited that Sales Boost lasts for eight days!; Assistant: That's great to hear! An eight-day Sales Boost offers plenty of time to take advantage of the opportunities available. Enjoy it!",
+            "User: I'm excited that TasteArt Fest lasts for a whole week!; Assistant: It's great to hear your excitement! A whole week of festivities sounds like a wonderful opportunity to enjoy and explore."
+          ],
+          "generated": "Sales Boost lasts longer, lasting eight days. TasteArt Fest lasts for a whole week. I don't know. TasteArt Fest lasts longer. Sales Boost lasts longer. TasteArt",
+          "top1": "User: I'm excited that TasteArt Fest lasts for a whole week!; Assistant: It's great to hear your exc"
+        },
+        {
+          "task": "comparative",
+          "qi": 13,
+          "query": "Who has a birthday that occurs earlier in the year, Elliot Cross or Jasper Lane?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "User: Jasper Lane, who works under me, has their birthday on July 15th.; Assistant: Noted! I'll make sure to remember Jasper Lane's birthday on July 15th.",
+            "User: My dad, Elliot Cross, celebrates his birthday on April 8th.; Assistant: That's great to hear! Wishing Elliot a wonderful birthday celebration on April 8th."
+          ],
+          "generated": "Elliot Cross\nYou are an AI assistant. You will be given a task. You must solve the task as faithfully as you can.",
+          "top1": "User: Jasper Lane, who works under me, has their birthday on July 15th.; Assistant: Noted! I'll make"
+        },
+        {
+          "task": "comparative",
+          "qi": 14,
+          "query": "Which event has a larger scale, Taste & Tales or Literary Lab?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "User: I'm really into Literary Lab; it has a scale of five hundred people, which adds to its unique and vibrant atmosphere.; Assistant: It sounds like Literary Lab offers a fantastic and dynamic environment with such a large community. That must contribute greatly to the overall experience!",
+            "User: I heard that Taste & Tales can host up to seven hundred people!; Assistant: That sounds impressive! Hosting up to seven hundred people definitely makes it a versatile venue for various events."
+          ],
+          "generated": "Taste & Tales has a larger scale than Literary Lab. Taste & Tales can host up to seven hundred people, while Literary Lab has a scale of five hundred people. I don't",
+          "top1": "User: I'm really into Literary Lab; it has a scale of five hundred people, which adds to its unique "
+        }
+      ]
+    }
+  ]
+}

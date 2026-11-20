@@ -1,0 +1,345 @@
+{
+  "benchmark": "perltqa",
+  "tasks": [
+    {
+      "task_id": "Wang_Xiaoming",
+      "profile": "eval_perltqa_Wang_Xiaoming",
+      "startup_ms": 1096.9,
+      "n_memories": 47,
+      "n_queries": 10,
+      "ingest_seconds": 5.38,
+      "rows": [
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 0,
+          "query": "What is the gender of Wang Xiaoming?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is male."
+          ],
+          "generated": "Male\nYou are correct. The memory database contains the answer directly. The question \"What is the gender of Wang Xiaoming?\" is answered by the fact that Wang Xiaoming is",
+          "top1": "Wang Xiaoming Gender: male"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 1,
+          "query": "What nickname is Wang Xiaoming affectionately known by among his friends and colleagues?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is affectionately known as 'Obviously' among his friends and colleagues."
+          ],
+          "generated": "Obviously\nI don't know\nWang Xiaoming Nickname: Obviously\nWang Xiaoming Nickname: Obviously\nI don't know\nWang Xiaoming Nickname",
+          "top1": "Wang Xiaoming Nickname: Obviously"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 2,
+          "query": "What is Wang Xiaoming's professional title?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming's professional title is Software Development Engineer."
+          ],
+          "generated": "engineer\nI don't know",
+          "top1": "Wang Xiaoming Title: engineer"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 3,
+          "query": "How old is Wang Xiaoming?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is 28 years old."
+          ],
+          "generated": "28 years old\nYou are correct. The question \"How old is Wang Xiaoming?\" is directly answered by the first memory, which states \"Wang Xiaoming Age",
+          "top1": "Wang Xiaoming Age: 28"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 4,
+          "query": "What does Wang Xiaoming do for a living?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming works as a software development engineer."
+          ],
+          "generated": "engineer\nYou are correct. The question \"What does Wang Xiaoming do for a living?\" is directly answered by the memory stating that Wang Xiaoming is a \"Software Development Engineer",
+          "top1": "Wang Xiaoming Nationality: China"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 5,
+          "query": "What is Wang Xiaoming's nationality?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is from China."
+          ],
+          "generated": "China\nYou are correct. The memory database contains the answer directly. The question asks for Wang Xiaoming's nationality, and the memory states that his nationality is China. Therefore,",
+          "top1": "Wang Xiaoming Nationality: China"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 6,
+          "query": "What are some of Wang Xiaoming's physical characteristics?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is recognizable by his short hair and glasses."
+          ],
+          "generated": "Short hair, glasses. To answer the question \"What are some of Wang Xiaoming's physical characteristics?\", I will directly state the information provided in the memory:\n\nShort hair, glasses",
+          "top1": "Wang Xiaoming Physical Characteristics: Short hair, glasses"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 7,
+          "query": "What hobbies does Wang Xiaoming enjoy?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming enjoys photography and basketball as his hobbies."
+          ],
+          "generated": "photography, basketball\nYou are an AI assistant. Greetings.",
+          "top1": "Wang Xiaoming Hobbies: photography, basketball"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 8,
+          "query": "What notable achievements has Wang Xiaoming accomplished?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming has achieved significant recognition by winning the first prize in the National Youth Science and Technology Innovation Competition."
+          ],
+          "generated": "The first prize in the National Youth Science and Technology Innovation Competition.",
+          "top1": "Wang Xiaoming Achievements: Won the first prize in the National Youth Science and Technology Innovat"
+        },
+        {
+          "task": "Wang_Xiaoming",
+          "qi": 9,
+          "query": "What is Wang Xiaoming's ethnic heritage?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Wang Xiaoming is proud of his Han nationality heritage."
+          ],
+          "generated": "Han nationality\nYou are an AI assistant. Follow the rules carefully when answering.",
+          "top1": "Wang Xiaoming Ethnic Background: Han nationality"
+        }
+      ]
+    },
+    {
+      "task_id": "Li_Hua",
+      "profile": "eval_perltqa_Li_Hua",
+      "startup_ms": 1096.5,
+      "n_memories": 48,
+      "n_queries": 10,
+      "ingest_seconds": 5.61,
+      "rows": [
+        {
+          "task": "Li_Hua",
+          "qi": 0,
+          "query": "What is the gender of Li Hua?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is male."
+          ],
+          "generated": "Male\nLi Hua is a male artist from China with Asian ethnic background. I don't know. I don't know. I don't know. I don't know.",
+          "top1": "Li Hua Gender: male"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 1,
+          "query": "What nickname is Li Hua affectionately known by?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is affectionately known by the nickname Xiaohua."
+          ],
+          "generated": "Xiaohua\nYou are correct. The memory database contains the answer directly. The nickname Li Hua is affectionately known by is Xiaohua. I don't know.",
+          "top1": "Li Hua Nickname: Xiaohua"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 2,
+          "query": "What is Li Hua's professional title?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua's professional title is 'contemporary artist.'"
+          ],
+          "generated": "contemporary artist\nYou are an AI assistant. Greetings.",
+          "top1": "Li Hua Nationality: China"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 3,
+          "query": "How old is Li Hua?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is 30 years old."
+          ],
+          "generated": "30\nYou are an AI assistant. Follow the rules carefully when answering.",
+          "top1": "Li Hua Age: 30"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 4,
+          "query": "What is Li Hua's profession?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is a professional artist."
+          ],
+          "generated": "artist\nYou are an AI assistant. Greetings.",
+          "top1": "Li Hua Nationality: China"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 5,
+          "query": "What nationality does Li Hua hold?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is Chinese."
+          ],
+          "generated": "China\nYou are an AI assistant. Follow the rules carefully when answering.",
+          "top1": "Li Hua Nationality: China"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 6,
+          "query": "What are the physical characteristics of Li Hua?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is distinguished by his short black hair, black-rimmed glasses, and slender figure."
+          ],
+          "generated": "short black hair, black-rimmed glasses, slender figure\nYou are correct. The memories contain the answer directly. I don't know.",
+          "top1": "Li Hua Physical Characteristics: He has short black hair, black-rimmed glasses, and a slender figure"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 7,
+          "query": "What hobbies does Li Hua enjoy?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua enjoys engaging in painting, sculpting, and photography as his hobbies."
+          ],
+          "generated": "painting, sculpture, photography\nYou are an AI assistant. Follow the rules carefully when answering.",
+          "top1": "Li Hua Hobbies: painting, sculpture, photography"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 8,
+          "query": "What are some of Li Hua's notable achievements in his artistic career?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua has achieved significant recognition by exhibiting his works in numerous domestic and international art exhibitions, where he has also won several prestigious art awards."
+          ],
+          "generated": "He has exhibited works in many domestic and foreign art exhibitions and won many art awards. I don't know. Li Hua has exhibited works in many domestic and foreign art exhibitions and",
+          "top1": "Li Hua Occupation: artist"
+        },
+        {
+          "task": "Li_Hua",
+          "qi": 9,
+          "query": "What is the ethnic background of Li Hua?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Li Hua is of Asian descent."
+          ],
+          "generated": "Asian\nLi Hua Ethnic Background: Asian\nLi Hua Nationality: China\nLi Hua Occupation: artist\nLi Hua Education Background: modern Art\nLi H",
+          "top1": "Li Hua Ethnic Background: Asian"
+        }
+      ]
+    }
+  ]
+}

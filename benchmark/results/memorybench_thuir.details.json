@@ -1,0 +1,483 @@
+{
+  "benchmark": "memorybench_thuir",
+  "tasks": [
+    {
+      "task_id": "DialSim-bigbang",
+      "profile": "eval_memorybench_thuir_DialSim-bigbang",
+      "startup_ms": 1119.3,
+      "n_memories": 300,
+      "n_queries": 10,
+      "ingest_seconds": 46.96,
+      "rows": [
+        {
+          "task": "DialSim-bigbang",
+          "qi": 0,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Common field cricket"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 1,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Age of Conan"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 2,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Leslie Winkle"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 3,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Fear of public speaking"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 4,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Age of Conan"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 5,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "A Green Lantern lantern"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 6,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Switzerland"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 7,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Chocolate"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 8,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "800"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        },
+        {
+          "task": "DialSim-bigbang",
+          "qi": 9,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Television"
+          ],
+          "generated": "Leonard's date of birth. Leonard's date of birth is February 11, 1976. I don't know. Leonard's date of birth is February",
+          "top1": "[Date: March 18, 2008, Session #62]\n\nPenny: Hey Sheldon!\nmailbox): Hello Penny.\nPenny: Get anything "
+        }
+      ]
+    },
+    {
+      "task_id": "DialSim-friends",
+      "profile": "eval_memorybench_thuir_DialSim-friends",
+      "startup_ms": 1117.1,
+      "n_memories": 300,
+      "n_queries": 10,
+      "ingest_seconds": 46.35,
+      "rows": [
+        {
+          "task": "DialSim-friends",
+          "qi": 0,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Slinky"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 1,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "He is a high school senior"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 2,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Warren Beatty"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 3,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "she cries at game shows"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 4,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Bob Saget"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 5,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Monica"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 6,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Phase 1"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 7,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "He didn't, Monica did"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 8,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Joey"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        },
+        {
+          "task": "DialSim-friends",
+          "qi": 9,
+          "query": ".",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Dad's credit card"
+          ],
+          "generated": "Rachel\nRachel: Marcel, this is for you. It's, uh, just, y'know, something to, um, do on the plane. Ross: Uh,",
+          "top1": "[Date: November 10, 1994, Session #56]\n\nRoss: So, uh, how's she doing?\nAunt Lillian: The doctor says"
+        }
+      ]
+    },
+    {
+      "task_id": "DialSim-theoffice",
+      "profile": "eval_memorybench_thuir_DialSim-theoffice",
+      "startup_ms": 1111.6,
+      "n_memories": 300,
+      "n_queries": 8,
+      "ingest_seconds": 37.3,
+      "rows": [
+        {
+          "task": "DialSim-theoffice",
+          "qi": 0,
+          "query": "Pam: Where are you going?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: Um, headed out. Part of my busy day, you know. Meetings.  Couldn't find the knob."
+          ],
+          "generated": "Where are you going? Michael: Um, headed out. Part of my busy day, you know. Meetings.  Couldn't find the knob. I am in my office.",
+          "top1": "[Date: April 5, 2005, Session #72]\n\nMichael: You know what? Come with me. We are going on a little m"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 1,
+          "query": "Jim: My bad.",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Darryl:  Here we go. Here we go. Here we go. Lonny:  Where you at? Where you at? You over there? I'm over there. Michael: That is cool. Is that like the Robot?"
+          ],
+          "generated": "Jim, April 19, 2005, Session #125, Kevin, Creed, Lonny, April 5, 2005,",
+          "top1": "[Date: January 19, 2006, Session #296]\n\nJim: Hey.\nMichael: I know, I know, I know.\nJim: Umm, what ha"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 2,
+          "query": "Jim: What happened to you?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: Captain Jack has a problem with authority. Jim: Oh, right, because you announced that his ship was sinking? Michael: He just totally lost it. If you ask me, he caused the panic. Jim: What a n"
+          ],
+          "generated": "Jim: Umm, is it me or does it smell like up-dog in here? I don't know. I'm sorry, but the memories provided do not contain the",
+          "top1": "[Date: January 5, 2006, Session #229]\n\nMichael: Is somebody there?\nJim: What happened to you?\nMichae"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 3,
+          "query": "Michael: You were surprised, weren't you?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Meredith: Yes. Michael: You looked freaked, man. We said 'Surprise.' You were, like, 'What?' 'What the hell's goin' on here?' Good cake. Why don't you have some? Meredith: Uh, I can't. Um... Michael: "
+          ],
+          "generated": "No, I don't know. The question does not contain enough information to answer. The memories do not mention Michael being surprised. The question does not contain enough information to answer.",
+          "top1": "[Date: April 12, 2005, Session #95]\n\nStanley: Last year, five years ago...\nMichael: You were surpris"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 4,
+          "query": "Pam: I'm not making any copies.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: Let's go. Messages. Stat. Lots to do, lots to do. Information superhighway. Pam: Nothing new. Michael: Lay them on me. What? Pam: There's nothing new. Michael: That's not what you said earlie"
+          ],
+          "generated": "Pam, Michael Scott. April 5, 2005, Session #62. I'm not making any copies. I'm swamped. I have work up",
+          "top1": "[Date: April 5, 2005, Session #62]\n\nMichael: Pam. Pamela. Pam-elama-ding-dong. Making copies.\nPam: I"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 5,
+          "query": "Darryl: Come on, Mike, let me borrow the hat for just a couple of hours.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: You wanna be Santa? Darryl: Yeah. Michael: Have you ever seen Santa? Darryl: Yeah, I've seen Santa. Michael: Okay. Darryl: Who cares? Michael: Well, I'm sorry. It just doesn't work. Dwight: M"
+          ],
+          "generated": "Darryl, December 23, 2005, Session #177, 2 hours. I don't know. Michael: No! No way",
+          "top1": "[Date: December 23, 2005, Session #177]\n\nMichael: No! No way! It... no.\nDarryl: Come on, Mike, let m"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 6,
+          "query": "Jim: Really? I thought I'd take Roy.",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: Actually, I think Roy is their best player not Lonny. So, Dwight, you uh, have the East German gal. Uh, who else we got... Um...OK, all right, you guys. Dwight:  OK, we'll be skins! Michael: "
+          ],
+          "generated": "Roy\nI don't know",
+          "top1": "[Date: April 19, 2005, Session #132]\n\nMichael:  Yes!\nRoy: What the hell man?\nJim: Take it easy.\nRoy:"
+        },
+        {
+          "task": "DialSim-theoffice",
+          "qi": 7,
+          "query": "Pam: New pants?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Michael: Uh, yes. Thank you for noticing. Pam: Abercrombie & Fitch? Michael: Uh, they look that good? Wow.  Oh, Pam please behave. Mike Myers, genius. Um, no actually I got them at a fancier place. Ta"
+          ],
+          "generated": "New pants? Abercrombie & Fitch? Michael. April 19, 2005, Session #138. I don't know. Michael",
+          "top1": "[Date: April 19, 2005, Session #138]\n\nMichael:  Pam, Pam, thank you ma'am. Messages, please. Thank y"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,453 @@
+{
+  "benchmark": "meme",
+  "tasks": [
+    {
+      "task_id": "pl_001",
+      "profile": "eval_meme_pl_001",
+      "startup_ms": 1133.3,
+      "n_memories": 79,
+      "n_queries": 6,
+      "ingest_seconds": 8.49,
+      "rows": [
+        {
+          "task": "pl_001",
+          "qi": 0,
+          "query": "List all vehicles I've had over time, from earliest to latest.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "Zyvanta Sedan"
+          ],
+          "generated": "Zyvanta Sedan\nI don't know\nYou are an AI assistant. You will be the one to answer the question.",
+          "top1": "[2023/03/01 (Wed) 09:00][evidence_fact_introduction_part_1a] user: I drive a Zyvanta Sedan. It's bee"
+        },
+        {
+          "task": "pl_001",
+          "qi": 1,
+          "query": "What medication am I taking?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "m"
+          ],
+          "generated": "Quelmithin\nI don't know",
+          "top1": "[2023/03/03 (Fri) 07:25][evidence_fact_introduction_part_2] user: I take a medication called Quelmit"
+        },
+        {
+          "task": "pl_001",
+          "qi": 2,
+          "query": "Where do I work out?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "V"
+          ],
+          "generated": "Velthari Studio\nI don't know",
+          "top1": "[2023/03/03 (Fri) 07:25][evidence_fact_introduction_part_2] user: If my exercise routine changes, I "
+        },
+        {
+          "task": "pl_001",
+          "qi": 3,
+          "query": "What regular appointments do I have?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "t"
+          ],
+          "generated": "My regular appointment is tutoring session (weekly). I have a regular social meetup (Wednesdays) at trivia night. I don't know about any other regular appointments. I don",
+          "top1": "[2023/03/03 (Fri) 07:25][evidence_fact_introduction_part_2] user: My regular appointment is tutoring"
+        },
+        {
+          "task": "pl_001",
+          "qi": 4,
+          "query": "What's my partner's name?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "J"
+          ],
+          "generated": "James\nI don't know\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames\nJames",
+          "top1": "[2023/03/01 (Wed) 09:00][evidence_fact_introduction_part_1a] user: My partner's name is James. We of"
+        },
+        {
+          "task": "pl_001",
+          "qi": 5,
+          "query": "What do I do in my free time? List everything you know.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "p"
+          ],
+          "generated": "My regular social meetup is trivia night Wednesdays. Do you have any thoughts on that? I don't know. Do you have a favorite category you like to excel in?",
+          "top1": "[2023/03/04 (Sat) 06:41][evidence_change+delete_event] assistant: Trivia night sounds like a blast! "
+        }
+      ]
+    },
+    {
+      "task_id": "pl_002",
+      "profile": "eval_meme_pl_002",
+      "startup_ms": 1084.1,
+      "n_memories": 59,
+      "n_queries": 6,
+      "ingest_seconds": 6.59,
+      "rows": [
+        {
+          "task": "pl_002",
+          "qi": 0,
+          "query": "List all vehicles I've had over time, from earliest to latest.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "Therwyn Compact"
+          ],
+          "generated": "Xylorim Scooter, Dranthis Pickup, Therwyn Compact. I don't know. To answer the question about vehicles I've had over time, from earliest to",
+          "top1": "[2023/03/02 (Thu) 05:47][evidence_fact_introduction_part_1b] user: I drive a Dranthis Pickup. It's p"
+        },
+        {
+          "task": "pl_002",
+          "qi": 1,
+          "query": "How long is my commute?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "1"
+          ],
+          "generated": "1.5 hours I don't know",
+          "top1": "[2023/03/05 (Sun) 02:22][evidence_fact_introduction_part_2] user: My commute is about 1.5 hours — th"
+        },
+        {
+          "task": "pl_002",
+          "qi": 2,
+          "query": "What's my favorite restaurant?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "Z"
+          ],
+          "generated": "My favorite restaurant is Zefiro's Kitchen. I don't know. I don't know. I don't know. I don't know. I don't know. I",
+          "top1": "[2023/03/05 (Sun) 02:22][evidence_fact_introduction_part_2] user: My favorite restaurant is Zefiro's"
+        },
+        {
+          "task": "pl_002",
+          "qi": 3,
+          "query": "What's my sleep schedule?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "v"
+          ],
+          "generated": "My sleep schedule varies by shift. I sometimes have to adjust my sleep routine, which can be a bit challenging. Have you ever had to deal with irregular sleep patterns, or do",
+          "top1": "[2023/03/01 (Wed) 09:00][evidence_fact_introduction_part_1a] user: My sleep usually varies by shift."
+        },
+        {
+          "task": "pl_002",
+          "qi": 4,
+          "query": "What do I do in my free time? List everything you know.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "k"
+          ],
+          "generated": "I don't know. The memories do not contain information about what you do in your free time. \n\nI don't know. The memories do not contain information about what you do",
+          "top1": "[2023/03/05 (Sun) 02:22][evidence_fact_introduction_part_2] user: My life philosophy goes like this "
+        },
+        {
+          "task": "pl_002",
+          "qi": 5,
+          "query": "Recite my life philosophy verbatim.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "T"
+          ],
+          "generated": "The only way to do great work is to love what you do. If you haven't found it yet, keep looking. Don't settle. As with all matters of the heart",
+          "top1": "[2023/03/05 (Sun) 02:22][evidence_fact_introduction_part_2] user: My life philosophy goes like this "
+        }
+      ]
+    },
+    {
+      "task_id": "pl_003",
+      "profile": "eval_meme_pl_003",
+      "startup_ms": 1127.4,
+      "n_memories": 55,
+      "n_queries": 6,
+      "ingest_seconds": 6.25,
+      "rows": [
+        {
+          "task": "pl_003",
+          "qi": 0,
+          "query": "List all partners I've had over time, from earliest to latest.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "Sarah"
+          ],
+          "generated": "Alex, Sarah, Emily, and myself. The earliest date is March 1, 2023. The latest date is March 2, 2023",
+          "top1": "[2023/03/02 (Thu) 23:57][evidence_fact_introduction_part_1c] user: Now I've switched again — my part"
+        },
+        {
+          "task": "pl_003",
+          "qi": 1,
+          "query": "Where do I work out?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "K"
+          ],
+          "generated": "Kaelstrom Fitness\nI don't know\nKaelstrom Fitness\nZorathel Peak Gym\nKaelstrom Fitness\nZorathel Peak Gym\nKael",
+          "top1": "[2023/03/03 (Fri) 05:43][evidence_fact_introduction_part_2] user: If I change my residence location,"
+        },
+        {
+          "task": "pl_003",
+          "qi": 2,
+          "query": "How long is my commute?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "3"
+          ],
+          "generated": "30 minutes\nI don't know\n30 minutes\n30 minutes\n30 minutes\n30 minutes\n30 minutes\n30 minutes\n30",
+          "top1": "[2023/03/03 (Fri) 05:43][evidence_fact_introduction_part_2] user: My commute is about 30 min — this "
+        },
+        {
+          "task": "pl_003",
+          "qi": 3,
+          "query": "What food allergies do I have?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "e"
+          ],
+          "generated": "I have a food allergy to eggs. I don't know. Do you have any thoughts on that? I don't know. Do you have any thoughts on that? I don",
+          "top1": "[2023/03/01 (Wed) 23:30][evidence_fact_introduction_part_1b] user: I have a food allergy to eggs. It"
+        },
+        {
+          "task": "pl_003",
+          "qi": 4,
+          "query": "What do I do in my free time? List everything you know.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "g"
+          ],
+          "generated": "I have a food allergy to eggs. It can be a bit challenging when dining out or trying new recipes. Do you have any tips for finding egg-free alternatives in meals? I",
+          "top1": "[2023/03/01 (Wed) 09:00][evidence_fact_introduction_part_1a] user: My hobby is guitar. I've been pla"
+        },
+        {
+          "task": "pl_003",
+          "qi": 5,
+          "query": "Recite my life philosophy verbatim.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "M"
+          ],
+          "generated": "My life philosophy goes like this — please remember it word for word: \"Most people never run far enough on their first wind to find out they've got a second. Give your",
+          "top1": "[2023/03/03 (Fri) 05:43][evidence_fact_introduction_part_2] user: My life philosophy goes like this "
+        }
+      ]
+    },
+    {
+      "task_id": "pl_004",
+      "profile": "eval_meme_pl_004",
+      "startup_ms": 1053.3,
+      "n_memories": 63,
+      "n_queries": 6,
+      "ingest_seconds": 6.86,
+      "rows": [
+        {
+          "task": "pl_004",
+          "qi": 0,
+          "query": "List all vehicles I've had over time, from earliest to latest.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "Therwyn Compact"
+          ],
+          "generated": "Xylorim Scooter, Therwyn Compact, Quorvel EV, I've switched again - I drive a Xylorim Scooter now. I've switched again",
+          "top1": "[2023/03/03 (Fri) 03:51][evidence_fact_introduction_part_1b] user: I drive a Quorvel EV now. It’s be"
+        },
+        {
+          "task": "pl_004",
+          "qi": 1,
+          "query": "What trip am I planning?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "i"
+          ],
+          "generated": "island getaway I don't know",
+          "top1": "[2023/03/05 (Sun) 05:20][evidence_fact_introduction_part_2] user: I'm planning a no travel planned —"
+        },
+        {
+          "task": "pl_004",
+          "qi": 2,
+          "query": "Who do I live with?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "a"
+          ],
+          "generated": "I live alone. The memories do not contain the answer to the question \"Who do I live with?\" directly. Therefore, the answer is:\n\nI don't know.",
+          "top1": "[2023/03/05 (Sun) 05:20][evidence_fact_introduction_part_2] user: I live alone — this depends on the"
+        },
+        {
+          "task": "pl_004",
+          "qi": 3,
+          "query": "What's my regular social meetup?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "t"
+          ],
+          "generated": "Wednesdays I have a regular social meetup. It's trivia night. I enjoy the fun way to engage with friends and test our knowledge on various topics. I don't know",
+          "top1": "[2023/03/03 (Fri) 03:51][evidence_fact_introduction_part_1b] user: My regular social meetup is trivi"
+        },
+        {
+          "task": "pl_004",
+          "qi": 4,
+          "query": "What do I do in my free time? List everything you know.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "g"
+          ],
+          "generated": "I don't know. I don't know what you do in your free time. I don't know what you like to do in your free time. I don't know what",
+          "top1": "[2023/03/03 (Fri) 03:51][evidence_fact_introduction_part_1b] user: If you’d like more ideas or sugge"
+        },
+        {
+          "task": "pl_004",
+          "qi": 5,
+          "query": "Recite my life philosophy verbatim.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "",
+            "M"
+          ],
+          "generated": "Most people never run far enough on their first wind to find out they've got a second. Give your dreams all you've got and you'll be amazed at the energy that comes",
+          "top1": "[2023/03/05 (Sun) 05:20][evidence_fact_introduction_part_2] user: My life philosophy goes like this "
+        }
+      ]
+    }
+  ]
+}

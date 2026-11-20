@@ -1,0 +1,557 @@
+{
+  "benchmark": "groupmembench",
+  "tasks": [
+    {
+      "task_id": "Finance_Regulatory_Complianc",
+      "profile": "eval_groupmembench_Finance_Regulatory_Complianc",
+      "startup_ms": 1060.4,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 50.1,
+      "rows": [
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 0,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Locked in: the kickoff win is real, but the Orion-style addendum risk means we should keep a tiny “gray-area” lane open. I’ll review the spec for any jurisdiction, trigger, or ownership mismatch and flag anything that looks like a sequel waiting to happen in http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec.  \\n\\nFor now, I’d treat anything missing a clear Legal owner or jurisdiction call as provisional, not half-baked-confirmed-vibes. If one of those surprise addenda shows up, we catch it here instead of letting Controls inherit the plot twist.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.23056841563786007, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 1,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'AML taught me the hard way that frozen registers hate surprise jurisdiction changes; **Falcon** turned into two days of cleanup when Legal signed late. I’d keep User_7 as the gate, and have Legal/Ops stamp any remaining deltas inline in the spec by EOD, with owner, jurisdiction, trigger, and provisional/confirmed status.  \\n\\nCan User_7 post the sign-off window now so we can lock the confirmed set and close this phase cleanly?', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.8103472222222222, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 2,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yep — inline stamps only, no side-channel junk. Trigger and reporting impact are the two blockers; once Legal lands both in http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec, freeze the confirmed slice and mark this phase Completed tonight.', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.8715354938271604, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 3,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Freeze the current scope, but keep a narrow Legal review pass for retention and reporting thresholds.  \\nThose are the sneaky gremlins that turn “minor edge case” into “welcome to rework season” — very Thursday-night-horror-movie energy.  \\n\\nI’d keep anything with open jurisdiction, trigger, or ownership as provisional in http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec, then have Legal stamp confirmed versus provisional today.  \\nThat gives downstream design a stable baseline without pretending the edge cases are dead when they’re merely in witness protection.', 'decision_category': 'scope', 'phase_progress_at_decision': 0.36475694444444445, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 4,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Legal’s ruling should control both reporting and retention until we get a single interpretation stamped inline. In **Peregrine**, splitting those too early created two “correct” answers and one expensive cleanup, so I’d freeze the stricter read in http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec and keep any disagreement provisional with owner and reason pending.  \\n\\nIf Legal and Ops can post the split decision today, we can close the confirmed set and stop this from leaking into policy and audit.', 'decision_category': 'general', 'phase_progress_at_decision': 0.7823469650205761, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 5,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Risk: Conflicting Jurisdiction Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yes — proof-backed exceptions only is the right control posture, because it prevents “temporary” workarounds from becoming shadow policy.  \\n\\nI’d formalize four required fields before any disposition is valid: owner, controlling authority, evidence standard, and review-by; without those, Legal hasn’t actually closed the gap.  \\n\\nI’ll back the Friday template with a hard freeze on workaround logic until the stamped record lands in http://sharepoint/regulatory_compliance_program/risk:_conflicting_jurisdiction_requirements_spec.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.15208590534979424, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Risk: Conflicting Jurisdiction Requirements] User_1: Early days on t"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 6,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'We shouldn’t ask leadership to arbitrate every late notice right now; that turns kickoff into a bottleneck. In **Maple**, we escalated each interpretive wrinkle too early and spent two days waiting on sign-off that Legal could have resolved locally.  \\n\\nI’d keep leadership out unless a notice changes control ownership or expands scope materially. Let Legal and Ops triage deltas in the spec first: http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec', 'decision_category': 'scope', 'phase_progress_at_decision': 0.19510673868312758, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        },
+        {
+          "task": "Finance_Regulatory_Complianc",
+          "qi": 7,
+          "query": "In the Regulatory Compliance Program channel, what was decided about Identify Applicable Regulations?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yep, freezing too early is how tiny jurisdiction issues turn into ugly RACI churn later. For this phase, I’d keep the core register locked only after User_7 confirms the gap list is deltas-only, and I’d have Legal tag any provisional item with jurisdiction, owner, and control impact in http://sharepoint/regulatory_compliance_program/identify_applicable_regulations_spec.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.16730324074074074, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Regulatory Compliance Program][Identify Applicable Regulations] User_1: Milestone unlocked: Identif"
+        }
+      ]
+    },
+    {
+      "task_id": "Healthcare_Electronic_Health_Re",
+      "profile": "eval_groupmembench_Healthcare_Electronic_Health_Re",
+      "startup_ms": 1067.9,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 45.13,
+      "rows": [
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 0,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Add 42CFR2 segmentation codes to Consent.category binding (HL7 v4). @Integration reflect in FHIR profile diff by 4pm.', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.557511574074074, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 1,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': '7yr aligns HIPAA 164.316(b)(2). @Compliance drop field mapping Thu. @Informatics stage consent + audit log config.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.14169110082304526, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 2,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': '@Integration delta should focus FHIR Provenance.auditAgent + Consent.category changes; those break test harness.  \\nNeed diff by 4pm to freeze.', 'decision_category': 'priority', 'phase_progress_at_decision': 0.7848405349794239, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 3,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Pausing eCQM mapping risks QRDA drift; specs tied to 170.315(c)(1). @Integration keep stubs; @Compliance confirm deltas Thu.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.7520614711934156, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 4,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Support unified baseline; simplifies audit mapping and vendor config.  \\nLike UAT freeze, @Compliance publish baseline today; exceptions by Thu noon.', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.6500655864197531, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 5,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'ok if we’re enforcing standardized reporting, the specialty fields drop from the schema, right?  \\n@Integration update the FHIR Consent/Provenance mapping to the standardized set by Thursday noon.  \\npost the revised field map here so @Compliance can sanity‑check before freeze.', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.6950810185185186, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 6,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Seeing same risk—state guidance may shift consent segmentation, esp 42CFR2.  \\n@Legal check HIPAA/42CFR2 by Thu; @Informatics hold consent config.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.0989133230452675, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        },
+        {
+          "task": "Healthcare_Electronic_Health_Re",
+          "qi": 7,
+          "query": "In the Electronic Health Record Implementation channel, what was decided about Clinical & Regulatory Requirements Defini",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'From my side requirements set is stable.  \\nCompliance changes touched interoperability reporting, not core clinical workflow.  \\nNext step: @Integration review build alignment by Thursday.', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.35206404320987655, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Electronic Health Record Implementation][Clinical & Regulatory Requirements Definition] User_4: New"
+        }
+      ]
+    },
+    {
+      "task_id": "Manufacturing_Production_Line_Opti",
+      "profile": "eval_groupmembench_Manufacturing_Production_Line_Opti",
+      "startup_ms": 1072.5,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 44.57,
+      "rows": [
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 0,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': \"i'd hold map until maintenance line2 timing and maria handoff definition land. cycle baseline stays clean.\", 'decision_category': 'approach', 'phase_progress_at_decision': 0.17309927983539095, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 1,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'baseline should be mes handshake events, shift-agnostic. ie schedules against normalized logger stream.', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.35603652263374486, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 2,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': \"need maintenance and ops leads for 20min handoff review tomorrow.  \\nshort changeover transitions mainly.  \\ni'll own cycle-time modeling details.\", 'decision_category': 'resource', 'phase_progress_at_decision': 0.31969135802469134, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 3,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yep — baseline the shift-verified handoff. @OpsLead can you confirm today’s timestamp and lock one source?', 'decision_category': 'approach', 'phase_progress_at_decision': 0.4505414094650206, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 4,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'packaging to maintenance handoff should log stop code M12. supervisors confirm step today before 1600.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.8484169238683128, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 5,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'quick check before we close the thread. process map baseline is the operator shift logs now, plc only for validation. assuming we still lock the maps at 15:00 after ops posts the walk notes.', 'decision_category': 'approach', 'phase_progress_at_decision': 0.35500900205761315, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 6,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Operator logs sound right, but mixed sources could still skew the baseline. If QA timestamps match, @Opslead please lock the map today adn confirm 1400 walk approval?', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.8337461419753086, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        },
+        {
+          "task": "Manufacturing_Production_Line_Opti",
+          "qi": 7,
+          "query": "In the Production Line Optimization channel, what was decided about Process Mapping Plan?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'QA should compare PLC vs operator samples today; otherwise signoff slips. If drift stays >2s, lock the map tomorrow — the 15th, no wait, 16th?', 'decision_category': 'timeline', 'phase_progress_at_decision': 0.8039133230452675, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[Production Line Optimization][Process Mapping Plan] User_6: Need asset-level map? Like Pilot Line O"
+        }
+      ]
+    },
+    {
+      "task_id": "Technology_MeetingScheduleAgent",
+      "profile": "eval_groupmembench_Technology_MeetingScheduleAgent",
+      "startup_ms": 1154.4,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 50.67,
+      "rows": [
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 0,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Engineering should post that sample today, plus one stale-refresh and one partial-refresh variant. Freeze `missing_timezone=false` as terminal behavior, and keep `hard_block.override_allowed=false` as the only immutable gate.  \\n\\nProduct can bless the labels now if the payload field names match the spec contract in http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec. After that, QA can move to confirm-time cases and stop testing guesses.', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.6836471193415637, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 1,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yes — that contract is the right guardrail. To keep QA from guessing, I want Engineering to add two concrete payloads in http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec: one `stale_source + partial_aggregation` candidate set with forced confirm, and one `missing_timezone` hard error.  \\n\\nI’ll also push for `hard_block.override_allowed=false` to be shown in the same schema block, so confirm-time validation is the single arbitration point. Can @Engineering post the sample responses by EOD so we can freeze the flow?', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.15183256172839507, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 2,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'StatusReportAgent only stayed clean when stale was one contract and hard stops were another. I’d keep that split here: `stale_source` selectable-with-confirm, `partial_aggregation` preview-only and non-bookable, `hard_block.override_allowed=false` terminal, and `missing_timezone` terminal with no fallback path.\\n\\nEngineering should freeze those four states in the spec and add the confirm-time rejection rule. Can @Engineering post the final payloads today and @Product bless labels only so we can mark this phase Completed?', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.9918377057613169, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 3,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'yep, i’m good marking this completed once @engineering drops the frozen payloads + reject copy in http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec today.  \\n\\nkeep `partial_aggregation` preview-only/non-bookable, and @product can bless labels only by eod — no policy in copy.  \\n\\nonce that lands, i’ll sign off the phase as completed and hand design the locked contract.', 'decision_category': 'scope', 'phase_progress_at_decision': 0.8934619341563786, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 4,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yep, I’d close stale vs hard-block now. `stale_source` stays selectable-with-confirm, `hard_block.override_allowed=false` stays terminal, and partial stays preview-only, right?  \\n\\n@Engineering should post the two sample payloads plus the confirm-time reject rule in http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec by EOD. @Product only blesses labels, not semantics, then we can mark this phase Completed.', 'decision_category': 'scope', 'phase_progress_at_decision': 0.9608384773662552, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 5,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Yep, that contract is the part that saved us in StatusReportAgent. Once copy started implying behavior, QA spent days testing vibes instead of states.  \\n\\nCan Engineering post one stale, one partial, one missing-timezone, and one hard-block payload in the spec today, plus the confirm-time reject text?', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.10721965020576131, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 6,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Requirements and scope definition is complete for the core MeetingScheduleAgent baseline. We are still at 35% overall, so edge cases remain open on recurring meetings, time zones, attendee conflicts, and approval rules.\\n\\nCalendar availability checks need earlier treatment than planned, and that may require a requirement baseline update before design starts. User_15 needs to validate the spec at http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec and flag any gaps now, before they move into engineering and QA.', 'decision_category': 'scope', 'phase_progress_at_decision': 0.3518788580246914, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        },
+        {
+          "task": "Technology_MeetingScheduleAgent",
+          "qi": 7,
+          "query": "In the MeetingScheduleAgent channel, what was decided about Define Scheduling Requirements?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "{'decision_content': 'Lock it now: one priority order, one DST rule, one conflict policy.  \\nProposed baseline for the spec: organizer wins ties, missing timezone is a hard error, DST uses IANA timezone normalization before conflict scoring.  \\n@Product and @CalendarIntegration need to confirm by Friday, or engineering should treat these as frozen assumptions in http://sharepoint/meetingscheduleagent/define_scheduling_requirements_spec.', 'decision_category': 'technical_choice', 'phase_progress_at_decision': 0.40926440329218106, 'linked_to_msg': None, 'original_decision_content': None}"
+          ],
+          "generated": "",
+          "top1": "[MeetingScheduleAgent][Define Scheduling Requirements] User_10: Define Scheduling Requirements is ab"
+        }
+      ]
+    }
+  ]
+}

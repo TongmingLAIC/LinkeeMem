@@ -1,0 +1,37 @@
+{
+  "benchmark": "memorybench_thuir",
+  "tasks": 3,
+  "queries": 28,
+  "memories_ingested": 900,
+  "answer_hit@1": 0.25,
+  "answer_hit@3": 0.3571,
+  "answer_hit@4": 0.3571,
+  "evidence_hit@4": 0.3571,
+  "mrr": 0.2976,
+  "avg_ingest_ms_per_unit": 145.1,
+  "avg_recall_ms": 85.9,
+  "avg_startup_ms": 1090.1,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "DialSim-bigbang",
+      "memories": 300,
+      "queries": 10
+    },
+    {
+      "task_id": "DialSim-friends",
+      "memories": 300,
+      "queries": 10
+    },
+    {
+      "task_id": "DialSim-theoffice",
+      "memories": 300,
+      "queries": 8
+    }
+  ],
+  "e2e_queries": 28,
+  "e2e_hit": 0.0714,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.0714,
+  "avg_reader_ms": 10389.7
+}

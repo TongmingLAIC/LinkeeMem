@@ -1,0 +1,82 @@
+{
+  "benchmark": "prefeval",
+  "tasks": 12,
+  "queries": 12,
+  "memories_ingested": 359,
+  "answer_hit@1": 0.3333,
+  "answer_hit@3": 0.5833,
+  "answer_hit@4": 0.6667,
+  "evidence_hit@4": 0.6667,
+  "mrr": 0.4514,
+  "avg_ingest_ms_per_unit": 111.6,
+  "avg_recall_ms": 82.0,
+  "avg_startup_ms": 1088.6,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "prefeval_0",
+      "memories": 29,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_1",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_2",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_3",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_4",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_5",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_6",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_7",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_8",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_9",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_10",
+      "memories": 30,
+      "queries": 1
+    },
+    {
+      "task_id": "prefeval_11",
+      "memories": 30,
+      "queries": 1
+    }
+  ],
+  "e2e_queries": 12,
+  "e2e_hit": 0.0833,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.0833,
+  "avg_reader_ms": 9923.1
+}

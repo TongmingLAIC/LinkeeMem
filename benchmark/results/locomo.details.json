@@ -1,0 +1,345 @@
+{
+  "benchmark": "locomo",
+  "tasks": [
+    {
+      "task_id": "conv-26",
+      "profile": "eval_locomo_conv-26",
+      "startup_ms": 1108.5,
+      "n_memories": 300,
+      "n_queries": 10,
+      "ingest_seconds": 31.92,
+      "rows": [
+        {
+          "task": "conv-26",
+          "qi": 0,
+          "query": "When did Caroline go to the LGBTQ support group?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "7 May 2023"
+          ],
+          "generated": "8 May, 2023\nYou are an AI assistant. You will be the person answering the question. You will always answer completely and truthfully, based only",
+          "top1": "[1:56 pm on 8 May, 2023] Caroline: I went to a LGBTQ support group yesterday and it was so powerful."
+        },
+        {
+          "task": "conv-26",
+          "qi": 1,
+          "query": "When did Melanie paint a sunrise?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "2022"
+          ],
+          "generated": "2023, 8 May\nYou are an AI assistant. You will be given a question or task statement and some memories. You should provide the answer directly below",
+          "top1": "[1:56 pm on 8 May, 2023] Melanie: Yeah, I painted that lake sunrise last year! It's special to me."
+        },
+        {
+          "task": "conv-26",
+          "qi": 2,
+          "query": "What fields would Caroline be likely to pursue in her educaton?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Psychology, counseling certification"
+          ],
+          "generated": "Counseling and mental health. Caroline is keen on these fields. I don't know. Caroline wants to help people with similar issues. Caroline is looking into counseling and mental health as a",
+          "top1": "[1:56 pm on 8 May, 2023] Caroline: Gonna continue my edu and check out career options, which is pret"
+        },
+        {
+          "task": "conv-26",
+          "qi": 3,
+          "query": "What did Caroline research?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Adoption agencies"
+          ],
+          "generated": "Caroline researched adoption agencies. I don't know. Caroline researched adoption agencies. I don't know. Caroline researched adoption agencies. I don't know. Caroline researched adoption agencies. I",
+          "top1": "[1:56 pm on 8 May, 2023] Caroline: Totally agree, Mel. Relaxing and expressing ourselves is key. Wel"
+        },
+        {
+          "task": "conv-26",
+          "qi": 4,
+          "query": "What is Caroline's identity?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Transgender woman"
+          ],
+          "generated": "Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans. Caroline is trans.",
+          "top1": "[2:24 pm on 14 August, 2023] Caroline: Thanks, Melanie. Here's one- 'Embracing Identity' is all abou"
+        },
+        {
+          "task": "conv-26",
+          "qi": 5,
+          "query": "When did Melanie run a charity race?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "The sunday before 25 May 2023"
+          ],
+          "generated": "2023, 25 May, 2023\nYou are an AI assistant. You will be the person answering the question. Think like you are",
+          "top1": "[1:14 pm on 25 May, 2023] Melanie: Hey Caroline, since we last chatted, I've had a lot of things hap"
+        },
+        {
+          "task": "conv-26",
+          "qi": 6,
+          "query": "When is Melanie planning on going camping?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "June 2023"
+          ],
+          "generated": "June 15, 2023\nI don't know\nJune 15, 2023\nJune 15, 202",
+          "top1": "[8:56 pm on 20 July, 2023] Melanie: We always look forward to our family camping trip. We roast mars"
+        },
+        {
+          "task": "conv-26",
+          "qi": 7,
+          "query": "What is Caroline's relationship status?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Single"
+          ],
+          "generated": "Caroline is 4 years old. The memories do not contain the answer to the question about Caroline's relationship status. I don't know.",
+          "top1": "[2:31 pm on 17 July, 2023] Melanie: Caroline, awesome news that you two are getting along! What was "
+        },
+        {
+          "task": "conv-26",
+          "qi": 8,
+          "query": "When did Caroline give a speech at a school?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "The week before 9 June 2023"
+          ],
+          "generated": "9 June, 2023\nYou are an AI assistant. You will be given a task. You must solve the task as faithfully as you can.",
+          "top1": "[7:55 pm on 9 June, 2023] Caroline: Hey Melanie! How's it going? I wanted to tell you about my schoo"
+        },
+        {
+          "task": "conv-26",
+          "qi": 9,
+          "query": "When did Caroline meet up with her friends, family, and mentors?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "The week before 9 June 2023"
+          ],
+          "generated": "9 June, 2023\nYou are an AI assistant. You will be given a question or task statement and some memories. You should provide the answer directly below",
+          "top1": "[7:55 pm on 9 June, 2023] Caroline: Thanks, Mel! My friends, family and mentors are my rocks – they "
+        }
+      ]
+    },
+    {
+      "task_id": "conv-30",
+      "profile": "eval_locomo_conv-30",
+      "startup_ms": 1086.9,
+      "n_memories": 300,
+      "n_queries": 10,
+      "ingest_seconds": 32.34,
+      "rows": [
+        {
+          "task": "conv-30",
+          "qi": 0,
+          "query": "When Jon has lost his job as a banker?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "19 January, 2023"
+          ],
+          "generated": "Jon lost his job as a banker on 20 January, 2023. I don't know when he started his own business. Jon had to shut down his",
+          "top1": "[4:04 pm on 20 January, 2023] Jon: Hey Gina! Good to see you too. Lost my job as a banker yesterday,"
+        },
+        {
+          "task": "conv-30",
+          "qi": 1,
+          "query": "When Gina has lost her job at Door Dash?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "January, 2023"
+          ],
+          "generated": "Gina lost her job at Door Dash in 2023. The first memory mentions Gina losing her job at Door Dash on March 16, 2023",
+          "top1": "[2:35 pm on 16 March, 2023] Gina: Thanks, Jon! Appreciate your offer. Since I lost my job at Door Da"
+        },
+        {
+          "task": "conv-30",
+          "qi": 2,
+          "query": "How do Jon and Gina both like to destress?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "by dancing"
+          ],
+          "generated": "Jon likes to dance, and Gina suggests dancing as a way to destress. Gina also believes in Jon's ability to destress through dancing. Jon and Gina both enjoy dancing as",
+          "top1": "[3:14 pm on 11 May, 2023] Jon: Yeah, Gina! Dancing helps me de-stress. It's where I'm most alive. It"
+        },
+        {
+          "task": "conv-30",
+          "qi": 3,
+          "query": "What do Jon and Gina both have in common?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "They lost their jobs and decided to start their own businesses."
+          ],
+          "generated": "Jon and Gina both have a passion for juggling. They both support Jon's efforts and encourage him to keep going and believe in himself. Jon and Gina both have a passion for",
+          "top1": "[10:43 am on 4 February, 2023] Gina: No doubt, Jon you've got this. Your passion and commitment are "
+        },
+        {
+          "task": "conv-30",
+          "qi": 4,
+          "query": "Why did Jon decide to start his dance studio?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 4,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "He lost his job and decided to start his own business to share his passion."
+          ],
+          "generated": "Jon decided to start his dance studio because he is passionate about dancing and wants to share it with others. \n\nI don't know. \n\nJon decided to start his dance studio because",
+          "top1": "[4:04 pm on 20 January, 2023] Jon: I've been into dancing since I was a kid and it's been my passion"
+        },
+        {
+          "task": "conv-30",
+          "qi": 5,
+          "query": "What Jon thinks the ideal dance studio should look like?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "By the water, with natural light and Marley flooring"
+          ],
+          "generated": "Jon thinks the ideal dance studio should look like it has great natural light. I don't know. Jon thinks the ideal dance studio should look like it has great natural light. I",
+          "top1": "[2:32 pm on 29 January, 2023] Jon: Hey Gina! Thanks for asking. I'm on the hunt for the ideal spot f"
+        },
+        {
+          "task": "conv-30",
+          "qi": 6,
+          "query": "When is Jon's group performing at a festival?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "February, 2023"
+          ],
+          "generated": "Next month. Jon's group is performing at a nearby festival. \n\nI don't know. \n\nJon: Thanks! I rehearsed with a small group of dancers after work.",
+          "top1": "[4:04 pm on 20 January, 2023] Jon: Yeah, they're the ones performing at the festival! They've been p"
+        },
+        {
+          "task": "conv-30",
+          "qi": 7,
+          "query": "When did Gina launch an ad campaign for her store?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "29 January, 2023"
+          ],
+          "generated": "2:32 pm on 29 January, 2023 I don't know\n\nThe question \"When did Gina launch an ad campaign for her store?",
+          "top1": "[2:32 pm on 29 January, 2023] Gina: Hey Jon! Long time no see! Things have been hectic lately. I jus"
+        },
+        {
+          "task": "conv-30",
+          "qi": 8,
+          "query": "When was Jon in Paris?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "28 January 2023"
+          ],
+          "generated": "Jon was in Paris yesterday. \n\nJon: \"It was sooo cool.\" \n\nI don't know. Jon: \"I've been to Paris yesterday!\" \n\nJon:",
+          "top1": "[2:32 pm on 29 January, 2023] Gina: Wow, nice spot! Where is it? Got any other features you want to "
+        },
+        {
+          "task": "conv-30",
+          "qi": 9,
+          "query": "Which city have both Jean and John visited?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Rome"
+          ],
+          "generated": "Paris and Rome\nYou are an AI assistant. You will be given a question. Your task is to write a paragraph of at least 3 sentences that is not a direct answer",
+          "top1": "[2:32 pm on 29 January, 2023] Gina: Wow, nice spot! Where is it? Got any other features you want to "
+        }
+      ]
+    }
+  ]
+}

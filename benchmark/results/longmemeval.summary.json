@@ -1,0 +1,137 @@
+{
+  "benchmark": "longmemeval",
+  "tasks": 23,
+  "queries": 23,
+  "memories_ingested": 805,
+  "answer_hit@1": 0.1739,
+  "answer_hit@3": 0.2609,
+  "answer_hit@4": 0.2609,
+  "evidence_hit@4": 0.7391,
+  "mrr": 0.7283,
+  "avg_ingest_ms_per_unit": 140.2,
+  "avg_recall_ms": 85.0,
+  "avg_startup_ms": 1085.2,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "4b24c848",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "2698e78f",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "0ddfec37",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "71315a70",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "9ea5eabc",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "7024f17c",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "36b9f61e",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "e5ba910e_abs",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "gpt4_2f91af09",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "89527b6b",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "6ae235be",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "1568498a",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "1b9b7252",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "afdc33df",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "75832dbd",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "95228167",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "09d032c9",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "a06e4cfe",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "76d63226",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "b46e15ee",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "gpt4_e072b769",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "gpt4_2487a7cb",
+      "memories": 35,
+      "queries": 1
+    },
+    {
+      "task_id": "d01c6aa8",
+      "memories": 35,
+      "queries": 1
+    }
+  ],
+  "e2e_queries": 23,
+  "e2e_hit": 0.1739,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.1739,
+  "avg_reader_ms": 10541.9
+}

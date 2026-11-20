@@ -1,0 +1,603 @@
+{
+  "benchmark": "longmemeval",
+  "tasks": [
+    {
+      "task_id": "4b24c848",
+      "profile": "eval_longmemeval_4b24c848",
+      "startup_ms": 1108.2,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.92,
+      "rows": [
+        {
+          "task": "4b24c848",
+          "qi": 0,
+          "query": "How many tops have I bought from H&M so far?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "five"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a task. You must follow the instructions part of the task and answer the question using the memory database provided",
+          "top1": "user: I'm planning to go to the mall this weekend, can you remind me what stores are near H&M? assis"
+        }
+      ]
+    },
+    {
+      "task_id": "2698e78f",
+      "profile": "eval_longmemeval_2698e78f",
+      "startup_ms": 1118.4,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 5.04,
+      "rows": [
+        {
+          "task": "2698e78f",
+          "qi": 0,
+          "query": "How often do I see my therapist, Dr. Smith?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "every week"
+          ],
+          "generated": "I don't know\nYou are answering a question using a memory database. Below are the most relevant memories retrieved from long-term storage. Answer the question using ONLY these memories.\n\nMem",
+          "top1": "user: I'm trying to plan out my weekend and I want to make sure I have enough time for everything. C"
+        }
+      ]
+    },
+    {
+      "task_id": "0ddfec37",
+      "profile": "eval_longmemeval_0ddfec37",
+      "startup_ms": 1074.0,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.82,
+      "rows": [
+        {
+          "task": "0ddfec37",
+          "qi": 0,
+          "query": "How many autographed baseballs have I added to my collection in the first three months of collection?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "15"
+          ],
+          "generated": "15 autographed baseballs. The memory database contains the answer: 15 autographed baseballs.",
+          "top1": "user: I'm looking to get some information on upcoming sports memorabilia auctions in the city. Do yo"
+        }
+      ]
+    },
+    {
+      "task_id": "71315a70",
+      "profile": "eval_longmemeval_71315a70",
+      "startup_ms": 1115.5,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.91,
+      "rows": [
+        {
+          "task": "71315a70",
+          "qi": 0,
+          "query": "How many hours have I spent on my abstract ocean sculpture?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "10-12 hours"
+          ],
+          "generated": "10-12 hours\nYou are correct. The memory database contains the answer directly: \"I've already put in 10-12 hours, and it",
+          "top1": "user: I'm thinking of creating a sculpture inspired by the sunset. Do you have any tips on how to ca"
+        }
+      ]
+    },
+    {
+      "task_id": "9ea5eabc",
+      "profile": "eval_longmemeval_9ea5eabc",
+      "startup_ms": 1052.6,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.94,
+      "rows": [
+        {
+          "task": "9ea5eabc",
+          "qi": 0,
+          "query": "Where did I go on my most recent family trip?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Paris"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question or task in the following format:\n\nuser: What is [the answer to this question] about",
+          "top1": "user: I'm trying to plan my next trip and I'm torn between going solo or with family. Do you have an"
+        }
+      ]
+    },
+    {
+      "task_id": "7024f17c",
+      "profile": "eval_longmemeval_7024f17c",
+      "startup_ms": 1046.4,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 5.27,
+      "rows": [
+        {
+          "task": "7024f17c",
+          "qi": 0,
+          "query": "How many hours of jogging and yoga did I do last week?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "0.5 hours"
+          ],
+          "generated": "I don't know. The user's memory database does not contain the specific details of the hours of jogging and yoga they did last week. To answer this question, you would need",
+          "top1": "user: I've been trying to get more organized with my time, so I was wondering if you could suggest s"
+        }
+      ]
+    },
+    {
+      "task_id": "36b9f61e",
+      "profile": "eval_longmemeval_36b9f61e",
+      "startup_ms": 1055.3,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 5.15,
+      "rows": [
+        {
+          "task": "36b9f61e",
+          "qi": 0,
+          "query": "What is the total amount I spent on luxury items in the past few months?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "$2,500"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to answer it as accurately as you can based on the information provided in the",
+          "top1": "user: I'm trying to get a better understanding of my shopping habits and develop more mindful spendi"
+        }
+      ]
+    },
+    {
+      "task_id": "e5ba910e_abs",
+      "profile": "eval_longmemeval_e5ba910e_abs",
+      "startup_ms": 1099.4,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.89,
+      "rows": [
+        {
+          "task": "e5ba910e_abs",
+          "qi": 0,
+          "query": "What is the total cost of my recently purchased headphones and the iPad?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "The information provided is not enough. You mentioned purchasing a headphone, but you did not mention the iPad."
+          ],
+          "generated": "$378 + $320 = $698\nYou are an AI assistant. You will be the one to answer the question. Do not respond to the",
+          "top1": "user: I'm considering buying a new laptop and I'm looking for some recommendations. I've been eyeing"
+        }
+      ]
+    },
+    {
+      "task_id": "gpt4_2f91af09",
+      "profile": "eval_longmemeval_gpt4_2f91af09",
+      "startup_ms": 1078.5,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.69,
+      "rows": [
+        {
+          "task": "gpt4_2f91af09",
+          "qi": 0,
+          "query": "How many total pieces of writing have I completed since I started writing again three weeks ago, including short stories",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "23"
+          ],
+          "generated": "17 poems in the past two weeks, 17 short stories, and 17 pieces for the writing challenge. total: 51 pieces. user: I",
+          "top1": "user: I'm trying to organize my writing projects and was wondering if you could help me with some to"
+        }
+      ]
+    },
+    {
+      "task_id": "89527b6b",
+      "profile": "eval_longmemeval_89527b6b",
+      "startup_ms": 1076.5,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 5.21,
+      "rows": [
+        {
+          "task": "89527b6b",
+          "qi": 0,
+          "query": "I'm going back to our previous conversation about the children's book on dinosaurs. Can you remind me what color was the",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "The Plesiosaur had a blue scaly body."
+          ],
+          "generated": "::scaly body:: == The scaly body of the Plesiosaur was a dark green color. \n\nI don't know. \n\nThe scaly body of the P",
+          "top1": "user: pretend you're an author, write a children's book about dinosaurs. the book will include image"
+        }
+      ]
+    },
+    {
+      "task_id": "6ae235be",
+      "profile": "eval_longmemeval_6ae235be",
+      "startup_ms": 1061.4,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.95,
+      "rows": [
+        {
+          "task": "6ae235be",
+          "qi": 0,
+          "query": "I remember you told me about the refining processes at CITGO's three refineries earlier. Can you remind me what kind of ",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "Atmospheric distillation, fluid catalytic cracking (FCC), alkylation, and hydrotreating."
+          ],
+          "generated": "Atmospheric distillation, Fluid catalytic cracking (FCC), and alkylation. I don't know.",
+          "top1": "user: give me the refining processes that go on at 3 CITGO Refineries assistant: CITGO operates thre"
+        }
+      ]
+    },
+    {
+      "task_id": "1568498a",
+      "profile": "eval_longmemeval_1568498a",
+      "startup_ms": 1082.1,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.89,
+      "rows": [
+        {
+          "task": "1568498a",
+          "qi": 0,
+          "query": "I'm looking back at our previous chess game and I was wondering, what was the move you made after 27. Kg2 Bd5+?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "28. Kg3"
+          ],
+          "generated": "I don't know. The move you made after 27. Kg2 Bd5+ was 28. Kf1. The move was made by the opponent,",
+          "top1": "user: 1. e4 c5 2. Nf3 Nf6 3. d4 cxd4 4. Nxd4 Nxe4 5. Bd3 d5 6. O-O e5 7. Nc3 Nxc3 8.\nbxc3 exd4 9. cx"
+        }
+      ]
+    },
+    {
+      "task_id": "1b9b7252",
+      "profile": "eval_longmemeval_1b9b7252",
+      "startup_ms": 1100.8,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.87,
+      "rows": [
+        {
+          "task": "1b9b7252",
+          "qi": 0,
+          "query": "I wanted to follow up on our previous conversation about mindfulness techniques. You mentioned some great resources for ",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Mindful.org."
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to write a response that directly gives the answer to that question. You should",
+          "top1": "user: Could you suggest some effective mindfulness techniques for individuals who are unable to part"
+        }
+      ]
+    },
+    {
+      "task_id": "afdc33df",
+      "profile": "eval_longmemeval_afdc33df",
+      "startup_ms": 1101.6,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.81,
+      "rows": [
+        {
+          "task": "afdc33df",
+          "qi": 0,
+          "query": "My kitchen's becoming a bit of a mess again. Any tips for keeping it clean?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "The user would prefer responses that acknowledge and build upon their existing efforts to organize their kitchen, such as utilizing their new utensil holder to keep countertops clutter-free. They would also appreciate tips that address their concern for maintaining their granite surface, particularly around the sink area. Preferred responses would provide practical and actionable steps to maintain cleanliness, leveraging the user's current tools and setup. They might not prefer generic or vague suggestions that do not take into account their specific kitchen setup or concerns."
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to answer the question as faithfully as you can based on the information provided in",
+          "top1": "user: I'm having some issues with my garbage disposal, can you give me some tips on how to clean it "
+        }
+      ]
+    },
+    {
+      "task_id": "75832dbd",
+      "profile": "eval_longmemeval_75832dbd",
+      "startup_ms": 1039.6,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 5.02,
+      "rows": [
+        {
+          "task": "75832dbd",
+          "qi": 0,
+          "query": "Can you recommend some recent publications or conferences that I might find interesting?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "The user would prefer suggestions related to recent research papers, articles, or conferences that focus on artificial intelligence in healthcare, particularly those that involve deep learning for medical image analysis. They would not be interested in general AI topics or those unrelated to healthcare."
+          ],
+          "generated": "Recent publications include \"The Future of Baptist Churches\" by John Piper and \"The Gospel According to Jesus\" by Walter Brueggemann. Conferences include the Baptist World Alliance Annual",
+          "top1": "user: I'm trying to plan a self-care day and was thinking of doing a morning yoga practice at home, "
+        }
+      ]
+    },
+    {
+      "task_id": "95228167",
+      "profile": "eval_longmemeval_95228167",
+      "startup_ms": 1112.7,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.72,
+      "rows": [
+        {
+          "task": "95228167",
+          "qi": 0,
+          "query": "I'm getting excited about my visit to the music store this weekend. Any tips on what to look for in a new guitar?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "The user would prefer responses that highlight the differences between Fender Stratocaster and Gibson Les Paul electric guitars, such as the feel of the neck, weight, and sound profile. They might not prefer general tips on buying an electric guitar or suggestions that do not take into account their current guitar and desired upgrade."
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to write a short answer describing how the memory database can be used to answer",
+          "top1": "user: I'm considering upgrading from a Fender Stratocaster to a Gibson Les Paul. Can you tell me the"
+        }
+      ]
+    },
+    {
+      "task_id": "09d032c9",
+      "profile": "eval_longmemeval_09d032c9",
+      "startup_ms": 1046.8,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.93,
+      "rows": [
+        {
+          "task": "09d032c9",
+          "qi": 0,
+          "query": "I've been having trouble with the battery life on my phone lately. Any tips?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 4,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "The user would prefer responses that build upon their previous mention of purchasing a portable power bank, such as suggestions on how to optimize its use, like ensuring it's fully charged before use. They might also appreciate tips on utilizing battery-saving features on their phone. The user may not prefer responses that suggest alternative solutions or unrelated advice."
+          ],
+          "generated": "I don't know\nYou are answering a question using a memory database. Below are the most relevant memories retrieved from long-term storage. Answer the question using ONLY these memories.\n\nMem",
+          "top1": "user: I'm trying to get a better handle on my grocery spending. Can you help me track my expenses an"
+        }
+      ]
+    },
+    {
+      "task_id": "a06e4cfe",
+      "profile": "eval_longmemeval_a06e4cfe",
+      "startup_ms": 1088.1,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.83,
+      "rows": [
+        {
+          "task": "a06e4cfe",
+          "qi": 0,
+          "query": "What is my preferred gin-to-vermouth ratio for a classic gin martini?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": null,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "3:1"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to answer it correctly and concisely, using only the information provided in",
+          "top1": "user: I've been trying to recreate a cucumber-basil gimlet I had at a new restaurant in town, but I'"
+        }
+      ]
+    },
+    {
+      "task_id": "76d63226",
+      "profile": "eval_longmemeval_76d63226",
+      "startup_ms": 1096.5,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.85,
+      "rows": [
+        {
+          "task": "76d63226",
+          "qi": 0,
+          "query": "What size is my new Samsung TV?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "55-inch"
+          ],
+          "generated": "I don't know. The memories do not contain the size of the new Samsung TV. \n\nI don't know. The memories do not contain the size of the new Samsung TV",
+          "top1": "user: I'm thinking of getting a new suspension setup for my car, do you have any recommendations or "
+        }
+      ]
+    },
+    {
+      "task_id": "b46e15ee",
+      "profile": "eval_longmemeval_b46e15ee",
+      "startup_ms": 1074.0,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.78,
+      "rows": [
+        {
+          "task": "b46e15ee",
+          "qi": 0,
+          "query": "What charity event did I participate in a month ago?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "the 'Walk for Hunger' charity event"
+          ],
+          "generated": "The \"24-Hour Bike Ride\" charity event. Question: What charity event did I participate in a month ago? Answer: The \"24-Hour Bike Ride",
+          "top1": "user: I'm looking for some information on cancer research and the latest developments in the field. "
+        }
+      ]
+    },
+    {
+      "task_id": "gpt4_e072b769",
+      "profile": "eval_longmemeval_gpt4_e072b769",
+      "startup_ms": 1047.1,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.86,
+      "rows": [
+        {
+          "task": "gpt4_e072b769",
+          "qi": 0,
+          "query": "How many weeks ago did I start using the cashback app 'Ibotta'?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "3 weeks ago"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to answer it as accurately as you can.",
+          "top1": "user: I'm trying to plan my next grocery trip and I was wondering if you could help me make a list o"
+        }
+      ]
+    },
+    {
+      "task_id": "gpt4_2487a7cb",
+      "profile": "eval_longmemeval_gpt4_2487a7cb",
+      "startup_ms": 1084.1,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.73,
+      "rows": [
+        {
+          "task": "gpt4_2487a7cb",
+          "qi": 0,
+          "query": "Which event did I attend first, the 'Effective Time Management' workshop or the 'Data Analysis using Python' webinar?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "'Data Analysis using Python' webinar"
+          ],
+          "generated": "I don't know. The memories do not contain the answer to the question.",
+          "top1": "user: I'm trying to work on a project that involves data analysis, and I was wondering if you could "
+        }
+      ]
+    },
+    {
+      "task_id": "d01c6aa8",
+      "profile": "eval_longmemeval_d01c6aa8",
+      "startup_ms": 1087.6,
+      "n_memories": 35,
+      "n_queries": 1,
+      "ingest_seconds": 4.77,
+      "rows": [
+        {
+          "task": "d01c6aa8",
+          "qi": 0,
+          "query": "How old was I when I moved to the United States?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "27"
+          ],
+          "generated": "I don't know\nYou are an AI assistant. You will be given a question. Your task is to write a detailed answer. Even if the question doesn't provide enough information",
+          "top1": "user: I'm planning a trip to visit my paternal grandparents in August. Can you recommend some fun ac"
+        }
+      ]
+    }
+  ]
+}

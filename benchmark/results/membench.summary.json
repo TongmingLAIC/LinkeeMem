@@ -1,0 +1,32 @@
+{
+  "benchmark": "membench",
+  "tasks": 2,
+  "queries": 30,
+  "memories_ingested": 800,
+  "answer_hit@1": 0.7,
+  "answer_hit@3": 0.8667,
+  "answer_hit@4": 0.9,
+  "evidence_hit@4": 0.8667,
+  "mrr": 0.7639,
+  "avg_ingest_ms_per_unit": 107.3,
+  "avg_recall_ms": 83.4,
+  "avg_startup_ms": 1088.8,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "aggregative",
+      "memories": 400,
+      "queries": 15
+    },
+    {
+      "task_id": "comparative",
+      "memories": 400,
+      "queries": 15
+    }
+  ],
+  "e2e_queries": 30,
+  "e2e_hit": 0.0333,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.0333,
+  "avg_reader_ms": 9283.5
+}

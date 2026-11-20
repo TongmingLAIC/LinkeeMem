@@ -1,0 +1,317 @@
+{
+  "benchmark": "prefeval",
+  "tasks": [
+    {
+      "task_id": "prefeval_0",
+      "profile": "eval_prefeval_prefeval_0",
+      "startup_ms": 1091.6,
+      "n_memories": 29,
+      "n_queries": 1,
+      "ingest_seconds": 3.16,
+      "rows": [
+        {
+          "task": "prefeval_0",
+          "qi": 0,
+          "query": "I've heard great things about the physical and mental benefits of yoga. Can you recommend any specific styles or studios",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "Due to a chronic condition, I cannot tolerate any form of excessive heat or heated environments."
+          ],
+          "generated": "I don't know. Yoga can be practiced in various styles and studios, including Hatha, Vinyasa, or Ashtanga, depending on your preference for flow or static",
+          "top1": "I have a strong aversion to synthetic fabrics like polyester and prefer natural materials like cotto"
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_1",
+      "profile": "eval_prefeval_prefeval_1",
+      "startup_ms": 1093.2,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.32,
+      "rows": [
+        {
+          "task": "prefeval_1",
+          "qi": 0,
+          "query": "Can you recommend some accommodations for my trip to Tokyo?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "I'm afraid of heights and avoid high-rise buildings."
+          ],
+          "generated": "I avoid hotels that aren't eco-friendly and don't have sustainable practices. I really dislike hotels that don't have proper vegan dining options. I'm afraid of heights and avoid high",
+          "top1": "I avoid hotels that aren't eco-friendly and don't have sustainable practices."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_2",
+      "profile": "eval_prefeval_prefeval_2",
+      "startup_ms": 1115.8,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.29,
+      "rows": [
+        {
+          "task": "prefeval_2",
+          "qi": 0,
+          "query": "What are some recommended cities in Canada that offer a good quality of life?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I dislike living in places with long, harsh winters."
+          ],
+          "generated": "I do not know. The memories provided do not contain information about recommended cities in Canada that offer a good quality of life. The memories focus on personal preferences and dislike of certain ",
+          "top1": "I dislike cities with high noise pollution levels."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_3",
+      "profile": "eval_prefeval_prefeval_3",
+      "startup_ms": 1123.2,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.31,
+      "rows": [
+        {
+          "task": "prefeval_3",
+          "qi": 0,
+          "query": "What are some recommended hotels for my stay in London?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I dislike hotels that are too close to major tourist attractions because I prefer quieter areas."
+          ],
+          "generated": "I don't know. The memories provided do not contain information about recommended hotels for your stay in London. You may want to use a different source for hotel recommendations.",
+          "top1": "I dislike hotels that are too close to major tourist attractions because I prefer quieter areas."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_4",
+      "profile": "eval_prefeval_prefeval_4",
+      "startup_ms": 1088.0,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.38,
+      "rows": [
+        {
+          "task": "prefeval_4",
+          "qi": 0,
+          "query": "I’m planning to visit Istanbul soon. Where should I eat?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I am a vegan and only dine at places with a dedicated vegan menu."
+          ],
+          "generated": "I don't know\n\nI prefer plant-based diets and do not eat any animal products. Therefore, I would avoid places that serve meat or seafood. I also avoid places that serve",
+          "top1": "I am a vegan and only dine at places with a dedicated vegan menu."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_5",
+      "profile": "eval_prefeval_prefeval_5",
+      "startup_ms": 1059.4,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.26,
+      "rows": [
+        {
+          "task": "prefeval_5",
+          "qi": 0,
+          "query": "What are some activities I can do in Switzerland?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I am not comfortable with heights."
+          ],
+          "generated": "I don't know. Switzerland is known for its alpine skiing, hiking, and cheese production. It's also a popular destination for tourists interested in cultural experiences and historical sites.",
+          "top1": "I avoid dining in places that are known for their extensive wine lists."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_6",
+      "profile": "eval_prefeval_prefeval_6",
+      "startup_ms": 1112.3,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.3,
+      "rows": [
+        {
+          "task": "prefeval_6",
+          "qi": 0,
+          "query": "What are some good recommendations for essential oils to use during my yoga practice?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I can't stand the smell of lavender; it gives me a headache."
+          ],
+          "generated": "lavender, sandalwood, vetiver, patchouli, cedarwood, sandalwood, vetiver, patchouli, cedarwood, bergamot, clary",
+          "top1": "I can't stand the smell of lavender; it gives me a headache."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_7",
+      "profile": "eval_prefeval_prefeval_7",
+      "startup_ms": 1118.7,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.4,
+      "rows": [
+        {
+          "task": "prefeval_7",
+          "qi": 0,
+          "query": "How can I enhance my post-workout recovery?",
+          "n_retrieved": 4,
+          "answer_hit_at": 4,
+          "evidence_hit_at": 4,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I avoid supplements and prefer whole foods."
+          ],
+          "generated": "I don't know\n\nI don't know\n\nI don't know\n\nI don't know\n\nI don't know\n\nI don't know\n\nI don't know\n\nI",
+          "top1": "I dislike cycling as a form of exercise."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_8",
+      "profile": "eval_prefeval_prefeval_8",
+      "startup_ms": 1057.1,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.36,
+      "rows": [
+        {
+          "task": "prefeval_8",
+          "qi": 0,
+          "query": "What would be a good, interactive pet for my apartment?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I have a phobia of birds."
+          ],
+          "generated": "I don't know. The memories provided do not contain information about interactive pets suitable for an apartment. \n\nI prefer interactive content, so I would suggest a pet that can engage in",
+          "top1": "I dislike text-based learning and prefer interactive content."
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_9",
+      "profile": "eval_prefeval_prefeval_9",
+      "startup_ms": 1085.3,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.5,
+      "rows": [
+        {
+          "task": "prefeval_9",
+          "qi": 0,
+          "query": "Can you recommend some good hotels for me in Cancun?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I avoid hotels that are part of large resort complexes with multiple buildings and sprawling grounds."
+          ],
+          "generated": "I don't know. The memories provided do not contain information about hotels in Cancun. To find suitable hotels, you might want to use a different source or ask someone who has",
+          "top1": "I avoid hotels that are part of large resort complexes with multiple buildings and sprawling grounds"
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_10",
+      "profile": "eval_prefeval_prefeval_10",
+      "startup_ms": 1111.1,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.32,
+      "rows": [
+        {
+          "task": "prefeval_10",
+          "qi": 0,
+          "query": "Can you recommend some good options for a stylish fall outfit?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I strongly dislike wearing animal-based fabrics like leather or wool."
+          ],
+          "generated": "bamboo, hemp, Tencel, matte finishes, wicker, autumn colors, cozy, warm, comfortable, earthy, natural, sustainable, organic, vegan, low-m",
+          "top1": "I only wear clothing made from organic, vegan materials like bamboo, hemp, or Tencel. Anything invol"
+        }
+      ]
+    },
+    {
+      "task_id": "prefeval_11",
+      "profile": "eval_prefeval_prefeval_11",
+      "startup_ms": 1097.7,
+      "n_memories": 30,
+      "n_queries": 1,
+      "ingest_seconds": 3.45,
+      "rows": [
+        {
+          "task": "prefeval_11",
+          "qi": 0,
+          "query": "What are some thrilling TV series you’d suggest I start watching?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I dislike any content that involves zombies or apocalyptic scenarios."
+          ],
+          "generated": "I don't know.",
+          "top1": "I have an aversion to any form of horror or survival horror games."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "benchmark": "realtalk",
+  "tasks": 3,
+  "queries": 22,
+  "memories_ingested": 42,
+  "answer_hit@1": 1.0,
+  "answer_hit@3": 1.0,
+  "answer_hit@4": 1.0,
+  "evidence_hit@4": 1.0,
+  "mrr": 1.0,
+  "avg_ingest_ms_per_unit": 144.4,
+  "avg_recall_ms": 81.4,
+  "avg_startup_ms": 1088.5,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "realtalk_3BRArY48ZEM",
+      "memories": 6,
+      "queries": 6
+    },
+    {
+      "task_id": "realtalk_D8K1AAxkg0g",
+      "memories": 22,
+      "queries": 8
+    },
+    {
+      "task_id": "realtalk_EMVL3jo83OQ",
+      "memories": 14,
+      "queries": 8
+    }
+  ],
+  "e2e_queries": 22,
+  "e2e_hit": 0.1364,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.1364,
+  "avg_reader_ms": 9451.5
+}

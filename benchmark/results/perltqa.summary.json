@@ -1,0 +1,32 @@
+{
+  "benchmark": "perltqa",
+  "tasks": 2,
+  "queries": 20,
+  "memories_ingested": 95,
+  "answer_hit@1": 0.55,
+  "answer_hit@3": 0.75,
+  "answer_hit@4": 0.75,
+  "evidence_hit@4": 1.0,
+  "mrr": 0.9,
+  "avg_ingest_ms_per_unit": 115.7,
+  "avg_recall_ms": 89.1,
+  "avg_startup_ms": 1091.5,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "Wang_Xiaoming",
+      "memories": 47,
+      "queries": 10
+    },
+    {
+      "task_id": "Li_Hua",
+      "memories": 48,
+      "queries": 10
+    }
+  ],
+  "e2e_queries": 20,
+  "e2e_hit": 0.9,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.9,
+  "avg_reader_ms": 6279.5
+}

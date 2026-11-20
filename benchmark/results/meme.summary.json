@@ -1,0 +1,42 @@
+{
+  "benchmark": "meme",
+  "tasks": 4,
+  "queries": 24,
+  "memories_ingested": 256,
+  "answer_hit@1": 1.0,
+  "answer_hit@3": 1.0,
+  "answer_hit@4": 1.0,
+  "evidence_hit@4": 1.0,
+  "mrr": 1.0,
+  "avg_ingest_ms_per_unit": 110.4,
+  "avg_recall_ms": 83.4,
+  "avg_startup_ms": 1086.5,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "pl_001",
+      "memories": 79,
+      "queries": 6
+    },
+    {
+      "task_id": "pl_002",
+      "memories": 59,
+      "queries": 6
+    },
+    {
+      "task_id": "pl_003",
+      "memories": 55,
+      "queries": 6
+    },
+    {
+      "task_id": "pl_004",
+      "memories": 63,
+      "queries": 6
+    }
+  ],
+  "e2e_queries": 24,
+  "e2e_hit": 1.0,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 1.0,
+  "avg_reader_ms": 10213.1
+}

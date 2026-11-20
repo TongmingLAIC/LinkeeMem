@@ -1,0 +1,387 @@
+{
+  "benchmark": "realtalk",
+  "tasks": [
+    {
+      "task_id": "realtalk_3BRArY48ZEM",
+      "profile": "eval_realtalk_realtalk_3BRArY48ZEM",
+      "startup_ms": 1097.1,
+      "n_memories": 6,
+      "n_queries": 6,
+      "ingest_seconds": 1.02,
+      "rows": [
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 0,
+          "query": "p1: percentages and numbers are, you know, if only 0.3% of people are dying of COVID or whatever the number is, or of vi",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "it happens to you it's 100%. And so I'm trying to make sure that we're all working together."
+          ],
+          "generated": "0.3% of people are dying of COVID or whatever the number is, or of violence or whatever. I don't know.",
+          "top1": "p1: percentages and numbers are, you know, if only 0.3% of people are dying of COVID or whatever the"
+        },
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 1,
+          "query": "p0: It breaks my heart to say that I can't help them right away because you know you get a call from a family it's the f",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "ask they don't know what they're feeling and I can give them all this information I can walk them through the process I can give them."
+          ],
+          "generated": "I don't know.",
+          "top1": "p0: It breaks my heart to say that I can't help them right away because you know you get a call from"
+        },
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 2,
+          "query": "p0: And I mean, let's just be frank, in your line of work, that is a time",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "where a lot of people and families can be exploited very easily."
+          ],
+          "generated": "Let's just be frank, in your line of work, that is a time where a lot of people and families can be exploited very easily. I don't know.",
+          "top1": "p0: And I mean, let's just be frank, in your line of work, that is a time where a lot of people and "
+        },
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 3,
+          "query": "p0: Pricing on services, I can describe all of their options to them. But when it comes down to, can you pick up my love",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "have to say, I don't have space. I have that capacity. I can put you on a wait list."
+          ],
+          "generated": "I don't know. The memories do not contain the answer to the question.",
+          "top1": "p0: Pricing on services, I can describe all of their options to them. But when it comes down to, can"
+        },
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 4,
+          "query": "p0: And I think you found a way to not only serve your purpose but to",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "serve others, and by giving them information, and by also learning."
+          ],
+          "generated": "to not only serve your purpose but to serve others, and by giving them information, and by also learning.",
+          "top1": "p0: And I think you found a way to not only serve your purpose but to serve others, and by giving th"
+        },
+        {
+          "task": "realtalk_3BRArY48ZEM",
+          "qi": 5,
+          "query": "p1: deaths in the UK and I think of the people I know who have died from COVID and gosh if",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "only you know the number was 999,998 and those two people were still alive."
+          ],
+          "generated": "999,998",
+          "top1": "p1: deaths in the UK and I think of the people I know who have died from COVID and gosh if only you "
+        }
+      ]
+    },
+    {
+      "task_id": "realtalk_D8K1AAxkg0g",
+      "profile": "eval_realtalk_realtalk_D8K1AAxkg0g",
+      "startup_ms": 1054.9,
+      "n_memories": 22,
+      "n_queries": 8,
+      "ingest_seconds": 2.85,
+      "rows": [
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 0,
+          "query": "p1: It's just, it seems miraculous that it can ever reach adulthood, you know, especially when the entire world is a",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "death trap. And I probably, the other iteration is always my deepest fear, which was..."
+          ],
+          "generated": "the entire world is a death trap. And I probably, the other iteration is always my deepest fear, which was... p1's death. It's amazing, a baby popped",
+          "top1": "p1: It's just, it seems miraculous that it can ever reach adulthood, you know, especially when the e"
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 1,
+          "query": "p1: that I know of to withholding that truth of",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "vulnerability that even our relationship is equal."
+          ],
+          "generated": "vulnerability that even our relationship is equal.",
+          "top1": "p1: that I know of to withholding that truth of vulnerability that even our relationship is equal."
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 2,
+          "query": "p1: equally vulnerable to change and decay as any others is the constant vigilance of working on it, constantly being ac",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "on it, realizing that every day we wake up and we choose to be together."
+          ],
+          "generated": "constant vigilance of working on it, constantly being active on it, realizing that every day we wake up and we choose to be together. I think about it all the time.",
+          "top1": "p1: equally vulnerable to change and decay as any others is the constant vigilance of working on it,"
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 3,
+          "query": "p1: Oh, that my daughter is going to die. I think, I mean it's just totally irrational, but I feel",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "like that's, you know, it's like you look at this young little body and"
+          ],
+          "generated": "I don't know",
+          "top1": "p1: Oh, that my daughter is going to die. I think, I mean it's just totally irrational, but I feel l"
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 4,
+          "query": "p1: And even now with the addition of a child, we're still choosing to be together. It doesn't matter that we're married",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "matter that we have a family together. You and I as individuals are still constantly choosing to be together in this partnership."
+          ],
+          "generated": "I don't know",
+          "top1": "p1: And even now with the addition of a child, we're still choosing to be together. It doesn't matte"
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 5,
+          "query": "p0: when you had Naya. I've said this a bunch of times, you got another gas tank.",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "It's unbelievable. You got a completely, you got an extra gas tank."
+          ],
+          "generated": "gas tank\nYou got an extra gas tank. It's unbelievable. You got a completely, you got an extra gas tank. It's incredible to watch. I remember three days",
+          "top1": "p0: when you had Naya. I've said this a bunch of times, you got another gas tank. It's unbelievable."
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 6,
+          "query": "p0: have been, it's amazing, a baby popped out and this incredible unwavering confidence",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "in your ability to do anything. It's incredible to watch."
+          ],
+          "generated": "a baby popped out and this incredible unwavering confidence in your ability to do anything. It's incredible to watch. I have watched you take on projects and tried to learn from",
+          "top1": "p0: have been, it's amazing, a baby popped out and this incredible unwavering confidence in your abi"
+        },
+        {
+          "task": "realtalk_D8K1AAxkg0g",
+          "qi": 7,
+          "query": "p0: it just tastes amazing and incredible. And it's a lot of work. It is a tremendous, tremendous amount of",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "work. And I've heard you speak about, for the first time, levels of anxiety."
+          ],
+          "generated": "tremendous amount of work. It is a tremendous, tremendous amount of work. And I've heard you speak about, for the first time, levels of anxiety. I think of that",
+          "top1": "p0: it just tastes amazing and incredible. And it's a lot of work. It is a tremendous, tremendous am"
+        }
+      ]
+    },
+    {
+      "task_id": "realtalk_EMVL3jo83OQ",
+      "profile": "eval_realtalk_realtalk_EMVL3jo83OQ",
+      "startup_ms": 1109.1,
+      "n_memories": 14,
+      "n_queries": 8,
+      "ingest_seconds": 1.87,
+      "rows": [
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 0,
+          "query": "p0: And I think that there are some days that I can, there are some days where I can say, no matter what happens to you,",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "you were to relapse, if you were to die, I would be okay. But there are other days."
+          ],
+          "generated": "no matter what happens to you, if you were to relapse, if you were to die, I would be okay. But there are other days. I'm hesitant to tell",
+          "top1": "p0: And I think that there are some days that I can, there are some days where I can say, no matter "
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 1,
+          "query": "p1: You've been through some shit. You've been through all the things. So for me to feel like I'm going through this int",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "of why it was now. One of the reasons, obviously, there's like a million. But with like the advice you've been able to give me..."
+          ],
+          "generated": "good timing and that's kind of why it was now. One of the reasons, obviously, there's like a million. But with like the advice you've been able to give",
+          "top1": "p1: You've been through some shit. You've been through all the things. So for me to feel like I'm go"
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 2,
+          "query": "p1: go into it like clean slate, obviously to like the extent that we could. Like you said, you know, once we started bu",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "you healed a lot more and things. But I think we were both healed enough to like go"
+          ],
+          "generated": "clean slate, obviously to the extent that we could. Like you said, you know, once we started building our relationship, you healed a lot more and things. But I think",
+          "top1": "p1: go into it like clean slate, obviously to like the extent that we could. Like you said, you know"
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 3,
+          "query": "p0: to stay sane and I'm like, oh, I should do those things too. But actually, because there was a while where",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": true,
+          "e2e_idk": false,
+          "answers": [
+            "you weren't sober and I was like not really sure that you were going to get"
+          ],
+          "generated": "p0: to stay sane and I'm like, oh, I should do those things too. But actually, because there was a while where you weren't sober and I was",
+          "top1": "p0: to stay sane and I'm like, oh, I should do those things too. But actually, because there was a w"
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 4,
+          "query": "p0: sober again. I was like genuinely scared about that. So I think the",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "biggest thing that your sobriety has shown me is that..."
+          ],
+          "generated": "I don't know",
+          "top1": "p0: sober again. I was like genuinely scared about that. So I think the biggest thing that your sobr"
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 5,
+          "query": "p0: Is it going to be a few more years of drinking before she decides she wants to get sober again? So I don't really kn",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "what's going to happen and that it's just so possible. I feel like you came from like a..."
+          ],
+          "generated": "few more years of drinking before she decides she wants to get sober again. So I don't really know. I feel like you came from like a... I think the biggest thing",
+          "top1": "p0: Is it going to be a few more years of drinking before she decides she wants to get sober again? "
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 6,
+          "query": "p1: into it and now, yeah, the things that you've, you've taught me in the last year, while it's, it's been an intense o",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "for me, I think the, you're definitely around to help guide me through that because you've been."
+          ],
+          "generated": "p1: into it and now, yeah, the things that you've, you've taught me in the last year, while it's, it's been an intense one for",
+          "top1": "p1: into it and now, yeah, the things that you've, you've taught me in the last year, while it's, it"
+        },
+        {
+          "task": "realtalk_EMVL3jo83OQ",
+          "qi": 7,
+          "query": "p1: Yeah, I mean, I think so. I've always said that, again, I don't know if that sounds mean or not, but I always have f",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": false,
+          "answers": [
+            "I would have preferred you to be absent than to be like half-assed in being an alcoholic, you know?"
+          ],
+          "generated": "I don't know.",
+          "top1": "p1: Yeah, I mean, I think so. I've always said that, again, I don't know if that sounds mean or not,"
+        }
+      ]
+    }
+  ]
+}

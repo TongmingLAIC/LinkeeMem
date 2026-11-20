@@ -1,0 +1,41 @@
+{
+  "benchmark": "groupmembench",
+  "tasks": 4,
+  "queries": 32,
+  "memories_ingested": 1600,
+  "answer_hit@1": 0.0,
+  "answer_hit@3": 0.0,
+  "answer_hit@4": 0.0,
+  "evidence_hit@4": 0.0,
+  "mrr": 0.0,
+  "avg_ingest_ms_per_unit": 119.0,
+  "avg_recall_ms": 93.3,
+  "avg_startup_ms": 1090.6,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "Finance_Regulatory_Complianc",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Healthcare_Electronic_Health_Re",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Manufacturing_Production_Line_Opti",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Technology_MeetingScheduleAgent",
+      "memories": 400,
+      "queries": 8
+    }
+  ],
+  "e2e_queries": 32,
+  "e2e_hit": 0.0,
+  "e2e_idk_rate": 1.0,
+  "e2e_answerable": 1.0
+}

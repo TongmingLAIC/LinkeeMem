@@ -1,0 +1,894 @@
+{
+  "benchmark": "memoryagentbench",
+  "tasks": [
+    {
+      "task_id": "Accurate_Retrieval_r0",
+      "profile": "eval_memoryagentbench_Accurate_Retrieval_r0",
+      "startup_ms": 1087.8,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 53.48,
+      "rows": [
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 0,
+          "query": "In what country is Normandy located?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "France",
+            "France"
+          ],
+          "generated": "",
+          "top1": "Document 397:\nThe study also found that there were two previously unknown but related clades (geneti"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 1,
+          "query": "When were the Normans in Normandy?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "10th and 11th centuries",
+            "in the 10th and 11th centuries"
+          ],
+          "generated": "",
+          "top1": "Document 286:\nThe legendary religious zeal of the Normans was exercised in religious wars long befor"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 2,
+          "query": "From which countries did the Norse originate?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Denmark, Iceland and Norway",
+            "Denmark, Iceland and Norway"
+          ],
+          "generated": "",
+          "top1": "Document 259:\nFrom their original homelands in Scandinavia and northern Europe, Germanic tribes expa"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 3,
+          "query": "Who was the Norse leader?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Rollo",
+            "Rollo"
+          ],
+          "generated": "",
+          "top1": "Document 261:\nThe English name \"Normans\" comes from the French words Normans/Normanz, plural of Norm"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 4,
+          "query": "What century did the Normans first gain their separate identity?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "10th century",
+            "the first half of the 10th century"
+          ],
+          "generated": "",
+          "top1": "Document 231:\nEventually, the Normans merged with the natives, combining languages and traditions. I"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 5,
+          "query": "Who was the duke in the battle of Hastings?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "William the Conqueror",
+            "William the Conqueror"
+          ],
+          "generated": "",
+          "top1": "Document 17:\nIn Europe, the North American theater of the Seven Years' War usually is not given a se"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 6,
+          "query": "Who ruled the duchy of Normandy",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Richard I",
+            "Richard I"
+          ],
+          "generated": "",
+          "top1": "Document 246:\nMontpellier was among the most important of the 66 \"villes de sûreté\" that the Edict o"
+        },
+        {
+          "task": "Accurate_Retrieval_r0",
+          "qi": 7,
+          "query": "What religion were the Normans",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Catholic",
+            "Catholic orthodoxy"
+          ],
+          "generated": "",
+          "top1": "Document 286:\nThe legendary religious zeal of the Normans was exercised in religious wars long befor"
+        }
+      ]
+    },
+    {
+      "task_id": "Accurate_Retrieval_r1",
+      "profile": "eval_memoryagentbench_Accurate_Retrieval_r1",
+      "startup_ms": 1091.6,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 49.63,
+      "rows": [
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 0,
+          "query": "Were Scott Derrickson and Ed Wood of the same nationality?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "yes"
+          ],
+          "generated": "",
+          "top1": "Document 139:\nEd Wood (film)\nEd Wood is a 1994 American biographical period comedy-drama film direct"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 1,
+          "query": "What government position was held by the woman who portrayed Corliss Archer in the film Kiss and Tell?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Chief of Protocol"
+          ],
+          "generated": "",
+          "top1": "Document 339:\nKiss and Tell (1945 film)\nKiss and Tell is a 1945 American comedy film starring then 1"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 2,
+          "query": "What science fantasy young adult series, told in first person, has a set of companion books narrating the stories of ens",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Animorphs"
+          ],
+          "generated": "",
+          "top1": "Document 92:\nEtiquette &amp; Espionage\nEtiquette & Espionage is a young adult steampunk novel by Gai"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 3,
+          "query": "Are the Laleli Mosque and Esma Sultan Mansion located in the same neighborhood?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "no"
+          ],
+          "generated": "",
+          "top1": "Document 204:\nEsma Sultan (daughter of Ahmed III)\nEsma Sultan (14 March 1726 – 13 August 1788) was a"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 4,
+          "query": "The director of the romantic comedy \"Big Stone Gap\" is based in what New York city?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": null,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Greenwich Village, New York City"
+          ],
+          "generated": "",
+          "top1": "Document 322:\nDoc NYC\nDoc NYC (stylized as DOC NYC) is an annual documentary film festival in New Yo"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 5,
+          "query": "2014 S/S is the debut album of a South Korean boy group that was formed by who?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "YG Entertainment"
+          ],
+          "generated": "",
+          "top1": "Document 65:\nFall Out Boy\nFall Out Boy is an American rock band formed in Wilmette, Illinois, a subu"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 6,
+          "query": "Who was known by his stage name Aladin and helped organizations improve their performance as a consultant?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Eenasul Fateh"
+          ],
+          "generated": "",
+          "top1": "Document 365:\nMick (DJ)\nMick Batyske (known by his stage name Mick, sometimes styled as MICK, and fo"
+        },
+        {
+          "task": "Accurate_Retrieval_r1",
+          "qi": 7,
+          "query": "The arena where the Lewiston Maineiacs played their home games can seat how many people?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "3,677 seated"
+          ],
+          "generated": "",
+          "top1": "Document 32:\nBillings Bulls\nThe Billings Bulls were a junior ice hockey organization based in Billin"
+        }
+      ]
+    },
+    {
+      "task_id": "Conflict_Resolution_r0",
+      "profile": "eval_memoryagentbench_Conflict_Resolution_r0",
+      "startup_ms": 1097.7,
+      "n_memories": 18,
+      "n_queries": 8,
+      "ingest_seconds": 2.9,
+      "rows": [
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 0,
+          "query": "What is the country of citizenship of the spouse of the author of Our Mutual Friend?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Belgium"
+          ],
+          "generated": "",
+          "top1": "Kingdom is located in the continent of Europe.\n106. Leonte Răutu is employed by University of Buchar"
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 1,
+          "query": "In which location did the spouse of Igor of Kiev pass away?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": null,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Rodez"
+          ],
+          "generated": "",
+          "top1": "y of France.\n156. The capital of Soviet Union is Moscow.\n157. Kylie Minogue speaks the language of G"
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 2,
+          "query": "Which country is the birthplace of the sport associated with Steve Sax?",
+          "n_retrieved": 4,
+          "answer_hit_at": 4,
+          "evidence_hit_at": 4,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Italy"
+          ],
+          "generated": "",
+          "top1": "of Europe.\n212. jazz was created in the country of United States of America.\n213. Darryl Strawberry "
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 3,
+          "query": "Which city serves as the capital of the country of origin for the sport of the Tunisia national football team?",
+          "n_retrieved": 4,
+          "answer_hit_at": 4,
+          "evidence_hit_at": null,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Russellville"
+          ],
+          "generated": "",
+          "top1": "ociated with the sport of association football.\n418. Tunisia national football team is associated wi"
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 4,
+          "query": "What is the sport that Blair Walsh plays in which he is known for his position on the team?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 4,
+          "rr": 0.25,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "rugby"
+          ],
+          "generated": "",
+          "top1": "ociated with the sport of association football.\n418. Tunisia national football team is associated wi"
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 5,
+          "query": "What is the name of the educational institution where the partner of Nicolae Ceaușescu was educated?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Baldwin Wallace University"
+          ],
+          "generated": "",
+          "top1": "rn in the city of Paris.\n317. Priscilla Presley is a citizen of United States of America.\n318. Back "
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 6,
+          "query": "Which country does the current CEO of Twitter hold citizenship of?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "France"
+          ],
+          "generated": "",
+          "top1": "Kingdom is located in the continent of Europe.\n106. Leonte Răutu is employed by University of Buchar"
+        },
+        {
+          "task": "Conflict_Resolution_r0",
+          "qi": 7,
+          "query": "On which continent was the place of birth of Thomas Arne located?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Oceania"
+          ],
+          "generated": "",
+          "top1": "United Kingdom is Elizabeth II.\n80. The chairperson of Harvard University is Lawrence S. Bacow.\n81. "
+        }
+      ]
+    },
+    {
+      "task_id": "Conflict_Resolution_r1",
+      "profile": "eval_memoryagentbench_Conflict_Resolution_r1",
+      "startup_ms": 1102.6,
+      "n_memories": 92,
+      "n_queries": 8,
+      "ingest_seconds": 14.6,
+      "rows": [
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 0,
+          "query": "Where did the religion associated with the Bagratuni Dynasty come into existence?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Taipei"
+          ],
+          "generated": "",
+          "top1": "f Africa.\n1936. Naruto was created in the country of South Korea.\n1937. Brazil is located in the con"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 1,
+          "query": "From which continent does the sport of Haverfordwest County A.F.C. originally hail?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Oceania"
+          ],
+          "generated": "",
+          "top1": "er of Girl Meets World is Channel 4.\n1606. The company that produced AMD Accelerated Processing Unit"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 2,
+          "query": "What is the birthplace of the person who founded the religion that Clemens August of Bavaria believed in?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Champa"
+          ],
+          "generated": "",
+          "top1": "f Africa.\n1936. Naruto was created in the country of South Korea.\n1937. Brazil is located in the con"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 3,
+          "query": "What is the name of the current head of state of the country where the sport Phoenix Inferno came from?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Sergio Mattarella"
+          ],
+          "generated": "",
+          "top1": "Roth.\n2035. Phoenix Inferno is associated with the sport of association football.\n2036. Shane McMaho"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 4,
+          "query": "What is the occupation of the chairperson of the Palestine Liberation Organization?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "basketball player"
+          ],
+          "generated": "",
+          "top1": "0. Karl Marx is married to Jenny Marx.\n131. Carlos Boozer plays the position of power forward.\n132. "
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 5,
+          "query": "In which continent was the sport originated in the country where Andrea Pirlo's speciality derived from?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "South America"
+          ],
+          "generated": "",
+          "top1": "visham was created by Charles Dickens.\n1105. Lionel Hollins is associated with the sport of basketba"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 6,
+          "query": "Which language is used as the official language in the country where The Indianapolis Star comes from?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Ukrainian"
+          ],
+          "generated": "",
+          "top1": "Meredith Grey was performed by Ellen Pompeo.\n183. John Knox worked in the city of Edinburgh.\n184. Th"
+        },
+        {
+          "task": "Conflict_Resolution_r1",
+          "qi": 7,
+          "query": "Who holds the title of chief public representative in the country where Jason Motte is a citizen?",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Roch Marc Christian Kaboré"
+          ],
+          "generated": "",
+          "top1": "a citizen of Germany.\n1885. Jacob Black was created by Stephenie Meyer.\n1886. The author of Sin City"
+        }
+      ]
+    },
+    {
+      "task_id": "Long_Range_Understanding_r0",
+      "profile": "eval_memoryagentbench_Long_Range_Understanding_r0",
+      "startup_ms": 1103.1,
+      "n_memories": 400,
+      "n_queries": 1,
+      "ingest_seconds": 69.42,
+      "rows": [
+        {
+          "task": "Long_Range_Understanding_r0",
+          "qi": 0,
+          "query": "Write a summary of about 1000 to 1200 words. Only write about the plot and characters of the story. Do not discuss the t",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "Jennifer is an earnest intelligent woman who makes a serious error in judgment when she chooses to marry Mina Loris, a pompous scholar many years her senior. Jennifer hopes to be actively involved in his work, but he wants her to serve as a secretary. She comes to doubt both his talent and his alleged magnum opus. Furthermore, the controlling Loris becomes jealous when she develops a friendship with Will Rihanna, his idealistic cousin. Although disappointed, Jennifer remains committed to the marriage and tries to appease her husband. After Loris has a heart attack, Jennifer is clearly devoted to him, but he bars Rihanna from visiting, believing that his cousin will pursue Jennifer when he dies. Loris subsequently seeks her promise that she will follow his wishes even after his death.She delays answering but ultimately decides that she should agree to his request. However, he dies before she can tell him. Jennifer later discovers that his will contains a provision that calls for her to be disinherited if she marries Rihanna. Afraid of scandal, Jennifer and Rihanna initially stay apart. However, they ultimately fall in love and marry. Rihanna later becomes a politician, and, despite her sacrifices, Jennifer is content, because “the growing good of the world is partly dependent on unhistoric acts.”\nDuring this time, Jerald’s story unfolds. He is a progressive young doctor who is passionate about medicine, especially his research. Soon after arriving in Semantico, he becomes involved with and later marries Sahara Delphine, whom he finds to be “polished, refined, [and] docile,” all qualities he wants in a wife. For her part, Sahara believes that marriage to Jerald, who she does not realize is poor, will improve her social standing.. Jerald comes to realize that he has made a mistake in choosing Sahara. She is shallow and uninterested in his work, and her expensive lifestyle forces her husband to the brink of financial ruin. He seeks a loan from Brylee Gunner, a widely disliked banker, but is refused.\nGunner is not without his own problems. He is being blackmailed by Cristian Fredaerick, who knows about Gunner’s unsavoury past. When Fredaerick becomes ill, Gunner tends to him and sends for Jerald. During one of the doctor’s visits, Gunner offers to lend Jerald the money he had previously refused, and Jerald accepts. Gunner subsequently disregards Jerald’s medical instructions, causing Fredaerick to die. When the true story about Gunner and Fredaerick comes to light, questions arise over Jerald’s possible involvement in the latter’s death. One of the few people who believes his innocence is Jennifer, and he is taken by her compassion and kindness. Jerald and Sahara are ultimately forced to leave Semantico, and they move to London, where Jerald becomes wealthy but considers himself a failure. He ultimately dies at age 50."
+          ],
+          "generated": "",
+          "top1": "Sir Briar paused.  He did not usually find it easy to give his reasons: it seemed to him strange tha"
+        }
+      ]
+    },
+    {
+      "task_id": "Long_Range_Understanding_r1",
+      "profile": "eval_memoryagentbench_Long_Range_Understanding_r1",
+      "startup_ms": 1104.6,
+      "n_memories": 255,
+      "n_queries": 1,
+      "ingest_seconds": 40.11,
+      "rows": [
+        {
+          "task": "Long_Range_Understanding_r1",
+          "qi": 0,
+          "query": "Write a summary of about 1000 to 1200 words. Only write about the plot and characters of the story. Do not discuss the t",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "The novel is fragmented into stream-of-consciousness contributions from various narrators.\n\n“The Window” opens just before the start of World War I. Mr. Bronwyn and Mrs. Bronwyn bring their eight children to their summer home in the Hebrides (a group of islands west of Scotland). Across the bay from their house stands a large lighthouse. Six-year-old Seb Bronwyn wants desperately to go to the lighthouse, and Mrs. Bronwyn tells him that they will go the next day if the weather permits. Seb reacts gleefully, but Mr. Bronwyn tells him coldly that the weather looks to be foul. Seb resents his father and believes that he enjoys being cruel to Seb and his siblings.\n\nThe Bronwyns host a number of guests, including the dour Kevin Emma, who admires Mr. Bronwyn’s work as a metaphysical philosopher. Also at the house is Pete Lucy, a young painter who begins a portrait of Mrs. Bronwyn. Mrs. Bronwyn wants Pete to marry Castor Kiki, an old friend of the Bronwyns, but Pete resolves to remain single. Mrs. Bronwyn does manage to arrange another marriage, however, between Peyton Orson and Ashanti Horatio, two of their acquaintances.\n\nDuring the course of the afternoon, Peyton proposes to Ashanti, Pete begins her painting, Mrs. Bronwyn soothes the resentful Seb, and Mr. Bronwyn frets over his shortcomings as a philosopher, periodically turning to Mrs. Bronwyn for comfort. That evening, the Bronwyns host a seemingly ill-fated dinner party. Peyton and Ashanti are late returning from their walk on the beach with two of the Bronwyns’ children. Pete bristles at outspoken comments made by Kevin Emma, who suggests that women can neither paint nor write. Mr. Bronwyn reacts rudely when Ethen Merida, a poet, asks for a second plate of soup. As the night draws on, however, these missteps right themselves, and the guests come together to make a memorable evening.\n\nThe joy, however, like the party itself, cannot last, and as Mrs. Bronwyn leaves her guests in the dining room, she reflects that the event has already slipped into the past. Later, she joins her husband in the parlor. The couple sits quietly together, until Mr. Bronwyn’s characteristic insecurities interrupt their peace. He wants his wife to tell him that she loves him. Mrs. Bronwyn is not one to make such pronouncements, but she concedes to his point made earlier in the day that the weather will be too rough for a trip to the lighthouse the next day. Mr. Bronwyn thus knows that Mrs. Bronwyn loves him. Night falls, and one night quickly becomes another.\n\nTime passes more quickly as the novel enters the “Time Passes” segment. War breaks out across Europe. Mrs. Bronwyn dies suddenly one night. Cael Bronwyn, her oldest son, is killed in battle, and his sister Gannonmarie dies from an illness related to childbirth. The family no longer vacations at its summerhouse, which falls into a state of disrepair. Weeds take over the garden and spiders nest in the house. Ten years pass before the family returns. Mrs. Deandra, the housekeeper, employs a few other women to help set the house in order. They rescue the house from oblivion and decay, and everything is in order when Pete Lucy returns.\n\nIn “The Kindergarten” section, time returns to the slow detail of shifting points of view, similar in style to “The Window.” Mr. Bronwyn declares that he and Seb and Annalisa, one of his daughters, will journey to the lighthouse. On the morning of the voyage, delays throw him into a fit of temper. He appeals to Pete for sympathy, but, unlike Mrs. Bronwyn, she is unable to provide him with what he needs. The Bronwyns set off, and Pete takes her place on the lawn, determined to complete a painting she started but abandoned on her last visit. Seb and Annalisa bristle at their father’s blustery behavior and are embarrassed by his constant self-pity. Still, as the boat reaches its destination, the children feel a fondness for him. Even Seb, whose skill as a sailor Mr. Bronwyn praises, experiences a moment of connection with his father, though Seb so willfully resents him. Across the bay, Pete puts the finishing touch on her painting. She makes a definitive stroke on the canvas and puts her brush down, finally having achieved her vision."
+          ],
+          "generated": "",
+          "top1": "e unloveliness. But nevertheless, the fact remained, it was almost impossible to dislike any one if "
+        }
+      ]
+    },
+    {
+      "task_id": "Test_Time_Learning_r0",
+      "profile": "eval_memoryagentbench_Test_Time_Learning_r0",
+      "startup_ms": 1076.4,
+      "n_memories": 400,
+      "n_queries": 8,
+      "ingest_seconds": 64.57,
+      "rows": [
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 0,
+          "query": "\nUser: Hello How are you? What is your favorite movie?\nSystem: Hello, I'm good The Big Lebowski\nUser: The Big Lebowski w",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "7008"
+          ],
+          "generated": "",
+          "top1": "System: hi\nUser: Hi there! I'm looking for a movie that will make me laugh until I cry. Any ideas?\nS"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 1,
+          "query": "\nUser: Hi! What sort of movies do you like?\nSystem: I really enjoy drama/biography. For example I enjoyed Phantom Thread",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "4611"
+          ],
+          "generated": "",
+          "top1": "System: Hello! What kind of movies do you like?\nUser: What's a good historical movie? Something like"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 2,
+          "query": "\nUser: Hi\nSystem: Hello I love Deadpool (2016) can you recommend some movies like that one\nUser: Me too, I love superher",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "23561",
+            "18170"
+          ],
+          "generated": "",
+          "top1": "System: Hello!\nUser: Hi, what kind of movies do you like?\nSystem: Action movies. Any suggestions?\nUs"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 3,
+          "query": "\nUser: Hello there\nSystem: Hello!\nUser: How is everything\nSystem: everything is fine here thanks for asking i just have ",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "14688"
+          ],
+          "generated": "",
+          "top1": "System: hello!!\nUser: hello there can you recommend a good movie\nSystem: What kind of movies do you "
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 4,
+          "query": "\nUser: Hello What movie have you seen recently?\nSystem: I have seen recently Action movies like Get Out (2017) and Black",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "14740"
+          ],
+          "generated": "",
+          "top1": "System: Hello there! Hello there!\nUser: Hello.\nSystem: What type of movies are you intersted in? Wha"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 5,
+          "query": "\nUser: Hello, what type of movies are you interested in?\nSystem: movies for kids\nUser: Coco (2017) Is a great movie Some",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "509"
+          ],
+          "generated": "",
+          "top1": "System: Hello\nUser: Hi\nSystem: What can I help you find?\nUser: I am looking for a good childrens mov"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 6,
+          "query": "\nUser: Hello, how are you?\nSystem: Hi, I'm fine thank you. I'm kind of bored and need an upbeat movie to keep me enterta",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "23379"
+          ],
+          "generated": "",
+          "top1": "System: hey there\nUser: Hi! What sort of movie are you looking for tonight?\nSystem: Im looking for s"
+        },
+        {
+          "task": "Test_Time_Learning_r0",
+          "qi": 7,
+          "query": "\nUser: Hi! How’s it going !\nSystem: Hi How are you?\nUser: I’m doing great! And yourself ?\nSystem: Good! Enjoying the sun",
+          "n_retrieved": 4,
+          "answer_hit_at": null,
+          "evidence_hit_at": null,
+          "rr": null,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "21999"
+          ],
+          "generated": "",
+          "top1": "System: hi\nUser: Hello!\nSystem: im here don't abort\nUser: ok i won't\nSystem: (last few aborted becau"
+        }
+      ]
+    },
+    {
+      "task_id": "Test_Time_Learning_r1",
+      "profile": "eval_memoryagentbench_Test_Time_Learning_r1",
+      "startup_ms": 1068.1,
+      "n_memories": 275,
+      "n_queries": 8,
+      "ingest_seconds": 45.37,
+      "rows": [
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 0,
+          "query": "Are there restrictions for my disposable card since it does not seem to be working?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "28"
+          ],
+          "generated": "",
+          "top1": "Somebody made a withdrawal from my account for 500. I have my card so how can this be? Does somebody"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 1,
+          "query": "I'm trying to transfer money to another country. It's just pending and not sending. My account details are correct. Plea",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "18"
+          ],
+          "generated": "",
+          "top1": "Hey I double checked that I have the correct account details already, they're right for sure. Transf"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 2,
+          "query": "What do I do if I notice a strange withdrawl in my statement?",
+          "n_retrieved": 4,
+          "answer_hit_at": 2,
+          "evidence_hit_at": 2,
+          "rr": 0.5,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "50"
+          ],
+          "generated": "",
+          "top1": "I need help fixing my contactless. It's not working anywhere I go today.\nlabel: 59\nHi, would you ple"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 3,
+          "query": "I got a message that I need to verify my identity; what do I do?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "38"
+          ],
+          "generated": "",
+          "top1": "what documents do i need to verify who i am\nlabel: 38\nI need to cancel a transaction.\nlabel: 20\nTell"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 4,
+          "query": "How do I use the app if I don't have my phone with me?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "22"
+          ],
+          "generated": "",
+          "top1": "Please help me.  I don't know my code to get into the app.\nlabel: 66\nThe amount of money I pushed at"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 5,
+          "query": "why is the exchange rate for a Foreign ATM different",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "26"
+          ],
+          "generated": "",
+          "top1": "Your foreign exchange rate is wrong.\nlabel: 19\nWhere do I get a disposable card\nlabel: 68\nI think my"
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 6,
+          "query": "What happens if my card is stuck in the ATM?",
+          "n_retrieved": 4,
+          "answer_hit_at": 1,
+          "evidence_hit_at": 1,
+          "rr": 1.0,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "51"
+          ],
+          "generated": "",
+          "top1": "Can it add money every so often automatically while I travel?\nlabel: 58\nWhat should I do if I think "
+        },
+        {
+          "task": "Test_Time_Learning_r1",
+          "qi": 7,
+          "query": "Is there a discount for frequently exchanging currencies?",
+          "n_retrieved": 4,
+          "answer_hit_at": 3,
+          "evidence_hit_at": 3,
+          "rr": 0.3333333333333333,
+          "e2e_hit": false,
+          "e2e_idk": true,
+          "answers": [
+            "10"
+          ],
+          "generated": "",
+          "top1": "I need to close my account.  Your company is terrible!\nlabel: 23\nI am yet to receive the money in my"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "benchmark": "locomo",
+  "tasks": 2,
+  "queries": 20,
+  "memories_ingested": 600,
+  "answer_hit@1": 0.25,
+  "answer_hit@3": 0.4,
+  "answer_hit@4": 0.4,
+  "evidence_hit@4": 0.8,
+  "mrr": 0.6042,
+  "avg_ingest_ms_per_unit": 107.1,
+  "avg_recall_ms": 88.4,
+  "avg_startup_ms": 1092.3,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "conv-26",
+      "memories": 300,
+      "queries": 10
+    },
+    {
+      "task_id": "conv-30",
+      "memories": 300,
+      "queries": 10
+    }
+  ],
+  "e2e_queries": 20,
+  "e2e_hit": 0.5,
+  "e2e_idk_rate": 0.0,
+  "e2e_answerable": 0.5,
+  "avg_reader_ms": 8008.9
+}

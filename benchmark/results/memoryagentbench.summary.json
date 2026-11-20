@@ -1,0 +1,61 @@
+{
+  "benchmark": "memoryagentbench",
+  "tasks": 8,
+  "queries": 50,
+  "memories_ingested": 2240,
+  "answer_hit@1": 0.16,
+  "answer_hit@3": 0.32,
+  "answer_hit@4": 0.36,
+  "evidence_hit@4": 0.3,
+  "mrr": 0.235,
+  "avg_ingest_ms_per_unit": 154.4,
+  "avg_recall_ms": 96.5,
+  "avg_startup_ms": 1091.5,
+  "client_stats": null,
+  "task_details": [
+    {
+      "task_id": "Accurate_Retrieval_r0",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Accurate_Retrieval_r1",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Conflict_Resolution_r0",
+      "memories": 18,
+      "queries": 8
+    },
+    {
+      "task_id": "Conflict_Resolution_r1",
+      "memories": 92,
+      "queries": 8
+    },
+    {
+      "task_id": "Long_Range_Understanding_r0",
+      "memories": 400,
+      "queries": 1
+    },
+    {
+      "task_id": "Long_Range_Understanding_r1",
+      "memories": 255,
+      "queries": 1
+    },
+    {
+      "task_id": "Test_Time_Learning_r0",
+      "memories": 400,
+      "queries": 8
+    },
+    {
+      "task_id": "Test_Time_Learning_r1",
+      "memories": 275,
+      "queries": 8
+    }
+  ],
+  "e2e_queries": 50,
+  "e2e_hit": 0.0,
+  "e2e_idk_rate": 1.0,
+  "e2e_answerable": 0.64
+}
