@@ -547,6 +547,13 @@ class IngestService:
             for candidate in sorted(root.rglob("*")):
                 if not candidate.is_file() or "builds" in candidate.parts:
                     continue
+                # Tool invocations update these operational records, including
+                # freeze/verify themselves. They are not build artifacts.
+                if label == "storage" and candidate.relative_to(root).as_posix() in {
+                    "audit.jsonl", "operations.sqlite3", "operations.sqlite3-wal",
+                    "operations.sqlite3-shm", "operations.sqlite3-journal",
+                }:
+                    continue
                 artifacts[f"{label}/{candidate.relative_to(root)}"] = self._file_hash(candidate)
         manifest = {
             "build_id": build_id,
@@ -908,6 +915,7 @@ class IngestService:
         if self._kb is None:
             raise CapabilityError("ingest", "KB surface is disabled")
         provider = self._kb.embedding
+        await self._kb.ensure_compatible(allow_corpus_change=True)
         store = self._kb.vector_store
         stale_ids: list[str] = []
         if replace_sources:
@@ -987,14 +995,18 @@ class IngestService:
 
         # Build chunks identical in shape to indexer's raw path.
         source = str(resolved)
+        source_aliases = {
+            source.replace("\\", "/"),
+            resolved.relative_to(self._profile_dir.resolve()).as_posix(),
+        }
 
         delete_ids = []
         for chunk_id, _text, metadata in await store.get_all_texts():
             recorded_sources = {
-                str(metadata.get("source") or ""),
-                str(metadata.get("source_file") or ""),
+                str(metadata.get("source") or "").replace("\\", "/"),
+                str(metadata.get("source_file") or "").replace("\\", "/"),
             }
-            if recorded_sources & {source, str(resolved)}:
+            if recorded_sources & source_aliases:
                 delete_ids.append(chunk_id)
 
         previous_version = getattr(self._kb.vector_store, "latest_version", None)
