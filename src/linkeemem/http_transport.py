@@ -73,7 +73,12 @@ class HttpTransport:
         try:
             if method == "POST":
                 return self._post(header_map, body, origin)
-            if method in {"GET", "DELETE"}:
+            if method == "GET":
+                # This synchronous bridge buffers responses and cannot serve an
+                # open-ended SSE stream. MCP clients use 405 to skip that stream.
+                return self._json(405, {"error": "standalone SSE is not supported"}, origin,
+                                  {"Allow": "POST, DELETE, OPTIONS"})
+            if method == "DELETE":
                 return self._forward(method, header_map, body, origin)
             return self._json(405, {"error": "method not allowed"}, origin)
         finally:

@@ -152,6 +152,54 @@ class HttpTransportTests(unittest.TestCase):
 
 
 class HttpServerTests(unittest.TestCase):
+    def test_mcp_socket_responses_have_one_content_length(self):
+        with tempfile_server() as (transport, _plane):
+            httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
+            httpd.transport = transport
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            connection = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+            try:
+                session = ""
+                for payload, expected_status in (
+                    (initialize("WorkBuddy"), 200),
+                    ({"jsonrpc": "2.0", "method": "notifications/initialized"}, 202),
+                    ({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, 200),
+                ):
+                    headers = {
+                        "Authorization": f"Bearer {TOKEN}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                    }
+                    if session:
+                        headers["Mcp-Session-Id"] = session
+                    connection.request("POST", "/mcp", json.dumps(payload), headers)
+                    response = connection.getresponse()
+                    body = response.read()
+                    self.assertEqual(response.status, expected_status, body)
+                    lengths = [value for key, value in response.getheaders() if key.lower() == "content-length"]
+                    self.assertEqual(lengths, [str(len(body))])
+                    self.assertIsNone(response.getheader("Transfer-Encoding"))
+                    if payload["method"] == "initialize":
+                        session = response.getheader("Mcp-Session-Id")
+                        self.assertTrue(session)
+                        connection.request("GET", "/mcp", headers={
+                            "Authorization": f"Bearer {TOKEN}",
+                            "Accept": "text/event-stream",
+                            "Mcp-Session-Id": session,
+                        })
+                        stream_response = connection.getresponse()
+                        stream_response.read()
+                        self.assertEqual(stream_response.status, 405)
+                        self.assertEqual(stream_response.getheader("Allow"), "POST, DELETE, OPTIONS")
+                    elif payload["method"] == "tools/list":
+                        self.assertTrue(json.loads(body)["result"]["tools"])
+            finally:
+                connection.close()
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
+
     def test_socket_health(self):
         with tempfile_server() as (transport, _plane):
             httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
