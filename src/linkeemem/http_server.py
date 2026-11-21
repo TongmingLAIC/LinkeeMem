@@ -49,6 +49,9 @@ class Handler(BaseHTTPRequestHandler):
         result = self.server.transport.handle(self.command, path, self.headers, body)
         self.send_response(result.status)
         for key, value in result.headers.items():
+            # The SDK response is buffered; this handler owns HTTP framing.
+            if key.lower() in {"content-length", "transfer-encoding"}:
+                continue
             self.send_header(key, value)
         self.send_header("Content-Length", str(len(result.body)))
         self.end_headers()
