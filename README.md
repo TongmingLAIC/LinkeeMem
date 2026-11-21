@@ -30,7 +30,11 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
-模型密钥放在 MCP 配置的环境变量里，不要写进仓库：
+将项目根目录的 `.env.example` 复制为 `.env`，填写部署配置。HTTP 和 stdio 入口启动时都会自动加载这个文件，不依赖启动工作目录。真实 `.env` 已被 Git 忽略，不要提交密钥。
+
+已有进程环境变量优先于 `.env`，包括空字符串。如果 MCP 配置的 `env` 中已有同名的默认值或空值，请移除这些项，让 `.env` 生效。修改配置后需要重启服务。
+
+经验生成模型的配置项：
 
 - `LINKEE_LLM_BASE_URL`
 - `LINKEE_LLM_API_KEY`
