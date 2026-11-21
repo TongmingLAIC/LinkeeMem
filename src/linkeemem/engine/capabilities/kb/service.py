@@ -55,11 +55,19 @@ class KBService:
         self.manifest_path = manifest_path
         self._manifest_base = manifest_base or {}
         self._compatibility_error: str | None = None
+        self._compatibility_field: str | None = None
+        self._stored_dimension: int | None = None
         if manifest_path and manifest_path.is_file():
             try:
                 actual = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self._stored_dimension = actual.get("dimension")
                 for key, expected in self._manifest_base.items():
+                    # Zero means the provider has not detected its dimension yet.
+                    # Validate it against a real response before querying/writing.
+                    if key == "dimension" and expected == 0:
+                        continue
                     if actual.get(key) != expected:
+                        self._compatibility_field = key
                         self._compatibility_error = (
                             f"index fingerprint mismatch for {key}: "
                             f"stored={actual.get(key)!r}, configured={expected!r}; run explicit reindex"
@@ -74,6 +82,27 @@ class KBService:
 
     # ------------------------------------------------------------ behaviour
 
+    async def ensure_compatible(
+        self, query: str = "embedding dimension check", *, allow_corpus_change: bool = False,
+    ) -> None:
+        # Explicit incremental ingestion updates the corpus manifest; reads
+        # must still reject unindexed on-disk changes.
+        if self._compatibility_error and not (
+            allow_corpus_change and self._compatibility_field == "corpus_hash"
+        ):
+            raise ConfigError(self._compatibility_error)
+        if self._stored_dimension is not None:
+            if self._stored_dimension == 0 and await self.vector_store.count() == 0:
+                return
+            dimension = int(self.embedding.dimension)
+            if not dimension:
+                dimension = len(await self.embedding.embed_query(query))
+            if dimension != self._stored_dimension:
+                raise ConfigError(
+                    f"index fingerprint mismatch for dimension: stored={self._stored_dimension!r}, "
+                    f"configured={dimension!r}; run explicit reindex"
+                )
+
     async def search(
         self,
         query: str,
@@ -81,8 +110,7 @@ class KBService:
         top_k: int | None = None,
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        if self._compatibility_error:
-            raise ConfigError(self._compatibility_error)
+        await self.ensure_compatible(query)
         k = top_k or self.retrieval_cfg.top_k
         chunks = await self.retriever.aretrieve(query, top_k=k, filters=filters)
         return [c.model_dump() for c in chunks]
@@ -133,6 +161,7 @@ class KBService:
                 for key in ("embedding_provider", "embedding_model", "dimension", "chunk_size", "chunk_overlap")
             }
             self._compatibility_error = None
+            self._stored_dimension = int(self.embedding.dimension)
         except Exception:
             if staging is not None and not activated:
                 discard = getattr(staging, "discard", None)
@@ -168,7 +197,9 @@ class KBService:
                 data_dir=self.data_dir,
                 embedding_provider=str(self._manifest_base.get("embedding_provider", self.embedding.name)),
                 embedding_model=str(self._manifest_base.get("embedding_model", "unknown")),
-                dimension=int(self.embedding.dimension),
+                # A deletion need not call the embedding API; retain the
+                # established dimension when this provider is still lazy.
+                dimension=int(self.embedding.dimension) or self._stored_dimension or 0,
                 chunk_size=self.retrieval_cfg.chunk_size,
                 chunk_overlap=self.retrieval_cfg.chunk_overlap,
             )
@@ -182,6 +213,7 @@ class KBService:
                 for key in ("embedding_provider", "embedding_model", "dimension", "chunk_size", "chunk_overlap", "corpus_hash")
             }
             self._compatibility_error = None
+            self._stored_dimension = manifest["dimension"]
         rebuild = getattr(self.retriever, "rebuild_lexical", None)
         if callable(rebuild):
             await rebuild()
@@ -204,8 +236,7 @@ class KBService:
     ) -> list[dict[str, Any]]:
         """Search the KB as of a specific LanceDB version.
         """
-        if self._compatibility_error:
-            raise ConfigError(self._compatibility_error)
+        await self.ensure_compatible(query)
         if self.vector_store.name != "lancedb":
             raise CapabilityError("kb", "search_at_version is only supported by the LanceDB vector store")
         # LanceDB versions are positive ints.

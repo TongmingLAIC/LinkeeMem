@@ -27,6 +27,21 @@ INSTRUCTIONS = (
 _INTERNAL_PREFIX = "lk_"
 
 _OBJECT = {"type": "object", "additionalProperties": False}
+_MESSAGES = {
+    "type": "array",
+    "minItems": 1,
+    "items": {
+        "type": "object",
+        "properties": {
+            "role": {"type": "string", "enum": ["user", "assistant", "tool", "toolResult"]},
+            "content": {"type": "string"},
+            "toolName": {"type": "string"},
+            "name": {"type": "string"},
+        },
+        "required": ["role", "content"],
+        "additionalProperties": False,
+    },
+}
 _LIBRARY = {
     "profile": {
         "type": "string",
@@ -162,7 +177,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "sessionKey": {"type": "string"},
                 "agentId": {"type": "string"},
-                "messages": {"type": "array"},
+                "messages": _MESSAGES,
             },
             "required": ["sessionKey", "messages"],
         },
@@ -175,7 +190,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "sessionKey": {"type": "string"},
                 "agentId": {"type": "string"},
-                "messages": {"type": "array"},
+                "messages": _MESSAGES,
             },
             "required": ["sessionKey", "messages"],
         },
