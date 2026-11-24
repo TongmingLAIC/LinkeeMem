@@ -238,6 +238,14 @@ class EngineHybridTests(unittest.TestCase):
         cls.http.server_close()
 
     def start(self, **env):
+        # Deployment .env credentials must not leak into a local test endpoint.
+        dotenv = mock.patch("linkeemem.paths.load_dotenv", return_value=False)
+        dotenv.start()
+        self.addCleanup(dotenv.stop)
+        from linkeemem.engine.config import Settings as EngineSettings
+        settings_env = mock.patch.dict(EngineSettings.model_config, {"env_file": None})
+        settings_env.start()
+        self.addCleanup(settings_env.stop)
         _EmbeddingHandler.requests = []
         _EmbeddingHandler.status = 200
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

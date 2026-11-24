@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from linkeemem.auth import load_gate
 from linkeemem.http_transport import MAX_BODY, HttpTransport, read_settings
+from linkeemem.paths import prepare_environment
 from linkeemem.server import build_app
 
 
@@ -51,6 +52,9 @@ class Handler(BaseHTTPRequestHandler):
         result = self.server.transport.handle(self.command, path, self.headers, body)
         self.send_response(result.status)
         for key, value in result.headers.items():
+            # The SDK response is buffered; this handler owns HTTP framing.
+            if key.lower() in {"content-length", "transfer-encoding"}:
+                continue
             self.send_header(key, value)
         self.send_header("Content-Length", str(len(result.body)))
         self.end_headers()
@@ -78,6 +82,7 @@ def serve(transport: HttpTransport, host: str, port: int) -> None:
 
 
 def main() -> None:
+    prepare_environment()
     try:
         host, port, token, origins = read_settings(os.environ)
         gate = load_gate(os.environ)

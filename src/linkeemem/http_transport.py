@@ -73,13 +73,16 @@ class HttpTransport:
         try:
             if method == "POST":
                 return self._post(header_map, body, origin)
+            # 本服务只回 JSON，不提供服务端推送流：同步桥会把整个响应缓冲完才返回，跑不了不结束的 SSE 流。
+            # GET 按规范回 405，客户端据此跳过推送流。不能转给协议桥：桥接层感知不到客户端断开，
+            # SDK 的 SSE 断开监听会空转占满事件循环。
+            if method == "GET":
+                headers_out = self._cors(origin)
+                headers_out["Allow"] = "POST, DELETE, OPTIONS"
+                return self._json(405, {"error": "standalone SSE is not supported"}, origin, headers_out)
             if method == "DELETE":
                 return self._forward(method, header_map, body, origin)
-            # 本服务只回 JSON，不提供服务端推送流，GET 按规范回 405。
-            # 不能交给协议桥：桥接层感知不到客户端断开，SDK 的 SSE 断开监听会空转占满事件循环。
-            headers_out = self._cors(origin)
-            headers_out["Allow"] = "POST, DELETE"
-            return self._json(405, {"error": "method not allowed"}, origin, headers_out)
+            return self._json(405, {"error": "method not allowed"}, origin)
         finally:
             current_auth.reset(auth_token)
             current_access.reset(access_token)
