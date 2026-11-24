@@ -73,9 +73,13 @@ class HttpTransport:
         try:
             if method == "POST":
                 return self._post(header_map, body, origin)
-            if method in {"GET", "DELETE"}:
+            if method == "DELETE":
                 return self._forward(method, header_map, body, origin)
-            return self._json(405, {"error": "method not allowed"}, origin)
+            # 本服务只回 JSON，不提供服务端推送流，GET 按规范回 405。
+            # 不能交给协议桥：桥接层感知不到客户端断开，SDK 的 SSE 断开监听会空转占满事件循环。
+            headers_out = self._cors(origin)
+            headers_out["Allow"] = "POST, DELETE"
+            return self._json(405, {"error": "method not allowed"}, origin, headers_out)
         finally:
             current_auth.reset(auth_token)
             current_access.reset(access_token)
@@ -112,6 +116,10 @@ class HttpTransport:
             return self._json(500, {"error": "internal error"}, origin)
         extra = self._cors(origin)
         for key, value in response_headers:
+            # 响应长度由外层按实际 body 统一设置；内层的 content-length 透传会形成重复头，
+            # Node/undici 系客户端（如 MCP TypeScript SDK）会以 CONTENT_LENGTH_MISMATCH 拒绝
+            if key.lower() == "content-length":
+                continue
             extra[_HEADER_NAMES.get(key.lower(), key)] = value
         return HttpResponse(status, extra, payload)
 
@@ -323,8 +331,18 @@ class _ProtocolBridge:
         response_headers: list[tuple[str, str]] = []
         chunks: list[bytes] = []
 
+        delivered = False
+
         async def receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": body, "more_body": False}
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            # 请求体只投递一次。之后再被调用，说明 SDK 在等客户端断开（http.disconnect）；
+            # 同步桥感知不到断开，只能挂起等待。每次都立刻返回会把事件循环空转占满。
+            import anyio
+
+            await anyio.sleep_forever()
 
         async def send(message: dict[str, Any]) -> None:
             nonlocal status

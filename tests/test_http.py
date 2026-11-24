@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -141,6 +142,37 @@ class HttpTransportTests(unittest.TestCase):
             )
             self.assertEqual(rejected.status, 400)
 
+    def test_get_mcp_answers_405_and_keeps_serving(self):
+        with tempfile_server() as (transport, _plane):
+            session = post(transport, initialize("WorkBuddy")).headers["Mcp-Session-Id"]
+            # Before the fix this call never returned and starved the event loop,
+            # so it runs in a thread and is bounded by a timeout.
+            outcome = {}
+
+            def get():
+                try:
+                    outcome["response"] = transport.handle(
+                        "GET",
+                        "/mcp",
+                        {"authorization": f"Bearer {TOKEN}", "accept": "text/event-stream", "mcp-session-id": session},
+                        b"",
+                    )
+                except BaseException as exc:
+                    outcome["error"] = exc
+
+            worker = threading.Thread(target=get, daemon=True)
+            worker.start()
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive(), "GET /mcp did not answer within 10 seconds")
+            if "error" in outcome:
+                raise outcome["error"]
+            self.assertEqual(outcome["response"].status, 405, decode(outcome["response"]))
+            self.assertEqual(outcome["response"].headers["Allow"], "POST, DELETE")
+            later = post(transport, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, session=session)
+            self.assertEqual(later.status, 200, decode(later))
+            fresh = post(transport, initialize("OpenClaw"))
+            self.assertEqual(fresh.status, 200, decode(fresh))
+
     def test_settings_reject_a_short_token(self):
         with self.assertRaises(ValueError):
             read_settings({"LINKEE_MCP_TOKEN": "short"})
@@ -170,6 +202,42 @@ class HttpServerTests(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
                 thread.join(timeout=5)
+
+    def test_socket_sends_a_single_content_length(self):
+        with tempfile_server() as (transport, _plane):
+            httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
+            httpd.transport = transport
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                raw = json.dumps(initialize("WorkBuddy")).encode("utf-8")
+                request = b"\r\n".join(
+                    [
+                        b"POST /mcp HTTP/1.1",
+                        b"Host: 127.0.0.1",
+                        b"Content-Type: application/json",
+                        b"Accept: application/json, text/event-stream",
+                        b"Authorization: Bearer " + TOKEN.encode("ascii"),
+                        b"Content-Length: " + str(len(raw)).encode("ascii"),
+                        b"Connection: close",
+                        b"",
+                        raw,
+                    ]
+                )
+                head = b""
+                with socket.create_connection(httpd.server_address, timeout=5) as client:
+                    client.sendall(request)
+                    while b"\r\n\r\n" not in head:
+                        chunk = client.recv(4096)
+                        self.assertTrue(chunk, "connection closed before the response headers arrived")
+                        head += chunk
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=5)
+        lengths = [line for line in head.split(b"\r\n")[1:] if line.lower().startswith(b"content-length")]
+        # Two Content-Length fields make Node's fetch reject the whole response.
+        self.assertEqual(len(lengths), 1, lengths)
 
     def test_socket_keeps_the_query_string(self):
         seen = []
