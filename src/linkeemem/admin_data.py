@@ -78,6 +78,43 @@ def approve_experience(workspace: str, item_id: str) -> dict[str, Any]:
         connection.close()
 
 
+def list_memories(workspace: str, limit: int = 200) -> list[dict[str, Any]]:
+    """团队库里最近的有效记忆，只读，给管理平台区分团队层和个人层。"""
+    database = memory_database(workspace)
+    if not database.exists():
+        return []
+    connection = sqlite3.connect(database)
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, kind, content, metadata, created_at
+            FROM memory_v2
+            WHERE status = 'active'
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 1000)),),
+        ).fetchall()
+    finally:
+        connection.close()
+    items = []
+    for item_id, kind, content, raw_meta, created_at in rows:
+        metadata = _object(raw_meta)
+        items.append(
+            {
+                "id": item_id,
+                "kind": str(kind or "fact"),
+                "layer": str(metadata.get("layer") or "member"),
+                "person": str(metadata.get("person") or metadata.get("agent") or ""),
+                "agent": str(metadata.get("agent") or ""),
+                "status": str(metadata.get("status") or ""),
+                "excerpt": str(content or "").replace("\n", " ")[:240],
+                "createdAt": created_at,
+            }
+        )
+    return items
+
+
 def _object(raw: str | None) -> dict[str, Any]:
     try:
         value = json.loads(raw or "{}")

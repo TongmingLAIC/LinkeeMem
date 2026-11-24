@@ -152,6 +152,16 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/memories" and method == "GET":
+            from linkeemem.admin_data import list_memories
+
+            workspace = str((query or {}).get("workspace", [""])[0]).strip()
+            raw_limit = str((query or {}).get("limit", ["200"])[0]).strip()
+            try:
+                items = list_memories(workspace, int(raw_limit) if raw_limit.isdigit() else 200)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, {"workspace": workspace, "items": items}, origin)
         if route == "/admin/experiences/approve" and method == "POST":
             from linkeemem.admin_data import approve_experience
 

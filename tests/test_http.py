@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from linkeemem.http_server import Handler, LinKeeHTTPServer
-from linkeemem.http_transport import HttpTransport, read_settings
+from linkeemem.http_transport import HttpResponse, HttpTransport, read_settings
 from test_linkeemem import build
 
 TOKEN = "test-token-0123456789"
@@ -170,6 +170,31 @@ class HttpServerTests(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
                 thread.join(timeout=5)
+
+    def test_socket_keeps_the_query_string(self):
+        seen = []
+
+        class Recorder:
+            def handle(self, method, path, headers, body):
+                seen.append(path)
+                return HttpResponse(200, {"Content-Type": "application/json"}, b"{}")
+
+        httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
+        httpd.transport = Recorder()
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+            connection.request("GET", "/admin/experiences?workspace=alpha")
+            connection.getresponse().read()
+            connection.request("GET", "/health")
+            connection.getresponse().read()
+            connection.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(seen, ["/admin/experiences?workspace=alpha", "/health"])
 
 
 class tempfile_server:

@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linkeemem.admin_data import approve_experience, list_experiences
+from linkeemem.admin_data import approve_experience, list_experiences, list_memories
 from linkeemem.auth import AccessStore, current_access, current_auth, generate_keypair, load_gate, sign_rs256
 from linkeemem.http_transport import HttpTransport, read_settings
 from test_linkeemem import build
@@ -320,8 +320,14 @@ class ExperienceApprovalTests(unittest.TestCase):
                 finally:
                     connection.close()
                 self.assertEqual(list_experiences("alpha")[0]["status"], "pending")
+                self.assertEqual(list_memories("alpha")[0]["layer"], "member")
                 self.assertEqual(approve_experience("alpha", "exp-1")["layer"], "team")
                 self.assertEqual(list_experiences("alpha")[0]["status"], "approved")
+                listed = list_memories("alpha")
+                self.assertEqual((listed[0]["id"], listed[0]["layer"], listed[0]["person"]), ("exp-1", "team", "zhangsan"))
+                self.assertEqual(list_memories("nobody"), [])
+                with self.assertRaises(ValueError):
+                    list_memories("..")
             finally:
                 if previous is None:
                     os.environ.pop("LINKEE_DATA_ROOT", None)

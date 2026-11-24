@@ -45,7 +45,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
         else:
             body = b""
-        path = urlsplit(self.path).path
+        # 查询串要一起交给 transport：/admin/experiences?workspace=... 靠它取团队名。
+        parts = urlsplit(self.path)
+        path = f"{parts.path}?{parts.query}" if parts.query else parts.path
         result = self.server.transport.handle(self.command, path, self.headers, body)
         self.send_response(result.status)
         for key, value in result.headers.items():
