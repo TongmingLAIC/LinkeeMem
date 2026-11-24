@@ -124,7 +124,7 @@ def build_memory_tools(
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["preference", "decision", "workflow", "summary", "skill", "fact"],
+                        "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
                         "default": "fact",
                     },
                     "profile": {"type": "string", "description": "Override the active profile."},

@@ -34,6 +34,12 @@ class EngineMemoryWriteTests(unittest.TestCase):
     def call(self, name, arguments):
         return self.app.call_tool(name, arguments, "engine-test")
 
+    def test_experience_kind_reaches_the_store(self):
+        # 经验生成最后一步按 kind=experience 写入；存储引擎的工具校验曾漏掉这一类。
+        saved = self.call("memory_save", {"content": "签发令牌前先检测记忆服务连接", "kind": "experience", "person": "张三"})
+        self.assertTrue(saved["id"])
+        self.assertEqual(self.call("memory_get", {"id": saved["id"]})["item"]["kind"], "experience")
+
     def test_rewrite_after_hard_delete_is_stored(self):
         first = self.call("memory_save", {"content": "王五每周三下午健身", "person": "王五"})
         self.call("memory_forget", {"id": first["id"], "hard": True})
