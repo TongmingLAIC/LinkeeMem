@@ -184,17 +184,29 @@ mem.example.com {
 - 按人授权：打开团队令牌后，每个人能看的范围（团队记忆、本人的、被授权看的）同样在库里先过滤。别人新写的记忆不会把本人的挤出结果，`top_k` 数的也都是这个人能看到的。
 - 经验转正：评测通过的经验进入团队记忆后，所有人都能召回，按 `layer=team` 也能查到。
 
-#### 配置向量服务
+#### 配置向量模型
 
-任何兼容 OpenAI `/v1/embeddings` 接口的服务都可以，例如 OpenAI、硅基流动、智谱，或本地部署的 TEI、Ollama。在 MCP 配置的环境变量里填：
+向量这一路默认关闭。三种选法，在 MCP 配置的环境变量里填，改完重启服务：
 
-- `LINKEE__EMBEDDING__API_BASE`：服务地址，例如 `https://api.siliconflow.cn/v1`。不填就不启用向量。
+| 想要 | 怎么配 | 特点 |
+|---|---|---|
+| 不用向量（默认） | 什么都不填 | 只按关键词召回，没有额外开销 |
+| 用向量服务 | `LINKEE__EMBEDDING__API_BASE`、`API_KEY`、`MODEL` | 模型选择多，不占本机 CPU；要能访问服务，多数要密钥 |
+| 用本地模型 | `LINKEE__EMBEDDING__PROVIDER=local_onnx` 和 `LINKEE__EMBEDDING__MODEL=模型目录` | 不联网、不用密钥；首次调用要等 1 到 3 秒加载模型，之后常驻内存 |
+
+**向量服务**：任何兼容 OpenAI `/v1/embeddings` 接口的服务都可以，例如 OpenAI、硅基流动、智谱，或本地部署的 TEI、Ollama。
+
+- `LINKEE__EMBEDDING__API_BASE`：服务地址，例如 `https://api.siliconflow.cn/v1`。
 - `LINKEE__EMBEDDING__API_KEY`：密钥。本地服务不需要可以不填。
 - `LINKEE__EMBEDDING__MODEL`：模型名。中文建议 `BAAI/bge-m3` 或 `BAAI/bge-large-zh-v1.5`。
 
+**本地模型**：`LINKEE__EMBEDDING__MODEL` 填一个目录，里面放 `model.onnx`（或 `model_quantized.onnx`）和 `tokenizer.json`，例如从 Hugging Face 下载的 BGE、MiniLM 的 ONNX 版本。模型要支持中文，换了说法的中文句子才分得出来。用到的 onnxruntime 和 tokenizers 随 chromadb 一起安装，不用另外装。模型在服务进程里用 CPU 计算，知识库检索也用它。模型目录放在仓库之外，不要提交。
+
 记忆的向量只认这几项，不会借用 `LINKEE_LLM_*` 的地址和密钥。
 
-- 写入不被拖住：记忆先存下，再请求向量。请求失败或超过 `LINKEE_MEMORY_EMBED_TIMEOUT` 秒（默认 5）时，这条记忆照样保存、照样能按关键词找到，只是暂时没有向量。召回时的向量请求同样受这个时限约束。
+- 配错了不影响使用：目录不存在、缺文件或名字拼错时，日志里记一条原因（`memory_embedding_unavailable` 或 `memory_embedding_unknown_provider`），记忆照常按关键词召回，改好配置重启即可。
+- 确认有没有开：`python scripts/backfill_memory_vectors.py --status`，开了会显示模型名和已有向量的条数，没开会提示怎么配置。
+- 写入不被拖住：记忆先存下，再算向量。失败或超过 `LINKEE_MEMORY_EMBED_TIMEOUT` 秒（默认 5）时，这条记忆照样保存、照样能按关键词找到，只是暂时没有向量。召回时同样受这个时限约束。
 - 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `python scripts/backfill_memory_vectors.py` 补上（环境变量与 MCP 配置相同）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
 - 规模：向量在库里逐条比对，1 万条记忆约 0.2 秒，适合几万条以内。
 
