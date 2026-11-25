@@ -83,12 +83,14 @@ class EngineTimingTests(unittest.TestCase):
                     app.evolution.store.close()
             text = path.read_text(encoding="utf-8")
             rows = [json.loads(line) for line in text.splitlines()]
-            saves = [row for row in rows if row["tool"] == "memory_save"]
+            # Storage-layer events (report_event) share the file; call rows carry "tool".
+            calls = [row for row in rows if "tool" in row]
+            saves = [row for row in calls if row["tool"] == "memory_save"]
             self.assertTrue(saves)
             self.assertTrue(saves[-1]["ok"])
             self.assertEqual(saves[-1]["surface"], "memory")
             self.assertTrue({"setup", "operation", "assemble", "call", "close"} <= set(saves[-1]["phases_ms"]))
-            failed = [row for row in rows if row["tool"] == "no_such_tool"]
+            failed = [row for row in calls if row["tool"] == "no_such_tool"]
             self.assertEqual(failed[-1]["error"], "ValueError")
             self.assertFalse(failed[-1]["ok"])
             self.assertNotIn("秘密内容", text)

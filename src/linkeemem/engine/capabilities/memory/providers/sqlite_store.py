@@ -51,6 +51,7 @@ from linkeemem.engine.capabilities.memory.search_text import (
     index_terms,
     query_terms,
 )
+from linkeemem.engine.timing import report_event
 
 _log = get_logger("memory.sqlite")
 
@@ -205,6 +206,15 @@ class SQLiteMemoryStore:
         return conn
 
     def _init_schema(self) -> None:
+        started = time.perf_counter()
+        try:
+            self._init_schema_inner()
+        finally:
+            # Every tool call opens a fresh store, so a schema pass that
+            # touches many rows shows up as steady write slowdown.
+            report_event("store_schema_open", (time.perf_counter() - started) * 1000)
+
+    def _init_schema_inner(self) -> None:
         with closing(self._conn()) as conn, conn:
             conn.executescript(
                 """
@@ -276,6 +286,15 @@ class SQLiteMemoryStore:
                 conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
         if "occurred_at" not in columns:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN occurred_at REAL")
+        # The backfill scans below re-run on every store open (a fresh plane is
+        # built per tool call), so they must stay cheap on large databases:
+        # these partial indexes keep them O(log n) once every legacy row is
+        # filled, because new writes always populate both columns and the
+        # indexes stay empty.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_occurred_null "
+            "ON memory_v2(id) WHERE occurred_at IS NULL"
+        )
         for item_id, meta_json, created in conn.execute(
             "SELECT id, metadata, created_at FROM memory_v2 WHERE occurred_at IS NULL"
         ).fetchall():
@@ -295,6 +314,12 @@ class SQLiteMemoryStore:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_experience_layer "
             "ON memory_v2(layer) WHERE kind='experience'"
+        )
+        # Same reason as idx_mem2_occurred_null above: the pending-terms scan
+        # re-runs on every open, and the index keeps it off the table rows.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_terms_null "
+            "ON memory_v2(id) WHERE terms IS NULL"
         )
         # Fill derived columns before the FTS triggers exist, so the index is
         # built once from final values instead of updated row by row.
@@ -471,6 +496,87 @@ class SQLiteMemoryStore:
                     for item_id, vec in pairs
                 ],
             )
+
+    async def save_many(
+        self,
+        rows: Sequence[tuple[str, Kind, dict[str, Any] | None]],
+        *,
+        scope: Scope = "profile",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> list[str]:
+        """Save many memories in one transaction and one embedding call.
+
+        Rows are (content, kind, metadata) tuples sharing scope, profile and
+        session. Embedding providers batch internally (LocalOnnx runs ~32
+        texts per session), so one embed_texts call over all contents turns
+        a per-save constant into an amortised one; if it fails or times out,
+        every row stays keyword-only, exactly like a single save.
+        """
+        if scope == "profile" and not profile:
+            raise CapabilityError("memory", "scope='profile' requires profile= argument")
+        if scope == "session" and not session_id:
+            raise CapabilityError("memory", "scope='session' requires session_id= argument")
+
+        item_ids = [uuid.uuid4().hex for _ in rows]
+        ts = time.time()
+        payload = []
+        for item_id, (content, kind, metadata) in zip(item_ids, rows):
+            meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+            person, layer = _owner(metadata or {})
+            payload.append(
+                (
+                    item_id,
+                    scope,
+                    profile if scope == "profile" else None,
+                    session_id if scope == "session" else None,
+                    kind,
+                    "active",
+                    content,
+                    meta_json,
+                    None,
+                    ts,
+                    ts,
+                    person,
+                    layer,
+                    content_key(content),
+                    index_terms(content),
+                    _occurred(metadata or {}, ts),
+                )
+            )
+
+        def _run() -> None:
+            with closing(self._conn()) as conn, conn:
+                conn.executemany(
+                    "INSERT INTO memory_v2 ("
+                    "id, scope, profile, session_id, kind, status, content, metadata, "
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)",
+                    payload,
+                )
+
+        await asyncio.to_thread(_run)
+        await self._add_vectors(list(zip(item_ids, [row[0] for row in rows])))
+        return item_ids
+
+    async def _add_vectors(self, items: list[tuple[str, str]]) -> bool:
+        """Embed saved memories in one call; on failure keep them keyword-only for a later backfill."""
+        embeddable = [(item_id, content) for item_id, content in items if content.strip()]
+        if self._embedding is None or not embeddable:
+            return False
+        try:
+            # Providers embed ~32 texts per internal batch, so the single-save
+            # timeout is scaled by how many batches this call needs.
+            batches = max(1, (len(embeddable) + 31) // 32)
+            vectors = await asyncio.wait_for(
+                self._embedding.embed_texts([content for _, content in embeddable]),
+                embed_timeout() * batches,
+            )
+        except Exception as exc:  # noqa: BLE001 - any provider failure leaves the memories keyword-only
+            _log.warning("memory_vector_batch_skipped", extra={"rows": len(embeddable), "err": type(exc).__name__})
+            return False
+        await asyncio.to_thread(self._put_vectors, [(item_id, vec) for (item_id, _), vec in zip(embeddable, vectors)])
+        return True
 
     # ------------------------------------------------------------- vectors
 
