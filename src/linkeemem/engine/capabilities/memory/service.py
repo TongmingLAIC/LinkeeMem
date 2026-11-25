@@ -84,6 +84,32 @@ class MemoryService:
             metadata=metadata,
         )
 
+    async def save_many(
+        self,
+        rows: Sequence[tuple[str, Kind, dict[str, Any] | None]],
+        *,
+        scope: Scope = "profile",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> list[str]:
+        """Bulk save: one transaction and one embedding call for all rows."""
+        effective_profile = profile or (self._default_profile if scope == "profile" else None)
+        save_many = getattr(self.long_term, "save_many", None)
+        if callable(save_many):
+            return await save_many(rows, scope=scope, profile=effective_profile, session_id=session_id)
+        # Backends without a native bulk path fall back to per-row saves.
+        return [
+            await self.save(
+                content,
+                scope=scope,
+                profile=effective_profile,
+                session_id=session_id,
+                kind=kind,
+                metadata=metadata,
+            )
+            for content, kind, metadata in rows
+        ]
+
     async def recall(
         self,
         query: str,

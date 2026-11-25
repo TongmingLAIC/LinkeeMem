@@ -61,6 +61,32 @@ def build_memory_tools(
         )
         return {"id": item_id, "scope": scope, "kind": kind}
 
+    async def _save_batch(
+        items: list[dict[str, Any]] | None = None,
+        scope: str = "profile",
+        kind: str = "fact",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> dict:
+        ctx_profile, ctx_session = _ctx()
+        effective_profile = profile or ctx_profile if scope == "profile" else profile
+        effective_session = session_id or ctx_session if scope == "session" else session_id
+        rows: list[tuple[str, str, dict | None]] = []
+        for entry in items or []:
+            content = str(entry.get("content") or "").strip()
+            if not content:
+                continue  # the public layer already skips and counts these
+            item_kind = str(entry.get("kind") or kind)
+            metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else None
+            rows.append((content, item_kind, metadata))
+        ids = await memory.save_many(
+            rows,  # type: ignore[arg-type]
+            scope=scope,  # type: ignore[arg-type]
+            profile=effective_profile,
+            session_id=effective_session,
+        )
+        return {"ids": ids, "count": len(ids), "scope": scope}
+
     async def _recall(
         query: str,
         top_k: int = 8,
@@ -142,6 +168,55 @@ def build_memory_tools(
                 "required": ["content"],
             },
             handler=_save,
+            metadata={"group": "memory", "surface": "memory", "access": "write"},
+        ),
+        ToolSpec(
+            name="memory_save_batch",
+            description=(
+                "Persist many memories in one call: one transaction and one "
+                "embedding pass instead of one per memory. Use for bulk ingest "
+                "(importing history, seeding a library); one-off writes should "
+                "still use memory_save, which also handles supersedes and is "
+                "what agents normally need. Items share scope/profile/session; "
+                "each item is {content, kind?, metadata?}. No exact-duplicate "
+                "suppression happens here — check with memory_recall first when "
+                "duplicates matter."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string", "description": "What to remember."},
+                                "kind": {
+                                    "type": "string",
+                                    "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
+                                },
+                                "metadata": {"type": "object", "additionalProperties": True},
+                            },
+                            "required": ["content"],
+                        },
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["global", "profile", "session"],
+                        "default": "profile",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
+                        "default": "fact",
+                        "description": "Default kind for items that don't carry their own.",
+                    },
+                    "profile": {"type": "string", "description": "Override the active profile."},
+                    "session_id": {"type": "string", "description": "Override the active session."},
+                },
+                "required": ["items"],
+            },
+            handler=_save_batch,
             metadata={"group": "memory", "surface": "memory", "access": "write"},
         ),
         ToolSpec(

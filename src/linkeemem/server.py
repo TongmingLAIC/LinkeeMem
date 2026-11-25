@@ -20,6 +20,7 @@ from linkeemem.evolution.llm import ChatClient
 from linkeemem.evolution.pipeline import EvolutionService, normalize_messages
 from linkeemem.evolution.store import EvolutionStore
 from linkeemem.memory_port import (
+    MAX_BATCH_ITEMS,
     MAX_TOP_K,
     DataPlane,
     EnginePlane,
@@ -99,6 +100,51 @@ TOOLS: dict[str, dict[str, Any]] = {
                 },
             },
             "required": ["content"],
+        },
+    },
+    "memory_save_batch": {
+        "name": "memory_save_batch",
+        "description": (
+            "批量写入共享记忆，一次最多 200 条：一次事务、一次向量化，比逐条 memory_save 快得多，"
+            "适合导入历史记录、批量入库。items 每条是 {content, kind?, metadata?}；"
+            "scope、person、layer、occurredAt 对所有条目生效，kind 是没写 kind 的条目的默认值。"
+            "不做查重也不支持 supersedes：内容可能重复时先自己 memory_recall 查一遍，"
+            "要推翻旧记录用逐条 memory_save。超长 content 截到 4000 字，空条目跳过并计入 skipped，"
+            "超出 200 条的部分不写入，这些修正都会在返回里说明。"
+        ),
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "kind": {
+                                "type": "string",
+                                "enum": ["fact", "preference", "decision", "workflow", "summary", "experience", "skill"],
+                            },
+                            "metadata": {"type": "object"},
+                        },
+                        "required": ["content"],
+                    },
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["fact", "preference", "decision", "workflow", "summary", "experience", "skill"],
+                },
+                "scope": {"type": "string", "enum": ["global", "profile", "session"]},
+                "sessionKey": {"type": "string"},
+                "agent": {"type": "string"},
+                "person": {"type": "string"},
+                "layer": {"type": "string", "enum": ["member", "team"]},
+                "occurredAt": {
+                    "type": "string",
+                    "description": "这批事情的发生时间，ISO 8601。不传等于写入时间。",
+                },
+            },
+            "required": ["items"],
         },
     },
     "memory_import_conversation": {
@@ -468,6 +514,59 @@ class Server:
                 supersedes=str(arguments.get("supersedes") or ""),
                 occurred_at=arguments.get("occurredAt") or "",
             )
+        if name == "memory_save_batch":
+            auth = current_auth.get()
+            if auth is not None:
+                arguments = stamp_save(auth, arguments)
+            raw = arguments.get("items")
+            if not isinstance(raw, list) or not raw:
+                raise ValueError("缺少 items")
+            # Lenient parameter handling, same as top_k: clamp instead of failing.
+            notes: list[str] = []
+            skipped = 0
+            if len(raw) > MAX_BATCH_ITEMS:
+                overflow = len(raw) - MAX_BATCH_ITEMS
+                skipped += overflow
+                notes.append(f"一次最多 {MAX_BATCH_ITEMS} 条，多出的 {overflow} 条未写入")
+                raw = raw[:MAX_BATCH_ITEMS]
+            items: list[dict[str, Any]] = []
+            for index, entry in enumerate(raw):
+                if not isinstance(entry, dict):
+                    skipped += 1
+                    continue
+                content = str(entry.get("content") or "").strip()
+                if not content:
+                    skipped += 1
+                    continue
+                if len(content) > 4000:
+                    notes.append(f"第 {index + 1} 条 content 截断到 4000 字")
+                    content = content[:4000]
+                item: dict[str, Any] = {"content": content}
+                if isinstance(entry.get("kind"), str) and entry["kind"]:
+                    item["kind"] = entry["kind"]
+                if isinstance(entry.get("metadata"), dict):
+                    item["metadata"] = entry["metadata"]
+                items.append(item)
+            if not items:
+                raise ValueError("items 里没有可写入的内容")
+            session_key = str(arguments.get("sessionKey") or "")
+            if session_key:
+                for item in items:
+                    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                    item["metadata"] = {**metadata, "sessionKey": session_key}
+            result = self.memory.save_records(
+                items=items,
+                kind=str(arguments.get("kind") or "fact"),
+                scope=str(arguments.get("scope") or "profile"),
+                session_id=session_key,
+                person=str(arguments.get("person") or ""),
+                layer=str(arguments.get("layer") or "member"),
+                occurred_at=arguments.get("occurredAt") or "",
+            )
+            result["skipped"] = skipped
+            if notes:
+                result["note"] = "；".join(notes)
+            return result
         if name == "memory_import_conversation":
             auth = current_auth.get()
             if auth is not None:
