@@ -1,7 +1,8 @@
-"""memory_recall 的 top_k：上限、不是可用数字时的处理，以及 hasMore。"""
+"""memory_recall 的 top_k：上限、不合规格时的处理，以及 hasMore。"""
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -28,6 +29,10 @@ def recalled(server, **arguments):
     return call(server, "memory_recall", {"query": "发布", **arguments})["result"]["structuredContent"]
 
 
+def rollup(server, **arguments):
+    return server.call_tool("memory_rollup", {"query": "发布", **arguments})
+
+
 class TopKTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -46,19 +51,61 @@ class TopKTests(unittest.TestCase):
     def store_arguments(self):
         return [arguments for name, arguments in self.plane.calls if name == "lk_memory_recall"][-1]
 
-    def test_top_k_that_is_not_a_usable_number_is_refused(self):
-        for bad in ["5", 3.5, 0, -5, MAX_TOP_K + 1, True]:
-            with self.subTest(top_k=bad), self.assertRaises(ValueError):
-                self.server.call_tool("memory_recall", {"query": "发布", "top_k": bad})
-        # Through the MCP entrance it comes back as an error result, not as another number of memories.
-        answer = call(self.server, "memory_recall", {"query": "发布", "top_k": "5"})["result"]
-        self.assertTrue(answer["isError"])
-        self.assertIn("top_k 必须是 1 到 100 的整数", answer["content"][0]["text"])
+    def test_the_answer_names_the_top_k_that_was_used(self):
+        self.assertEqual(recalled(self.server, top_k=12)["topK"], 12)
+        self.assertEqual(recalled(self.server)["topK"], 8)
+        self.assertEqual(recalled(self.server, top_k=None)["topK"], 8)
+        # Said only when something was changed.
+        self.assertNotIn("note", recalled(self.server, top_k=12))
+        self.assertNotIn("note", recalled(self.server))
 
-    def test_top_k_left_out_or_null_means_eight(self):
-        default = recalled(self.server)
-        self.assertEqual((default["count"], default["hasMore"]), (8, True))
-        self.assertEqual(recalled(self.server, top_k=None)["count"], 8)
+    def test_a_top_k_above_the_ceiling_is_brought_down_and_said_so(self):
+        self.save(80, start=SAVED)
+        for sent in (MAX_TOP_K + 1, 500, 10_000, "500", 2.5e2):
+            with self.subTest(top_k=sent):
+                answer = recalled(self.server, top_k=sent)
+                self.assertEqual((answer["topK"], answer["count"], answer["hasMore"]), (MAX_TOP_K, MAX_TOP_K, True))
+                self.assertIn(f"top_k={json.dumps(sent)} 超过上限，已按 {MAX_TOP_K} 条处理", answer["note"])
+
+    def test_a_top_k_below_one_is_brought_up_to_one_and_said_so(self):
+        for sent in (0, -5, 0.4, "-3"):
+            with self.subTest(top_k=sent):
+                answer = recalled(self.server, top_k=sent)
+                self.assertEqual((answer["topK"], answer["count"], answer["hasMore"]), (1, 1, True))
+                self.assertIn(f"top_k={json.dumps(sent)} 小于 1，已按 1 条处理", answer["note"])
+
+    def test_a_fractional_top_k_is_cut_to_the_whole_number_and_said_so(self):
+        answer = recalled(self.server, top_k=3.5)
+        self.assertEqual((answer["topK"], answer["count"]), (3, 3))
+        self.assertEqual(answer["note"], "top_k=3.5 不是整数，已按 3 条处理")
+
+    def test_a_number_written_as_text_is_read(self):
+        for sent, used in (("5", 5), (" 7 ", 7), ("3.0", 3)):
+            with self.subTest(top_k=sent):
+                answer = recalled(self.server, top_k=sent)
+                self.assertEqual((answer["topK"], answer["count"]), (used, used))
+                self.assertNotIn("note", answer)
+
+    def test_a_top_k_that_is_not_a_number_falls_back_to_the_default_and_says_so(self):
+        for sent in (True, False, "abc", "", " ", [5], {"n": 5}):
+            with self.subTest(top_k=sent):
+                answer = recalled(self.server, top_k=sent)
+                self.assertEqual((answer["topK"], answer["count"]), (8, 8))
+                self.assertIn(f"top_k={json.dumps(sent)} 不是数字，已按默认的 8 条处理", answer["note"])
+
+    def test_no_top_k_ever_fails_the_call(self):
+        # Through the MCP entrance every case above is an ordinary answer, never an error result.
+        for sent, used in ((500, 100), (-5, 1), (3.5, 3), ("abc", 8), (True, 8), ([], 8), (None, 8)):
+            with self.subTest(top_k=sent):
+                answer = call(self.server, "memory_recall", {"query": "发布", "top_k": sent})["result"]
+                self.assertFalse(answer.get("isError"), answer)
+                self.assertEqual(answer["structuredContent"]["topK"], used)
+
+    def test_the_ceiling_is_one_hundred(self):
+        self.assertEqual(MAX_TOP_K, 100)
+        self.save(80, start=SAVED)
+        at_ceiling = recalled(self.server, top_k=MAX_TOP_K)
+        self.assertEqual((at_ceiling["count"], at_ceiling["hasMore"], "note" in at_ceiling), (MAX_TOP_K, True, False))
 
     def test_has_more_when_matching_memories_are_left_out(self):
         cut = recalled(self.server, top_k=3)
@@ -70,12 +117,6 @@ class TopKTests(unittest.TestCase):
         room = recalled(self.server, top_k=MAX_TOP_K)
         self.assertEqual((room["count"], room["hasMore"]), (SAVED, False))
 
-    def test_the_ceiling_is_one_hundred(self):
-        self.assertEqual(MAX_TOP_K, 100)
-        self.save(80, start=SAVED)
-        at_ceiling = recalled(self.server, top_k=MAX_TOP_K)
-        self.assertEqual((at_ceiling["count"], at_ceiling["hasMore"]), (MAX_TOP_K, True))
-
     def test_the_store_is_never_asked_for_more_than_the_ceiling(self):
         page = self.server.memory.recall_query(query="发布", top_k=500)
         self.assertEqual((self.store_arguments()["top_k"], len(page.hits), page.has_more), (MAX_TOP_K, SAVED, False))
@@ -85,12 +126,17 @@ class TopKTests(unittest.TestCase):
             schema = next(tool for tool in self.server.tool_definitions() if tool["name"] == name)
             self.assertEqual(schema["inputSchema"]["properties"]["top_k"]["maximum"], MAX_TOP_K)
 
-    def test_rollup_checks_top_k_the_same_way(self):
-        for bad in ["20", 0, MAX_TOP_K + 1]:
-            with self.subTest(top_k=bad), self.assertRaises(ValueError):
-                self.server.call_tool("memory_rollup", {"query": "发布", "top_k": bad})
-        self.assertEqual(self.server.call_tool("memory_rollup", {"query": "发布"})["count"], 20)
-        self.assertEqual(self.server.call_tool("memory_rollup", {"query": "发布", "top_k": MAX_TOP_K})["count"], SAVED)
+    def test_rollup_reads_top_k_the_same_way(self):
+        default = rollup(self.server)
+        self.assertEqual((default["count"], default["topK"], "note" in default), (20, 20, False))
+        cut = rollup(self.server, top_k=500)
+        self.assertEqual((cut["count"], cut["topK"]), (SAVED, MAX_TOP_K))
+        self.assertIn("超过上限", cut["note"])
+        everything = rollup(self.server, top_k=MAX_TOP_K)
+        self.assertEqual((everything["count"], everything["topK"]), (SAVED, MAX_TOP_K))
+        unusable = rollup(self.server, top_k="abc")
+        self.assertEqual((unusable["count"], unusable["topK"]), (20, 20))
+        self.assertIn("不是数字", unusable["note"])
 
 
 class RecordingMemory:

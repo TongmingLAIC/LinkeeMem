@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import math
 from typing import Any
 
 from linkeemem.auth import (
@@ -145,7 +146,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，最多 100）。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
+        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -154,7 +155,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_TOP_K,
-                    "description": "最多返回几条，1 到 100 之间的整数，默认 8。",
+                    "description": "最多返回几条，1 到 100 之间的整数，默认 8。超出范围的会收到范围内，不是数字时用默认值，调用不会因此失败。返回里的 topK 是实际使用的条数，调整过时另带 note 说明。",
                 },
                 "layer": {"type": "string", "enum": ["member", "team"]},
                 "person": {"type": "string"},
@@ -183,7 +184,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_TOP_K,
-                    "description": "最多收集几条个人记忆，1 到 100 之间的整数，默认 20。",
+                    "description": "最多收集几条个人记忆，1 到 100 之间的整数，默认 20。处理方式同 memory_recall 的 top_k：超出范围的收到范围内，不是数字时用默认值。",
                 },
             },
             "required": ["query"],
@@ -487,7 +488,7 @@ class Server:
             query = str(arguments.get("query") or "").strip()
             if not query:
                 raise ValueError("缺少 query")
-            top_k = _top_k(arguments, 8)
+            top_k, note = _top_k(arguments, 8)
             scope_filter = arguments.get("scope_filter")
             layer = str(arguments.get("layer") or "").strip() or None
             store = current_access.get()
@@ -496,7 +497,7 @@ class Server:
             if auth is not None:
                 allowed = visible_to(auth, store) if store is not None else None
                 if allowed is None:
-                    return {"profile": self.memory.profile, "count": 0, "results": [], "hasMore": False}
+                    return _recall_answer(self.memory.profile, [], False, top_k, note)
             page = self.memory.recall_query(
                 query=query,
                 top_k=top_k,
@@ -509,13 +510,17 @@ class Server:
             if auth is not None:
                 # The store already dropped what this reader may not see; this only guards against a slip there.
                 hits = [hit for hit in hits if can_see(hit, auth, store)]
-            return {"profile": self.memory.profile, "count": len(hits), "results": hits, "hasMore": has_more}
+            return _recall_answer(self.memory.profile, hits, has_more, top_k, note)
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:
                 raise ValueError("缺少 query")
-            top_k = _top_k(arguments, 20)
-            return self.memory.rollup(query=query, top_k=top_k)
+            top_k, note = _top_k(arguments, 20)
+            collected = self.memory.rollup(query=query, top_k=top_k)
+            collected["topK"] = top_k
+            if note:
+                collected["note"] = note
+            return collected
         if name == "memory_rollup_commit":
             output = arguments.get("output")
             text = json.dumps(output, ensure_ascii=False) if isinstance(output, dict) else str(output or "").strip()
@@ -621,16 +626,50 @@ def _library_name(value: Any) -> str:
     return name
 
 
-def _top_k(arguments: dict[str, Any], default: int) -> int:
-    """top_k as given, or the default when it is left out. Anything else is refused, not replaced:
-    a caller that asks for "5" or 500 and quietly gets another number cannot tell."""
+def _top_k(arguments: dict[str, Any], default: int) -> tuple[int, str]:
+    """The top_k to use, and a sentence about it when that is not what the caller sent.
+
+    Nothing about top_k fails the call. A number out of range is brought into range, a number
+    written in some other way is read, and what cannot be read falls back to the default.
+    The caller is told, so it is never left with another number without knowing.
+    """
     raw = arguments.get("top_k")
     if raw is None:
-        return default
+        return default, ""
+    shown = json.dumps(raw, ensure_ascii=False)
+    number: float | None = None
     # bool is a subclass of int; true is not a number of memories.
-    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_TOP_K:
-        raise ValueError(f"top_k 必须是 1 到 {MAX_TOP_K} 的整数")
-    return raw
+    if not isinstance(raw, bool):
+        if isinstance(raw, (int, float)):
+            number = float(raw)
+        elif isinstance(raw, str) and raw.strip():
+            try:
+                number = float(raw.strip())
+            except ValueError:
+                number = None
+    if number is None or not math.isfinite(number):
+        return default, f"top_k={shown} 不是数字，已按默认的 {default} 条处理"
+    value = int(number)
+    if value < 1:
+        return 1, f"top_k={shown} 小于 1，已按 1 条处理"
+    if value > MAX_TOP_K:
+        return MAX_TOP_K, f"top_k={shown} 超过上限，已按 {MAX_TOP_K} 条处理"
+    if number != value:
+        return value, f"top_k={shown} 不是整数，已按 {value} 条处理"
+    return value, ""
+
+
+def _recall_answer(profile: str, hits: list[dict[str, Any]], has_more: bool, top_k: int, note: str) -> dict[str, Any]:
+    answer: dict[str, Any] = {
+        "profile": profile,
+        "count": len(hits),
+        "results": hits,
+        "hasMore": has_more,
+        "topK": top_k,
+    }
+    if note:
+        answer["note"] = note
+    return answer
 
 
 def _material_text(name: str, arguments: dict[str, Any]) -> str:
