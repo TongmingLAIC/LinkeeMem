@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
-from linkeemem.engine.capabilities.embedding import build_embedding
+from linkeemem.engine.capabilities.embedding import LOCAL_PROVIDERS, build_embedding
 from linkeemem.engine.config import Settings
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryStore, TextModelClient
@@ -196,8 +196,10 @@ def build_memory_service(
         # Per-profile default file.
         kwargs["db_path"] = str(settings.data.storage_dir / "memory.db")
 
-    # Embedding (optional — recall still works lexically without it)
-    has_creds = bool(settings.embedding.api_key or settings.llm.api_key)
+    # Embedding (optional — recall still works lexically without it).
+    # Local providers run a model in-process and need no credentials.
+    needs_key = settings.embedding.provider not in LOCAL_PROVIDERS
+    has_creds = not needs_key or bool(settings.embedding.api_key or settings.llm.api_key)
     if auto_embedding and embedding is None and settings.memory.long_term_enabled and has_creds:
         try:
             embedding = build_embedding(settings.embedding, fallback_llm=settings.llm)

@@ -28,7 +28,11 @@ async def run(args: argparse.Namespace) -> int:
     settings = load_settings(args.profile)
     embedding = build_memory_embedding(settings.embedding)
     if embedding is None:
-        print("未配置向量模型：请先设置 LINKEE__EMBEDDING__API_BASE 和 LINKEE__EMBEDDING__MODEL。", file=sys.stderr)
+        print(
+            "未配置向量模型：请设置 LINKEE__EMBEDDING__API_BASE 和 LINKEE__EMBEDDING__MODEL（兼容 OpenAI 的向量服务），"
+            "或 LINKEE__EMBEDDING__PROVIDER=local_onnx 和 LINKEE__EMBEDDING__MODEL=模型目录（本地模型）。",
+            file=sys.stderr,
+        )
         return 2
     store = build_memory_service(settings, embedding=embedding, auto_embedding=False).long_term
     try:
