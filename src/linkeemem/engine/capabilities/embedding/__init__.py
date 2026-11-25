@@ -1,5 +1,5 @@
 """Embedding providers. Concrete classes land in `providers/`."""
 
-from .factory import build_embedding
+from .factory import LOCAL_PROVIDERS, build_embedding
 
-__all__ = ["build_embedding"]
+__all__ = ["LOCAL_PROVIDERS", "build_embedding"]
