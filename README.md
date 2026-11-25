@@ -12,12 +12,44 @@
 
 ## 安装
 
-需要 Python 3.11 或更高版本。Windows、macOS、Linux 使用同一套代码。
+推荐用 uv 管理 Python 和依赖。项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`，`scripts/` 下的启动脚本会自动使用它。Windows、macOS、Linux 使用同一套代码。
 
-Windows：
+### 安装 uv
+
+首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装。已安装 uv 时可以跳过此步骤。
+
+WSL、Linux 或 macOS：
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+Windows PowerShell：
 
 ```powershell
-cd LinKeeMem
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv --version
+```
+
+安装后重新打开终端，让安装器配置的 PATH 生效。
+
+### 安装依赖
+
+进入自己克隆的项目目录，按锁文件安装（Bash 和 PowerShell 写法相同）：
+
+```bash
+cd /path/to/LinkeeMem
+uv sync --locked
+uv pip check
+```
+
+请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
+
+不用 uv 时，也可以用 Python 3.11 或更高版本自己建虚拟环境。Windows：
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
 ```
@@ -25,10 +57,13 @@ python -m venv .venv
 macOS 和 Linux：
 
 ```bash
-cd LinKeeMem
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
+
+下文的 `uv run --locked python ...` 在这种情况下换成 `.venv` 里的 `python`。
+
+### 配置
 
 将项目根目录的 `.env.example` 复制为 `.env`，填写部署配置。HTTP 和 stdio 入口启动时都会自动加载这个文件，不依赖启动工作目录。真实 `.env` 已被 Git 忽略，不要提交密钥。
 
@@ -42,54 +77,29 @@ python3 -m venv .venv
 
 这三项留空时，记忆的读写仍然可用。经验生成把提示词交回当前智能体，由它自己的模型完成。三项都填上之后，服务在进程里自己请求模型，并在空闲后后台沉淀。
 
-在当前机器上生成配置。Windows 用虚拟环境里的 `python`，macOS 和 Linux 用 `.venv/bin/python`：
+在当前机器上生成 MCP 配置：
 
 ```bash
-python scripts/render_mcp_config.py
+uv run --locked python scripts/render_mcp_config.py
 ```
 
 生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。
 
-## WSL 中使用 uv 配置环境
-
-项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`。
-
-首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装：
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-uv --version
-```
-
-进入自己克隆的项目目录后，安装或重新同步依赖：
-
-```bash
-cd /path/to/LinkeeMem
-uv sync --locked
-uv pip check
-```
-
-请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
-
 ### 启动
 
-配置好环境后，在 WSL Bash 中进入项目目录，直接启动 HTTP 服务：
-
-```bash
-cd /path/to/LinkeeMem
-uv run --locked python scripts/run_http.py
-```
-
-默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
-
-本地 stdio MCP 使用以下命令，由 MCP 客户端启动并通过标准输入输出通信：
+本地 stdio MCP 由 MCP 客户端按上面的配置启动，通过标准输入输出通信，不需要手动运行。在终端里手动执行时，进程会等待协议消息，不会打开网页：
 
 ```bash
 uv run --locked python scripts/run_mcp.py
 ```
 
-终端执行 stdio 命令时，进程会等待协议消息，不会打开网页。
+HTTP 服务在项目目录直接启动：
+
+```bash
+uv run --locked python scripts/run_http.py
+```
+
+默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
 
 ## 接入
 
@@ -131,6 +141,8 @@ mem.example.com {
 支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器实际使用的令牌。令牌使用服务端环境变量或令牌文件中的值，放在每个开发者自己的 MCP 配置里，不要写进仓库。
 
 上面这一把令牌就是正常的 MCP 接入。本地 stdio 和云端 HTTP 都这样用，接入方读写同一份库，不经过管理平台。团队管理是企业增强：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。
+
+管理平台是单独的 LinkeeMemAdmin 仓库。它启动后在自己的 `data/keys/public.pem` 生成公钥，把这个路径填进 `LINKEE_AUTH_PUBLIC_KEY_FILE`，再在它控制台的「记忆服务连接」页填这里的地址和 `LINKEE_ADMIN_TOKEN`。团队、成员、令牌签发和待评测经验都在管理平台上操作，详见它的 README。
 
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
@@ -186,7 +198,7 @@ mem.example.com {
 
 #### 配置向量服务
 
-任何兼容 OpenAI `/v1/embeddings` 接口的服务都可以，例如 OpenAI、硅基流动、智谱，或本地部署的 TEI、Ollama。在 MCP 配置的环境变量里填：
+任何兼容 OpenAI `/v1/embeddings` 接口的服务都可以，例如 OpenAI、硅基流动、智谱，或本地部署的 TEI、Ollama。在 `.env` 里填（`.env.example` 里已有这几项，去掉注释即可；MCP 配置的 `env` 里有同名项时以它为准）：
 
 - `LINKEE__EMBEDDING__API_BASE`：服务地址，例如 `https://api.siliconflow.cn/v1`。不填就不启用向量。
 - `LINKEE__EMBEDDING__API_KEY`：密钥。本地服务不需要可以不填。
@@ -195,7 +207,7 @@ mem.example.com {
 记忆的向量只认这几项，不会借用 `LINKEE_LLM_*` 的地址和密钥。
 
 - 写入不被拖住：记忆先存下，再请求向量。请求失败或超过 `LINKEE_MEMORY_EMBED_TIMEOUT` 秒（默认 5）时，这条记忆照样保存、照样能按关键词找到，只是暂时没有向量。召回时的向量请求同样受这个时限约束。
-- 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `python scripts/backfill_memory_vectors.py` 补上（环境变量与 MCP 配置相同）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
+- 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `uv run --locked python scripts/backfill_memory_vectors.py` 补上（同样读取 `.env`）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
 - 规模：向量在库里逐条比对，1 万条记忆约 0.2 秒，适合几万条以内。
 
 旧库首次启动时自动补列、建索引、建向量表，不需要手动迁移。所用 SQLite 不带 FTS5 时，关键词一路退回逐条比对，结果相同，只是记忆多了会慢。
@@ -219,7 +231,7 @@ python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # �
 
 ## 交给别人
 
-把整个 `LinKeeMem` 目录打包。不要带 `.venv/` 和 `data/`。对方按上面的安装步骤在自己的机器上创建虚拟环境，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
+把整个 `LinKeeMem` 目录打包。不要带 `.venv/`、`data/` 和 `.env`：`.env` 里有模型密钥和令牌，`data/` 里有记忆和 `data/http/mcp_token`。对方按上面的安装步骤在自己的机器上安装依赖，从 `.env.example` 复制出自己的 `.env`，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
 
 ## 验证
 
