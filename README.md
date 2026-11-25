@@ -4,11 +4,25 @@
 
 这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体不用把背景再讲一遍。
 
+## 快速上手
+
+已装好 uv 时（没装见下方「安装 uv」），在项目目录执行：
+
+```bash
+uv sync --locked
+cp .env.example .env          # Windows PowerShell：Copy-Item .env.example .env
+uv run --locked python scripts/render_mcp_config.py
+```
+
+然后把生成的 `integrations/mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置，把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录，重启智能体。不填模型和向量配置也能读写记忆。细节见下文。
+
+目录：[共享方式](#共享方式) · [安装](#安装) · [接入](#接入) · [云端](#云端) · [记忆里有什么](#记忆里有什么) · [备份与重置](#备份与重置) · [交给别人](#交给别人) · [验证](#验证)
+
 ## 共享方式
 
 默认 `LINKEE_PROFILE=shared`。智能体的名字只写在每条记忆的 `agent` 字段上，召回时不过滤。
 
-同一台机器上的多个智能体要共享，就必须启动同一个 LinKeeMem 目录。各装一份、各写各的 `data/`，彼此看不到。
+同一台机器上的多个智能体要共享，就必须启动同一个 LinKeeMem 项目目录。各装一份、各写各的 `data/`，彼此看不到。
 
 ## 安装
 
@@ -40,7 +54,7 @@ uv --version
 进入自己克隆的项目目录，按锁文件安装（Bash 和 PowerShell 写法相同）：
 
 ```bash
-cd /path/to/LinkeeMem
+cd /path/to/LinKeeMem
 uv sync --locked
 uv pip check
 ```
@@ -148,7 +162,7 @@ mem.example.com {
 
 ## 记忆里有什么
 
-五块都在同一份 `data/memory` 里，默认 profile 是 `shared`：
+五块都在同一份 `data/memory` 里，默认 profile 是 `shared`。开了团队令牌后，每个团队各用一份，下表的 `storage/shared/` 换成 `storage/<团队标识>/`：
 
 | 内容 | 写入 | 检索 | 位置 |
 | --- | --- | --- | --- |
@@ -229,11 +243,11 @@ mem.example.com {
 `scripts/data_admin.py` 处理记忆库（`LINKEE_DATA_ROOT`）和经验库（`SKILL_EVOLUTION_DATA_DIR`），不碰 `data/http` 下的令牌：
 
 ```bash
-python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
-python scripts/data_admin.py list
-python scripts/data_admin.py restore data/backups/<目录> --yes
-python scripts/data_admin.py reset --yes                   # 清空
-python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
+uv run --locked python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
+uv run --locked python scripts/data_admin.py list
+uv run --locked python scripts/data_admin.py restore data/backups/<目录> --yes
+uv run --locked python scripts/data_admin.py reset --yes                   # 清空
+uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
 ```
 
 - `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
@@ -248,28 +262,11 @@ python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # �
 ## 验证
 
 ```bash
-python -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 这组测试不访问模型。其中 `tests/test_recall_regression.py` 是一组固定的中文召回用例，改了召回逻辑后它失败，说明用户看到的结果变了。
 
-### 压测
-
-`scripts/stress_memory.py` 在临时目录里跑，不碰 `data/`：
-
-```bash
-python scripts/stress_memory.py long --ops 6000      # 单进程连续写、查、删，按每 500 次报告耗时，看会不会越用越慢
-python scripts/stress_memory.py procs --procs 8 --writes 100   # 多个进程同时写同一个库，报告出错、丢失和最慢一次
-```
-
-### 排查变慢
-
-每次存储调用都会计时，分成 `setup`（读取配置和工具列表）、`operation`（打开或关闭操作）、`assemble`（装配存储）、`call`（执行）、`close`（关闭存储）几个阶段。超过 `LINKEE_SLOW_MS`（默认 1000 毫秒）的调用会在标准错误打印一行 `[linkeemem slow]`。设置 `LINKEE_TIMING_FILE` 后，每次调用都追加一行 JSON 到这个文件，可以事后统计哪个阶段随数据量增长。记录里只有工具名、返回条数和耗时，不含记忆内容。
-
-### 升级 MCP SDK
-
-本地 stdio 和远程 `/mcp` 使用同一套 MCP SDK 适配逻辑，支持 `2026-07-28` 和旧版握手客户端。远程客户端的 `Accept` 应同时包含 `application/json` 和 `text/event-stream`，普通工具调用返回 JSON。
-
-升级时，先在 `pyproject.toml` 更新 `mcp` 的固定版本，再重新安装项目并运行验证命令。发布前，用新版和旧版客户端验证工具列表、记忆写入与召回，并检查远程 Bearer 鉴权和调用者归属。若 SDK 的 Python 接口发生变化，在 `src/linkeemem/mcp_adapter.py` 调整接口映射。若需回滚，恢复上一个已验证的 SDK 版本并重新安装。若升级同时修改了适配代码，部署上一个已验证的项目版本。
+压测、排查变慢和升级 MCP SDK 见 [docs/开发与排查.md](docs/开发与排查.md)。
 
 仓库内部分组件采用 Apache-2.0，许可证文件随目录提供。
