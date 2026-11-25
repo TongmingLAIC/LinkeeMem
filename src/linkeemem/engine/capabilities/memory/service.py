@@ -96,6 +96,8 @@ class MemoryService:
         include_archived: bool = False,
         person: str | None = None,
         layer: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
         exact: bool = False,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
@@ -117,6 +119,8 @@ class MemoryService:
             include_archived=include_archived,
             person=person,
             layer=layer,
+            member_persons=member_persons,
+            include_team=include_team,
             exact=exact,
         )
         return [h.model_dump() for h in hits]

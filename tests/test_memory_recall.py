@@ -105,6 +105,43 @@ class StoreRecallTests(unittest.TestCase):
         team = self.recall("项目发布", top_k=3, layer="team")
         self.assertEqual([hit.content for hit in team], ["项目 B 的发布决定"])
 
+    def test_visibility_scope_runs_before_top_k(self):
+        for i in range(25):
+            self.save(f"项目 {i} 的发布决定", person="张三")
+        for i in range(25):
+            self.save(f"项目 {i} 的发布决定", person="李四")
+        team = self.save("项目组的发布决定", person="王五", layer="team")
+        # 李四's memories are newer. Taken first, they would leave no place for 张三's.
+        mine = self.recall("项目发布", top_k=20, member_persons=["张三"], include_team=True)
+        self.assertEqual(len(mine), 20)
+        self.assertNotIn("李四", {hit.metadata["person"] for hit in mine})
+        everything = self.recall("项目发布", top_k=60, member_persons=["张三"], include_team=True)
+        self.assertEqual(len(everything), 26)
+        self.assertIn(team, [hit.id for hit in everything])
+        personal = self.recall("项目发布", top_k=60, member_persons=["张三"])
+        self.assertEqual((len(personal), {hit.metadata["person"] for hit in personal}), (25, {"张三"}))
+        self.assertEqual(self.recall("项目发布", top_k=60, member_persons=[]), [])
+        only_team = self.recall("项目发布", top_k=60, member_persons=[], include_team=True)
+        self.assertEqual([hit.id for hit in only_team], [team])
+        both = self.recall("项目发布", top_k=120, member_persons=["张三", "李四"], include_team=True)
+        self.assertEqual(len(both), 51)
+        still_mine = self.recall("项目发布", top_k=60, member_persons=["张三", "李四"], person="张三", layer="member")
+        self.assertEqual(len(still_mine), 25)
+
+    def test_layer_approved_in_metadata_is_copied_to_the_column(self):
+        # Approving an experience used to rewrite only the metadata.
+        item_id = self.save("部署前先检查环境", person="李四", kind="experience")
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute(
+                "UPDATE memory_v2 SET metadata=? WHERE id=?",
+                (json.dumps({"person": "李四", "layer": "team", "status": "approved"}), item_id),
+            )
+        reopened = SQLiteMemoryStore(db_path=self.path)
+        team = run(reopened.recall("检查环境", profile="shared", layer="team"))
+        self.assertEqual([hit.id for hit in team], [item_id])
+        mine = run(reopened.recall("检查环境", profile="shared", member_persons=["张三"], include_team=True))
+        self.assertEqual([hit.id for hit in mine], [item_id])
+
     def test_more_complete_matches_rank_first(self):
         self.save("发布")
         self.save("发布前先跑数据库迁移")

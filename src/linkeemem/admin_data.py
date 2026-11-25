@@ -68,8 +68,9 @@ def approve_experience(workspace: str, item_id: str) -> dict[str, Any]:
         metadata = _object(row[0])
         metadata["status"] = "approved"
         metadata["layer"] = "team"
+        # The engine filters by the layer column, so it has to move with the metadata.
         connection.execute(
-            "UPDATE memory_v2 SET metadata = ?, updated_at = ? WHERE id = ?",
+            "UPDATE memory_v2 SET metadata = ?, layer = 'team', updated_at = ? WHERE id = ?",
             (json.dumps(metadata, ensure_ascii=False), time.time(), item_id),
         )
         connection.commit()

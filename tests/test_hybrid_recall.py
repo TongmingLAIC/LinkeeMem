@@ -126,6 +126,14 @@ class StoreHybridTests(unittest.TestCase):
         hits = self.recall("爱喝什么茶", person="张三", layer="member")
         self.assertEqual([hit.id for hit in hits], [mine])
 
+    def test_visibility_scope_applies_to_vector_results(self):
+        # 张三's memory is found by meaning only and loses to 李四's newer ones when they compete.
+        mine = self.save("张三周末去运动")
+        for i in range(60):
+            self.save(f"李四每周三都去健身房锻炼 {i}", person="李四")
+        hits = self.recall("平时怎么锻炼", top_k=3, member_persons=["张三"])
+        self.assertEqual([hit.id for hit in hits], [mine])
+
     def test_top_k_counts_fused_results(self):
         for i in range(12):
             self.save(f"第 {i} 次版本上线")

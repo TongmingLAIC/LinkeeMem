@@ -171,6 +171,11 @@ class AccessStore:
         with self._lock:
             return (workspace, reader, subject) in self._grants
 
+    def readable(self, workspace: str, reader: str) -> list[str]:
+        """People in ``workspace`` whose personal memories ``reader`` may read."""
+        with self._lock:
+            return sorted(subject for owner, who, subject in self._grants if owner == workspace and who == reader)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             self._prune()
@@ -331,6 +336,25 @@ def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     if layer == "member" and person == auth.person:
         return True
     return layer == "member" and bool(person) and store.can_read(auth.workspace, auth.person, person)
+
+
+def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
+    """Recall filters for the store that match can_see(); None when nothing may be seen.
+
+    Handing these to the store lets it drop what the reader may not see before
+    it ranks and cuts to top_k. Filtering afterwards would let other people's
+    newer memories push the reader's own out of the result.
+    """
+    if auth.role == "admin":
+        return {}
+    if auth.role == "team_bot":
+        return {"include_team": True}
+    if auth.role != "member":
+        return None
+    return {
+        "include_team": True,
+        "member_persons": [auth.person, *store.readable(auth.workspace, auth.person)],
+    }
 
 
 def can_forget(record: dict[str, Any] | None, auth: AuthContext) -> bool:

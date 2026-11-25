@@ -17,10 +17,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from linkeemem.admin_data import approve_experience, list_experiences, list_memories
 from linkeemem.auth import AccessStore, current_access, current_auth, generate_keypair, load_gate, sign_rs256
 from linkeemem.http_transport import HttpTransport, read_settings
-from test_linkeemem import build
+from test_linkeemem import FakePlane, build
 
 TOKEN = "test-token-0123456789"
 ADMIN = "admin-token-0123456789"
+
+
+class ScopePlane(FakePlane):
+    """Plays the store's part for recall: keep what the reader may see, then the newest top_k of those."""
+
+    def call(self, name, arguments):
+        if name != "lk_memory_recall":
+            return super().call(name, arguments)
+        self.calls.append((name, dict(arguments)))
+        people = arguments.get("member_persons")
+        hits = [
+            item for item in self.saved
+            if (arguments.get("include_team") and item["metadata"].get("layer") == "team")
+            or (people is not None and item["metadata"].get("person") in people)
+        ]
+        return {"results": hits[-arguments["top_k"]:]}
 
 
 def claims(person, workspace="alpha", role="member", ttl=3600, scopes=None):
@@ -142,6 +158,68 @@ class AuthTests(unittest.TestCase):
                 seen_beta = [item["content"] for item in call(server, "memory_recall", {"query": "团队"})["result"]["structuredContent"]["results"]]
                 self.assertIn("另一个团队", seen_beta)
                 self.assertNotIn("只属于张三", seen_beta)
+            finally:
+                current_auth.set(None)
+                current_access.set(None)
+                server.evolution.store.close()
+
+    def _recall_arguments(self, plane):
+        return [arguments for name, arguments in plane.calls if name == "lk_memory_recall"][-1]
+
+    def test_recall_keeps_the_readers_own_memories_when_others_wrote_more(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ScopePlane())
+            try:
+                self._as("zhangsan", self.store)
+                call(server, "memory_save", {"content": "张三的一"})
+                call(server, "memory_save", {"content": "张三的二"})
+                self._as("lisi", self.store)
+                for i in range(30):
+                    call(server, "memory_save", {"content": f"李四的 {i}"})
+                self._as("zhangsan", self.store)
+                recalled = call(server, "memory_recall", {"query": "的", "top_k": 2})
+                contents = [item["content"] for item in recalled["result"]["structuredContent"]["results"]]
+                self.assertEqual(contents, ["张三的一", "张三的二"])
+                arguments = self._recall_arguments(plane)
+                self.assertEqual(arguments["top_k"], 2)
+                self.assertTrue(arguments["include_team"])
+                self.assertEqual(arguments["member_persons"], ["zhangsan"])
+                # The caller cannot widen the scope through the tool's arguments.
+                widened = call(server, "memory_recall", {"query": "的", "top_k": 5, "member_persons": ["lisi"], "include_team": True})
+                contents = [item["content"] for item in widened["result"]["structuredContent"]["results"]]
+                self.assertEqual(contents, ["张三的一", "张三的二"])
+                self.assertEqual(self._recall_arguments(plane)["member_persons"], ["zhangsan"])
+                # A grant does widen it.
+                self.store.grant("alpha", "zhangsan", "lisi")
+                granted = call(server, "memory_recall", {"query": "的", "top_k": 2})
+                contents = [item["content"] for item in granted["result"]["structuredContent"]["results"]]
+                self.assertEqual(contents, ["李四的 28", "李四的 29"])
+                self.assertEqual(self._recall_arguments(plane)["member_persons"], ["zhangsan", "lisi"])
+            finally:
+                current_auth.set(None)
+                current_access.set(None)
+                server.evolution.store.close()
+
+    def test_recall_scope_follows_the_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ScopePlane())
+            try:
+                self._as("admin", self.store, role="admin")
+                call(server, "memory_save", {"content": "团队约定", "layer": "team"})
+                call(server, "memory_save", {"content": "管理员自己的"})
+                self._as("bot", self.store, role="team_bot")
+                seen = [item["content"] for item in call(server, "memory_recall", {"query": "的"})["result"]["structuredContent"]["results"]]
+                self.assertEqual(seen, ["团队约定"])
+                arguments = self._recall_arguments(plane)
+                self.assertEqual((arguments["include_team"], "member_persons" in arguments, arguments["top_k"]), (True, False, 8))
+                self._as("admin", self.store, role="admin")
+                call(server, "memory_recall", {"query": "的"})
+                arguments = self._recall_arguments(plane)
+                self.assertEqual(("include_team" in arguments, "member_persons" in arguments), (False, False))
+                # Without the grant store nothing is shown, rather than everything.
+                current_access.set(None)
+                nothing = call(server, "memory_recall", {"query": "的"})["result"]["structuredContent"]
+                self.assertEqual(nothing["results"], [])
             finally:
                 current_auth.set(None)
                 current_access.set(None)
@@ -300,18 +378,19 @@ class ExperienceApprovalTests(unittest.TestCase):
                         """
                         CREATE TABLE memory_v2 (
                           id TEXT PRIMARY KEY, kind TEXT, status TEXT, content TEXT, metadata TEXT,
-                          created_at REAL, updated_at REAL
+                          layer TEXT, created_at REAL, updated_at REAL
                         )
                         """
                     )
                     connection.execute(
-                        "INSERT INTO memory_v2 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO memory_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             "exp-1",
                             "experience",
                             "active",
                             "先检查环境",
                             json.dumps({"name": "部署", "person": "zhangsan", "status": "pending", "layer": "member"}),
+                            "member",
                             1,
                             1,
                         ),
@@ -328,6 +407,15 @@ class ExperienceApprovalTests(unittest.TestCase):
                 self.assertEqual(list_memories("nobody"), [])
                 with self.assertRaises(ValueError):
                     list_memories("..")
+                # The engine filters on the column, so it moves together with the metadata.
+                connection = sqlite3.connect(database)
+                try:
+                    self.assertEqual(
+                        connection.execute("SELECT layer FROM memory_v2 WHERE id = 'exp-1'").fetchone()[0],
+                        "team",
+                    )
+                finally:
+                    connection.close()
             finally:
                 if previous is None:
                     os.environ.pop("LINKEE_DATA_ROOT", None)

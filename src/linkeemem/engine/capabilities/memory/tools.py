@@ -67,6 +67,8 @@ def build_memory_tools(
         session_id: str | None = None,
         person: str | None = None,
         layer: str | None = None,
+        member_persons: list[str] | None = None,
+        include_team: bool = False,
         exact: bool = False,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
@@ -88,6 +90,8 @@ def build_memory_tools(
             scope_filter=scope_filter,
             person=person or None,
             layer=layer or None,
+            member_persons=member_persons,
+            include_team=include_team,
             exact=exact,
         )
         return {"query": query, "count": len(hits), "results": hits}
@@ -164,6 +168,11 @@ def build_memory_tools(
                     "person": {"type": "string", "description": "Only memories recorded for this person."},
                     "layer": {"type": "string", "enum": ["member", "team"],
                               "description": "Only personal (member) or team memories."},
+                    "member_persons": {"type": "array", "items": {"type": "string"},
+                                       "description": "Only personal (member) memories of these people. Applies before top_k. "
+                                                      "An empty list means no personal memories."},
+                    "include_team": {"type": "boolean", "default": False,
+                                     "description": "Also return team memories, alongside those allowed by member_persons."},
                     "exact": {"type": "boolean", "default": False,
                               "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
                 },

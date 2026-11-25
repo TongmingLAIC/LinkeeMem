@@ -416,6 +416,8 @@ class SharedMemory:
         scope_filter: list[str] | None = None,
         layer: str | None = None,
         person: str = "",
+        member_persons: list[str] | None = None,
+        include_team: bool = False,
     ) -> list[dict[str, Any]]:
         def read(operation_id: str) -> list[dict[str, Any]]:
             arguments: dict[str, Any] = {
@@ -431,6 +433,12 @@ class SharedMemory:
                 arguments["layer"] = layer
                 if layer == "member" and person.strip():
                     arguments["person"] = person.strip()
+            # What the reader may see, likewise applied in the store: newer
+            # memories of other people must not push the reader's own out.
+            if member_persons is not None:
+                arguments["member_persons"] = list(member_persons)
+            if include_team:
+                arguments["include_team"] = True
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):

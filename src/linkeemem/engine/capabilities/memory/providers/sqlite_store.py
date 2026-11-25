@@ -240,6 +240,14 @@ class SQLiteMemoryStore:
             )
             self._migrate_v1_if_needed(conn)
             self._fts = self._upgrade_search_schema(conn)
+            # Approving an experience used to rewrite only metadata.layer. Bring
+            # the column back in step so that filters see the same layer. Only
+            # experiences can change layer after they are written, and the
+            # index above keeps this off the table scan.
+            conn.execute(
+                "UPDATE memory_v2 SET layer='team' "
+                "WHERE kind='experience' AND layer IS NOT 'team' AND json_extract(metadata,'$.layer')='team'"
+            )
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS memory_vec (
@@ -282,6 +290,11 @@ class SQLiteMemoryStore:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_content_key "
             "ON memory_v2(content_key) WHERE status='active'"
+        )
+        # Lets the repair in _init_schema find approved experiences without scanning the table.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_experience_layer "
+            "ON memory_v2(layer) WHERE kind='experience'"
         )
         # Fill derived columns before the FTS triggers exist, so the index is
         # built once from final values instead of updated row by row.
@@ -530,12 +543,18 @@ class SQLiteMemoryStore:
         per_scope: dict[str, int] | None = None,
         person: str | None = None,
         layer: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
         exact: bool = False,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
         Session, profile and global items are ranked together; ``per_scope``
         optionally caps each scope. ``person`` and ``layer`` filter in SQL.
+        ``member_persons`` and ``include_team`` narrow the result to what one
+        reader may see, also in SQL, so that ``top_k`` and the candidate
+        lists of both search routes count only memories that will be returned.
+        An empty ``member_persons`` means no personal memories at all.
         With ``exact`` the query is matched as whole content after
         normalization, which is what exact-duplicate checks need.
         """
@@ -571,6 +590,20 @@ class SQLiteMemoryStore:
         if layer:
             clauses.append("m.layer=?")
             bind.append(layer)
+        visible: list[str] = []
+        if include_team:
+            visible.append("m.layer='team'")
+        if member_persons is not None:
+            people = [str(name).strip() for name in member_persons if str(name).strip()]
+            # An empty list means no personal memories at all.
+            visible.append(
+                "(COALESCE(NULLIF(m.layer,''),'member')='member' AND "
+                + (f"m.person IN ({','.join('?' for _ in people)})" if people else "0")
+                + ")"
+            )
+            bind.extend(people)
+        if visible:
+            clauses.append("(" + " OR ".join(visible) + ")")
         where = " AND ".join(clauses)
 
         if exact:

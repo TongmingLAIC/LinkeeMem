@@ -5,7 +5,15 @@ import contextvars
 import json
 from typing import Any
 
-from linkeemem.auth import _profile_name, can_forget, can_see, current_access, current_auth, stamp_save
+from linkeemem.auth import (
+    _profile_name,
+    can_forget,
+    can_see,
+    current_access,
+    current_auth,
+    stamp_save,
+    visible_to,
+)
 from linkeemem.evolution.config import load_settings
 from linkeemem.evolution.llm import ChatClient
 from linkeemem.evolution.pipeline import EvolutionService, normalize_messages
@@ -461,22 +469,24 @@ class Server:
             top_k = arguments.get("top_k") if isinstance(arguments.get("top_k"), int) else 8
             scope_filter = arguments.get("scope_filter")
             layer = str(arguments.get("layer") or "").strip() or None
+            store = current_access.get()
+            allowed: dict[str, Any] = {}
             auth = current_auth.get()
-            fetch_k = 20 if auth is not None else top_k
+            if auth is not None:
+                allowed = visible_to(auth, store) if store is not None else None
+                if allowed is None:
+                    return {"profile": self.memory.profile, "count": 0, "results": []}
             hits = self.memory.recall_query(
                 query=query,
-                top_k=fetch_k,
+                top_k=top_k,
                 scope_filter=scope_filter if isinstance(scope_filter, list) else None,
                 layer=layer,
                 person=str(arguments.get("person") or ""),
+                **allowed,
             )
             if auth is not None:
-                store = current_access.get()
-                if store is None:
-                    hits = []
-                else:
-                    hits = [hit for hit in hits if can_see(hit, auth, store)]
-                hits = hits[:top_k]
+                # The store already dropped what this reader may not see; this only guards against a slip there.
+                hits = [hit for hit in hits if can_see(hit, auth, store)]
             return {"profile": self.memory.profile, "count": len(hits), "results": hits}
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
