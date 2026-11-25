@@ -90,6 +90,12 @@ class StoreRecallTests(unittest.TestCase):
         self.assertEqual(len(self.recall("项目发布", top_k=10)), 10)
         self.assertEqual(len(self.recall("项目发布", top_k=3)), 3)
 
+    def test_top_k_up_to_one_hundred_is_honoured(self):
+        for i in range(120):
+            self.save(f"项目 {i} 的发布决定")
+        self.assertEqual(len(self.recall("项目发布", top_k=100)), 100)
+        self.assertEqual(len(self.recall("项目发布", top_k=100, person="张三", layer="member")), 100)
+
     def test_per_scope_caps_still_apply_when_given(self):
         for i in range(6):
             self.save(f"项目 {i} 的发布决定")

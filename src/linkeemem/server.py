@@ -18,7 +18,15 @@ from linkeemem.evolution.config import load_settings
 from linkeemem.evolution.llm import ChatClient
 from linkeemem.evolution.pipeline import EvolutionService, normalize_messages
 from linkeemem.evolution.store import EvolutionStore
-from linkeemem.memory_port import DataPlane, EnginePlane, SharedMemory, current_agent, current_person, current_profile
+from linkeemem.memory_port import (
+    MAX_TOP_K,
+    DataPlane,
+    EnginePlane,
+    SharedMemory,
+    current_agent,
+    current_person,
+    current_profile,
+)
 from linkeemem.paths import SHARED_AGENT, prepare_environment, product_root, shared_profile
 
 INSTRUCTIONS = (
@@ -137,12 +145,17 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
+        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，最多 100）。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
                 "query": {"type": "string"},
-                "top_k": {"type": "integer"},
+                "top_k": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_TOP_K,
+                    "description": "最多返回几条，1 到 100 之间的整数，默认 8。",
+                },
                 "layer": {"type": "string", "enum": ["member", "team"]},
                 "person": {"type": "string"},
                 "scope_filter": {"type": "array", "items": {"type": "string"}},
@@ -164,7 +177,15 @@ TOOLS: dict[str, dict[str, Any]] = {
         "description": "按查询收集多人的个人记忆，返回提示词。由当前智能体的模型收成团队记忆。",
         "inputSchema": {
             **_OBJECT,
-            "properties": {"query": {"type": "string"}, "top_k": {"type": "integer"}},
+            "properties": {
+                "query": {"type": "string"},
+                "top_k": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_TOP_K,
+                    "description": "最多收集几条个人记忆，1 到 100 之间的整数，默认 20。",
+                },
+            },
             "required": ["query"],
         },
     },
@@ -466,7 +487,7 @@ class Server:
             query = str(arguments.get("query") or "").strip()
             if not query:
                 raise ValueError("缺少 query")
-            top_k = arguments.get("top_k") if isinstance(arguments.get("top_k"), int) else 8
+            top_k = _top_k(arguments, 8)
             scope_filter = arguments.get("scope_filter")
             layer = str(arguments.get("layer") or "").strip() or None
             store = current_access.get()
@@ -475,8 +496,8 @@ class Server:
             if auth is not None:
                 allowed = visible_to(auth, store) if store is not None else None
                 if allowed is None:
-                    return {"profile": self.memory.profile, "count": 0, "results": []}
-            hits = self.memory.recall_query(
+                    return {"profile": self.memory.profile, "count": 0, "results": [], "hasMore": False}
+            page = self.memory.recall_query(
                 query=query,
                 top_k=top_k,
                 scope_filter=scope_filter if isinstance(scope_filter, list) else None,
@@ -484,15 +505,16 @@ class Server:
                 person=str(arguments.get("person") or ""),
                 **allowed,
             )
+            hits, has_more = page.hits, page.has_more
             if auth is not None:
                 # The store already dropped what this reader may not see; this only guards against a slip there.
                 hits = [hit for hit in hits if can_see(hit, auth, store)]
-            return {"profile": self.memory.profile, "count": len(hits), "results": hits}
+            return {"profile": self.memory.profile, "count": len(hits), "results": hits, "hasMore": has_more}
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:
                 raise ValueError("缺少 query")
-            top_k = arguments.get("top_k") if isinstance(arguments.get("top_k"), int) else 20
+            top_k = _top_k(arguments, 20)
             return self.memory.rollup(query=query, top_k=top_k)
         if name == "memory_rollup_commit":
             output = arguments.get("output")
@@ -597,6 +619,18 @@ def _library_name(value: Any) -> str:
     if not _profile_name(name):
         raise ValueError("库名只能包含字母、数字、点、下划线和减号")
     return name
+
+
+def _top_k(arguments: dict[str, Any], default: int) -> int:
+    """top_k as given, or the default when it is left out. Anything else is refused, not replaced:
+    a caller that asks for "5" or 500 and quietly gets another number cannot tell."""
+    raw = arguments.get("top_k")
+    if raw is None:
+        return default
+    # bool is a subclass of int; true is not a number of memories.
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_TOP_K:
+        raise ValueError(f"top_k 必须是 1 到 {MAX_TOP_K} 的整数")
+    return raw
 
 
 def _material_text(name: str, arguments: dict[str, Any]) -> str:

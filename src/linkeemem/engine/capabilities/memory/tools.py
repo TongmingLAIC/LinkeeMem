@@ -18,6 +18,9 @@ from linkeemem.engine.core.tools import ToolSpec, tool_provider_registry
 
 from .service import MemoryService
 
+# The most memories one recall returns. linkeemem.memory_port.MAX_TOP_K must match it.
+MAX_TOP_K = 100
+
 
 def build_memory_tools(
     memory: MemoryService,
@@ -81,11 +84,12 @@ def build_memory_tools(
                 eff_session = None
             if "profile" not in scope_filter:
                 eff_profile = None
+        # One extra hit tells whether more matches exist beyond top_k.
         hits = await memory.recall(
             query,
             profile=eff_profile,
             session_id=eff_session,
-            top_k=top_k,
+            top_k=top_k + 1,
             kinds=kinds,
             scope_filter=scope_filter,
             person=person or None,
@@ -94,7 +98,7 @@ def build_memory_tools(
             include_team=include_team,
             exact=exact,
         )
-        return {"query": query, "count": len(hits), "results": hits}
+        return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
     async def _get(item_id: str) -> dict:
         item = await memory.get(item_id)
@@ -153,7 +157,7 @@ def build_memory_tools(
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": MAX_TOP_K, "default": 8},
                     "scope_filter": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["global", "profile", "session"]},

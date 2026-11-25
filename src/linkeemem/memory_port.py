@@ -4,7 +4,7 @@ from __future__ import annotations
 import contextvars
 import os
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 # normalize_content is shared with the store, so its exact-match key and the dedup check agree.
 from linkeemem.engine.capabilities.memory.search_text import normalize_content
@@ -18,6 +18,9 @@ KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience",
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
 MAX_IMPORT_TURNS = 100
+# The most one memory_recall returns, however large a top_k the caller asks for.
+# The memory_recall tool schema in engine/capabilities/memory/tools.py uses the same number.
+MAX_TOP_K = 100
 
 TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆。合并重复内容，去掉一次性密码、密钥和只属于个人的闲聊。团队决定、共同流程和共享事实要保留，并写上相关的人。
 
@@ -28,6 +31,13 @@ kind 只能是 fact、preference、decision、workflow、summary、experience、
 
 原始记忆：
 """
+
+
+class RecallPage(NamedTuple):
+    """Relevant memories, and whether more matching ones exist beyond them."""
+
+    hits: list[dict[str, Any]]
+    has_more: bool
 
 
 class DataPlane(Protocol):
@@ -418,13 +428,15 @@ class SharedMemory:
         person: str = "",
         member_persons: list[str] | None = None,
         include_team: bool = False,
-    ) -> list[dict[str, Any]]:
-        def read(operation_id: str) -> list[dict[str, Any]]:
+    ) -> RecallPage:
+        limit = max(1, min(int(top_k), MAX_TOP_K))
+
+        def read(operation_id: str) -> tuple[list[dict[str, Any]], bool | None]:
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
                 "query": query[:500],
-                "top_k": max(1, min(top_k, 20)),
+                "top_k": limit,
             }
             if scope_filter:
                 arguments["scope_filter"] = scope_filter
@@ -442,14 +454,19 @@ class SharedMemory:
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
-                return []
-            return [_public_hit(item) for item in results if isinstance(item, dict)]
+                return [], False
+            reported = payload.get("hasMore") if isinstance(payload, dict) else None
+            return [_public_hit(item) for item in results if isinstance(item, dict)], reported if isinstance(reported, bool) else None
 
-        hits = self._session("read", "linkee-recall", read)
-        return _newest_first(_filter_layer(hits, layer=layer, person=person))
+        found, reported = self._session("read", "linkee-recall", read)
+        hits = _newest_first(_filter_layer(found, layer=layer, person=person))
+        if reported is not None:
+            return RecallPage(hits, reported)
+        # A store that does not report it may hand back every match; keep only what was asked for.
+        return RecallPage(hits[:limit], len(hits) > limit)
 
     def rollup(self, *, query: str, top_k: int = 20) -> dict[str, Any]:
-        members = self.recall_query(query=query, top_k=top_k, scope_filter=["global", "profile"], layer="member")
+        members, _has_more = self.recall_query(query=query, top_k=top_k, scope_filter=["global", "profile"], layer="member")
         if not members:
             return {"needsModel": False, "count": 0, "reason": "没有可汇总的个人记忆"}
         lines = [
