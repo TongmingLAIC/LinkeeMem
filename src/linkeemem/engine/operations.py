@@ -1,7 +1,7 @@
 """Persist tool-call context without retaining async clients between MCP calls.
 
-Operation IDs are unguessable capabilities within a trusted profile. They are
-not an authentication mechanism: enterprise hosts must bind tenant identity.
+Operation IDs are unguessable handles within a profile, not authentication.
+JWT operations also persist and check their workspace, member and client owner.
 """
 from __future__ import annotations
 
@@ -10,14 +10,16 @@ import sqlite3
 import uuid
 from filelock import FileLock
 
+from linkeemem.auth import current_auth
 from linkeemem.engine.core.context import RequestContext
 
 
 class OperationStore:
     def __init__(self, settings):
-        settings.ensure_dirs()
         self.settings = settings
         self.profile = settings.data.profile
+        self._owner()
+        settings.ensure_dirs()
         self.path = settings.data.storage_dir / 'operations.sqlite3'
         with FileLock(str(self.path.with_suffix(".schema.lock")), timeout=30), self.connect() as db:
             db.executescript('''
@@ -31,11 +33,25 @@ class OperationStore:
                     PRIMARY KEY(operation, name));
             ''')
             columns={r[1] for r in db.execute('PRAGMA table_info(operations)')}
-            for name in ('lease','request_id'):
+            for name in ('lease','request_id','owner_workspace','owner_person','owner_client'):
                 if name not in columns:db.execute('ALTER TABLE operations ADD COLUMN '+name+' TEXT')
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=30)
+
+    def _owner(self):
+        auth = current_auth.get()
+        if auth is None:
+            return (None, None, None)
+        if auth.workspace != self.profile:
+            raise PermissionError('Operation profile does not match the authenticated workspace')
+        return (auth.workspace, auth.person, auth.client)
+
+    def _check_owner(self, owner):
+        # Null ownership identifies a legacy/personal operation, never a JWT one.
+        # A renewed token for the same workspace/person/client may resume it.
+        if tuple(owner) != self._owner():
+            raise PermissionError('Operation belongs to a different identity or has no enterprise owner')
 
     def begin(self, *, session_id=None, revision=None, mode='read', lease=None, request_id=None):
         if mode not in {'read', 'write'}:
@@ -43,17 +59,19 @@ class OperationStore:
         if revision and mode != 'read':
             raise ValueError('Published revisions are immutable; use a separate write operation')
         token = uuid.uuid4().hex
+        owner = self._owner()
         with self.connect() as db:
-            db.execute('INSERT INTO operations(id,session,revision,mode,lease,request_id) VALUES (?,?,?,?,?,?)',
-                       (token, session_id or uuid.uuid4().hex, revision, mode, lease, request_id))
+            db.execute('INSERT INTO operations(id,session,revision,mode,lease,request_id,owner_workspace,owner_person,owner_client) VALUES (?,?,?,?,?,?,?,?,?)',
+                       (token, session_id or uuid.uuid4().hex, revision, mode, lease, request_id, *owner))
         return {'operation_id': token, 'profile': self.profile,
                 'revision': revision, 'mode': mode}
 
     def load(self, token, *, renew=True):
         with self.connect() as db:
-            row = db.execute('SELECT session, revision, mode, lease FROM operations WHERE id=?', (token,)).fetchone()
+            row = db.execute('SELECT session, revision, mode, lease, owner_workspace, owner_person, owner_client FROM operations WHERE id=?', (token,)).fetchone()
             if row is None:
                 raise ValueError('Unknown operation in this profile')
+            self._check_owner(row[4:])
             refs = {name: json.loads(ref) for name, ref in db.execute(
                 'SELECT name, reference FROM skills WHERE operation=?', (token,))}
         if row[3] and renew:
@@ -65,7 +83,9 @@ class OperationStore:
 
     def close(self, token):
         with self.connect() as db:
-            row=db.execute('SELECT lease FROM operations WHERE id=?',(token,)).fetchone()
+            row=db.execute('SELECT lease, owner_workspace, owner_person, owner_client FROM operations WHERE id=?',(token,)).fetchone()
+            if row:
+                self._check_owner(row[1:])
             db.execute('DELETE FROM skills WHERE operation=?',(token,))
             db.execute('DELETE FROM operations WHERE id=?',(token,))
         if row and row[0]:
