@@ -217,6 +217,14 @@ class HttpTransport:
             else:
                 self.gate.store.revoke_grant(workspace, reader, subject)
             return self._json(200, {"ok": True}, origin)
+        if route == "/admin/dream" and method == "GET":
+            return self._json(200, self.server.evolution.status()["dream"], origin)
+        if route == "/admin/dream" and method == "POST" and payload is not None:
+            try:
+                configured = self.server.evolution.configure_dream(payload)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, configured, origin)
         return self._json(404, {"error": "not found"}, origin)
 
     def _origin_allowed(self, origin: str) -> bool:
@@ -376,6 +384,7 @@ class _ProtocolBridge:
             "state": {},
             "linkee.auth": auth,
             "linkee.access": access,
+            "linkee.remote": True,
         }
         await self._app(scope, receive, send)
         return status, response_headers, b"".join(chunks)

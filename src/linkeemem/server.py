@@ -35,7 +35,7 @@ INSTRUCTIONS = (
     "LinKeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
     "回答前调用 memory_recall。出现可长期保留的事实、偏好或决定时调用 memory_save。"
     "一段多步骤任务结束后调用 evolution_ingest，把可复用过程收成待评测的经验。经验写在同一份记忆里，评测通过前不是可直接使用的技能。"
-    "配置了模型时，服务会在空闲后自己沉淀经验和从新资料抽出的事实。用 dream_configure 修改沉淀时机。"
+    "配置了模型时，服务会在空闲后自己沉淀经验和从新资料抽出的事实。未启用团队令牌时用 dream_configure 修改沉淀时机；启用后由平台管理接口配置。"
     "返回 needsModel 时，用当前智能体自己的模型按 prompt 只输出 JSON，再调用 evolution_continue。"
     "文档、表格和图谱使用本服务列出的对应工具，它们也落在同一份共享数据里。"
     "未启用 JWT 时，可在工具参数里传 profile 切换另一套库；不传则用服务启动时的那一套。启用 JWT 后 profile 被忽略，库由令牌里的团队决定。"
@@ -43,6 +43,31 @@ INSTRUCTIONS = (
 )
 
 _INTERNAL_PREFIX = "lk_"
+# 云端 HTTP 不接受指向服务器磁盘的路径。正文类工具仍然可用。
+REMOTE_PATH_TOOLS = frozenset(
+    {
+        "kb_add_file",
+        "kb_add_path",
+        "kb_delete_file",
+        "db_import_csv",
+        "db_import_path",
+        "db_update_csv",
+        "db_update_path",
+        "db_update_records",
+        "db_delete_path",
+        "raw_file_read",
+        "workspace_inspect",
+        "workspace_prepare",
+        "workspace_publish",
+        "build_start",
+        "build_export",
+        "graph_build_lineage",
+        "graph_add_path",
+        "graph_replace_source",
+        "graph_forget_source",
+    }
+)
+current_remote: contextvars.ContextVar[bool] = contextvars.ContextVar("linkee_remote", default=False)
 
 _OBJECT = {"type": "object", "additionalProperties": False}
 _MESSAGES = {
@@ -295,7 +320,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "dream_configure": {
         "name": "dream_configure",
-        "description": "修改后台沉淀时机。idleSeconds 为写入后的空闲等待秒数，0 表示凑满轮次或字数后下一轮检查就沉淀。改动会保存，重启后仍然有效。",
+        "description": "修改后台沉淀时机，作用于整个进程。仅未启用团队令牌时可用；团队模式下请走平台管理接口 /admin/dream。idleSeconds 为写入后的空闲等待秒数，0 表示凑满轮次或字数后下一轮检查就沉淀。改动会保存，重启后仍然有效。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -406,6 +431,8 @@ class Server:
         auth = current_auth.get()
         if auth is not None and "*" not in auth.scopes:
             tools = [tool for tool in tools if auth.allows(str(tool.get("name") or ""))]
+        if current_remote.get():
+            tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
         return tools
 
     def call_tool(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
@@ -428,13 +455,13 @@ class Server:
             resets.append((current_person, current_person.set(auth.person)))
             resets.append((current_profile, current_profile.set(auth.workspace)))
         try:
+            if current_remote.get() and name in REMOTE_PATH_TOOLS:
+                raise PermissionError("云端模式不能读取服务器上的本地路径，请改用正文导入")
             if name in TOOLS:
                 return self._local(name, arguments)
             internal = self._internal_tool(name)
             if internal:
-                forwarded = dict(arguments)
-                forwarded["profile"] = self.memory.profile
-                result = self.plane.call(internal, forwarded)
+                result = self._forward(internal, arguments)
                 self._queue_material(name, arguments)
                 return result
             raise ValueError(f"未知工具 {name}")
@@ -451,7 +478,34 @@ class Server:
         description = public.get("description")
         if isinstance(description, str):
             public["description"] = description.replace("DataMind", "LinKeeMem").replace("datamind", "linkeemem")
+        schema = public.get("inputSchema")
+        if isinstance(schema, dict) and "operation_id" in (schema.get("required") or []):
+            # 调用方没带 operation_id 时，服务端会自己开一个操作。
+            public["inputSchema"] = {
+                **schema,
+                "required": [item for item in schema["required"] if item != "operation_id"],
+            }
         return public
+
+    def _forward(self, internal: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        forwarded = dict(arguments)
+        forwarded["profile"] = self.memory.profile
+        # operation_begin / operation_close 自己就是事务入口，不能再包一层。
+        if internal in {"lk_operation_begin", "lk_operation_close"} or str(forwarded.get("operation_id") or "").strip():
+            return self.plane.call(internal, forwarded)
+        forwarded.pop("operation_id", None)
+        readonly = False
+        for tool in self.plane.tool_definitions():
+            if str(tool.get("name") or "") != internal:
+                continue
+            annotations = tool.get("annotations") if isinstance(tool.get("annotations"), dict) else {}
+            readonly = bool(annotations.get("readOnlyHint"))
+            break
+
+        def action(operation_id: str) -> dict[str, Any]:
+            return self.plane.call(internal, {**forwarded, "operation_id": operation_id})
+
+        return self.memory._session("read" if readonly else "write", "linkee-data", action)
 
     def _internal_tool(self, name: str) -> str:
         names = {str(tool.get("name") or "") for tool in self.plane.tool_definitions()}
@@ -582,7 +636,14 @@ class Server:
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
                 raise ValueError("缺少 id")
-            return self.memory.get(item_id)
+            found = self.memory.get(item_id)
+            auth = current_auth.get()
+            if auth is not None and isinstance(found, dict) and found.get("found"):
+                item = found.get("item")
+                store = current_access.get()
+                if not isinstance(item, dict) or store is None or not can_see(item, auth, store):
+                    raise PermissionError("无权查看这条记忆")
+            return found
         if name == "memory_recall":
             query = str(arguments.get("query") or "").strip()
             if not query:
@@ -643,6 +704,8 @@ class Server:
         if name == "dream_status":
             return self.evolution.status()["dream"]
         if name == "dream_configure":
+            if current_auth.get() is not None:
+                raise PermissionError("团队令牌不能修改全站沉淀时机，请使用平台管理接口")
             return self.evolution.configure_dream(arguments)
         if name in {"evolution_ingest", "evolution_run"}:
             session_key = str(arguments.get("sessionKey") or "").strip()

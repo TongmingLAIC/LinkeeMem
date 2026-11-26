@@ -27,12 +27,14 @@ def create_server(
     limiter = anyio.CapacityLimiter(1)
 
     async def list_tools(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        auth, access = _attached(_ctx)
+        auth, access, remote = _attached(_ctx)
         auth_token = current_auth.set(auth)
         access_token = current_access.set(access)
+        remote_token = _mark_remote(remote)
         try:
             tools = [types.Tool.model_validate(tool) for tool in tool_definitions()]
         finally:
+            _reset_remote(remote_token)
             current_auth.reset(auth_token)
             current_access.reset(access_token)
         return types.ListToolsResult(tools=tools)
@@ -41,14 +43,16 @@ def create_server(
         client = ctx.session.client_params
         info = client.client_info if client is not None else None
         caller = (info.name.strip() if info is not None and info.name else "") or "agent"
-        auth, access = _attached(ctx)
+        auth, access, remote = _attached(ctx)
 
         def run() -> dict[str, Any]:
             auth_token = current_auth.set(auth)
             access_token = current_access.set(access)
+            remote_token = _mark_remote(remote)
             try:
                 return call_tool(params.name, params.arguments or {}, caller)
             finally:
+                _reset_remote(remote_token)
                 current_auth.reset(auth_token)
                 current_access.reset(access_token)
 
@@ -84,9 +88,21 @@ def run_stdio(server: Server) -> None:
     anyio.run(serve)
 
 
-def _attached(ctx: ServerRequestContext) -> tuple[Any, Any]:
+def _attached(ctx: ServerRequestContext) -> tuple[Any, Any, bool]:
     request = ctx.request
     scope = getattr(request, "scope", None)
     if not isinstance(scope, dict):
-        return None, None
-    return scope.get("linkee.auth"), scope.get("linkee.access")
+        return None, None, False
+    return scope.get("linkee.auth"), scope.get("linkee.access"), bool(scope.get("linkee.remote"))
+
+
+def _mark_remote(remote: bool):
+    from linkeemem.server import current_remote
+
+    return current_remote.set(remote)
+
+
+def _reset_remote(token) -> None:
+    from linkeemem.server import current_remote
+
+    current_remote.reset(token)

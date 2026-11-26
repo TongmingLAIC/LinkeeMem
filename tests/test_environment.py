@@ -66,6 +66,19 @@ class EnvironmentTests(unittest.TestCase):
                 prepare_environment()
                 self.assertEqual(os.environ["LINKEE_PROFILE"], "shared")
 
+    def test_http_mode_drops_the_working_directory_from_ingest_roots(self):
+        try:
+            from linkeemem.engine.capabilities.ingest.service import default_allowed_roots
+        except ModuleNotFoundError:
+            self.skipTest("存储依赖未安装，跳过路径白名单检查")
+        profile = Path("D:/data/alpha")
+        with patch.dict(os.environ, {"LINKEE_REMOTE": "1"}, clear=False):
+            remote = default_allowed_roots(profile)
+        self.assertEqual(remote, [profile])
+        local = default_allowed_roots(profile)
+        self.assertIn(Path.cwd(), local)
+        self.assertIn(Path.cwd().parent, local)
+
     def test_http_console_entry_reads_env_before_transport_configuration(self):
         from linkeemem import http_server
 
@@ -84,6 +97,7 @@ class EnvironmentTests(unittest.TestCase):
                 http_server.main()
                 self.assertEqual(serve.call_args.args[1:], ("127.0.0.2", 9876))
                 self.assertEqual(transport.call_args.args[1], "fixture-token-0123456789")
+                self.assertEqual(os.environ["LINKEE_REMOTE"], "1")
 
 
 if __name__ == "__main__":

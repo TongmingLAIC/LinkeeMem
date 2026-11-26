@@ -25,7 +25,9 @@ current_access: contextvars.ContextVar[AccessStore | None] = contextvars.Context
 
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
-ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit", "dream_configure"}
+# dream_configure 改的是整个进程的沉淀开关。团队管理员不能动它，只留给未启用
+# 团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
+ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
 CLOCK_SKEW = 30
 
 MEMBER_SCOPES = frozenset(
@@ -33,6 +35,7 @@ MEMBER_SCOPES = frozenset(
         "memory_save",
         "memory_import_conversation",
         "memory_recall",
+        "memory_get",
         "memory_forget",
         "kb_search",
         "kb_add_text",

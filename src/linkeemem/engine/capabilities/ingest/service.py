@@ -147,28 +147,10 @@ class IngestService:
         self._chunk_size = chunk_size
         self._chunk_overlap = chunk_overlap
         self.ingest_mode = ingest_mode
-        # Default allow-list: this profile's data dir + cwd + cwd parent
-        # + system temp + macOS-specific /tmp aliases.
-        # The parent-of-cwd entry is what lets users keep demo data in
-        # `~/Desktop/LinKeeMem/demo-uploads/` while running the server from
-        # `~/Desktop/LinKeeMem/LinKeeMem/` — without this they'd have to
-        # either move the files into cwd or pass the basename of an
-        # already-uploaded file. Add more roots via constructor if your
-        # deployment needs a wider blast radius — symlinks resolve before
-        # the prefix check.
-        import tempfile  # local — avoid global import
-        cwd = Path.cwd()
-        self._allowed_roots: list[Path] = [
-            profile_data_dir,
-            cwd,
-            cwd.parent,
-            Path(tempfile.gettempdir()),
-            # On macOS /tmp is a symlink to /private/tmp; resolve()
-            # canonicalises to /private/tmp, so we need that explicit root.
-            Path("/tmp"),
-            Path("/private/tmp"),
-            *(allowed_roots or []),
-        ]
+        # Local stdio includes cwd and its parent so demo files next to the
+        # project can be ingested. HTTP (LINKEE_REMOTE=1) keeps only this
+        # profile's data dir plus any explicitly configured extra roots.
+        self._allowed_roots = default_allowed_roots(profile_data_dir, allowed_roots)
         self._coco_backend = None
 
     def _locate_file(self, raw_path: str) -> Path:
@@ -1996,6 +1978,33 @@ class IngestService:
 
 
 # ============================================================ DI
+
+
+def default_allowed_roots(profile_data_dir: Path, extra: list[Path] | None = None) -> list[Path]:
+    """Directories path-bearing tools may read.
+
+    HTTP mode must not include the process working directory: a remote client
+    can pass a relative path such as ``.env`` or ``../other-project``.
+    """
+    import os
+    import tempfile
+
+    roots = [profile_data_dir]
+    if os.environ.get("LINKEE_REMOTE", "").strip() != "1":
+        cwd = Path.cwd()
+        roots.extend(
+            [
+                cwd,
+                cwd.parent,
+                Path(tempfile.gettempdir()),
+                # On macOS /tmp is a symlink to /private/tmp; resolve()
+                # canonicalises to /private/tmp, so we need that explicit root.
+                Path("/tmp"),
+                Path("/private/tmp"),
+            ]
+        )
+    roots.extend(extra or [])
+    return roots
 
 
 def build_ingest_service(

@@ -197,6 +197,18 @@ class LinKeeMemTests(unittest.TestCase):
             finally:
                 server.evolution.close()
 
+    def test_data_tools_open_an_operation_when_the_caller_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp)
+            try:
+                server.call_tool("kb_search", {"query": "制度"})
+                names = [name for name, _arguments in plane.calls]
+                self.assertEqual(names[-3:], ["lk_operation_begin", "lk_kb_search", "lk_operation_close"])
+                self.assertEqual(plane.calls[-2][1]["operation_id"], "op")
+                self.assertEqual(plane.calls[-2][1]["profile"], "shared")
+            finally:
+                server.evolution.close()
+
     def test_evolution_records_agent_but_stores_shared_skill_pool(self):
         with tempfile.TemporaryDirectory() as tmp:
             llm = ScriptedLLM(

@@ -15,9 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from linkeemem.admin_data import approve_experience, list_experiences, list_memories
-from linkeemem.auth import AccessStore, current_access, current_auth, generate_keypair, load_gate, sign_rs256
+from linkeemem.auth import (
+    AccessStore,
+    AuthContext,
+    current_access,
+    current_auth,
+    generate_keypair,
+    load_gate,
+    sign_rs256,
+)
 from linkeemem.http_transport import HttpTransport, read_settings
-from test_linkeemem import FakePlane, build
+from linkeemem.server import current_remote
+from test_linkeemem import FakePlane, ReceiptPlane, ScriptedLLM, build
 
 TOKEN = "test-token-0123456789"
 ADMIN = "admin-token-0123456789"
@@ -136,6 +145,7 @@ class AuthTests(unittest.TestCase):
                 names = {tool["name"] for tool in listed["result"]["tools"]}
                 self.assertNotIn("dream_configure", names)
                 self.assertIn("memory_recall", names)
+                self.assertIn("memory_get", names)
             finally:
                 current_auth.set(None)
                 current_access.set(None)
@@ -362,6 +372,187 @@ class AuthTests(unittest.TestCase):
                 current_auth.set(None)
                 current_access.set(None)
                 server.evolution.close()
+
+
+class RecordingLLM(ScriptedLLM):
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.prompts = []
+
+    def complete(self, prompt, *, max_tokens=1500):
+        self.prompts.append(prompt)
+        return super().complete(prompt, max_tokens=max_tokens)
+
+
+class IsolationRepairTests(unittest.TestCase):
+    def setUp(self):
+        current_auth.set(None)
+        current_access.set(None)
+        self.directory = tempfile.TemporaryDirectory()
+        self.store = AccessStore.open(Path(self.directory.name) / "policy.json")
+
+    def tearDown(self):
+        current_auth.set(None)
+        current_access.set(None)
+        current_remote.set(False)
+        self.directory.cleanup()
+
+    def _as(self, person, workspace="alpha", role="member", scopes=None):
+        from linkeemem.auth import ROLE_SCOPES
+
+        current_auth.set(
+            AuthContext(
+                workspace,
+                person,
+                role,
+                f"{person}-cursor",
+                ROLE_SCOPES[role] if scopes is None else frozenset(scopes),
+                "test",
+            )
+        )
+        current_access.set(self.store)
+
+    def test_memory_get_uses_the_same_visibility_as_recall(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, _plane = build(tmp, plane=ReceiptPlane())
+            try:
+                self._as("zhangsan")
+                saved = call(server, "memory_save", {"content": "张三的私有草稿"})
+                item_id = saved["result"]["structuredContent"]["id"]
+                self._as("lisi")
+                denied = call(server, "memory_get", {"id": item_id})
+                self.assertTrue(denied["result"].get("isError"))
+                self.assertIn("无权查看", denied["result"]["content"][0]["text"])
+                self._as("zhangsan")
+                own = call(server, "memory_get", {"id": item_id})
+                self.assertEqual(own["result"]["structuredContent"]["item"]["content"], "张三的私有草稿")
+                self._as("admin", role="admin")
+                seen = call(server, "memory_get", {"id": item_id})
+                self.assertEqual(seen["result"]["structuredContent"]["item"]["person"], "zhangsan")
+            finally:
+                server.evolution.store.close()
+
+    def test_team_admin_cannot_change_process_wide_dream_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, _plane = build(tmp)
+            try:
+                self._as("admin", role="admin")
+                listed = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+                names = {tool["name"] for tool in listed["result"]["tools"]}
+                self.assertNotIn("dream_configure", names)
+                self._as("admin", role="admin", scopes=["dream_configure"])
+                denied = call(server, "dream_configure", {"enabled": False})
+                self.assertTrue(denied["result"].get("isError"))
+                self.assertIn("平台管理接口", denied["result"]["content"][0]["text"])
+                self.assertTrue(server.evolution.status()["dream"]["enabled"])
+            finally:
+                server.evolution.store.close()
+
+    def test_platform_admin_configures_dream_and_remote_hides_path_tools(self):
+        private, _pem, public_pem = generate_keypair()
+        del private
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp)
+            gate = load_gate(
+                {
+                    "LINKEE_AUTH_PUBLIC_KEY": public_pem,
+                    "LINKEE_ADMIN_TOKEN": ADMIN,
+                    "LINKEE_AUTH_STORE": str(Path(tmp) / "policy.json"),
+                }
+            )
+            transport = HttpTransport(server, "", set(), gate=gate)
+            plane.tool_definitions = lambda: [
+                {"name": "lk_kb_search", "description": "搜索", "inputSchema": {"type": "object"},
+                 "annotations": {"readOnlyHint": True}},
+                {"name": "lk_kb_add_text", "description": "写入正文", "inputSchema": {"type": "object"}},
+                {"name": "lk_kb_add_file", "description": "读取文件", "inputSchema": {"type": "object"}},
+                {"name": "lk_db_import_path", "description": "读取表格", "inputSchema": {"type": "object"}},
+            ]
+            try:
+                raw = json.dumps({"idleSeconds": 5, "enabled": False}).encode("utf-8")
+                response = transport.handle(
+                    "POST",
+                    "/admin/dream",
+                    {
+                        "authorization": f"Bearer {ADMIN}",
+                        "content-type": "application/json",
+                        "content-length": str(len(raw)),
+                    },
+                    raw,
+                )
+                self.assertEqual(response.status, 200, response.body)
+                self.assertFalse(json.loads(response.body)["dream"]["enabled"])
+                token = current_remote.set(True)
+                try:
+                    self._as("zhangsan")
+                    listed = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+                    names = {tool["name"] for tool in listed["result"]["tools"]}
+                    self.assertIn("kb_add_text", names)
+                    self.assertNotIn("kb_add_file", names)
+                    self.assertNotIn("db_import_path", names)
+                    denied = call(server, "kb_add_file", {"path": ".env"})
+                    self.assertTrue(denied["result"].get("isError"))
+                    self.assertIn("本地路径", denied["result"]["content"][0]["text"])
+                    call(server, "kb_search", {"query": "制度"})
+                    forwarded = [name for name, _arguments in plane.calls if name == "lk_kb_search"]
+                    self.assertEqual(forwarded, ["lk_kb_search"])
+                finally:
+                    current_remote.reset(token)
+            finally:
+                server.evolution.close()
+
+    def test_background_dream_stays_in_the_workspace_and_skips_other_people(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = RecordingLLM(
+                [
+                    '{"summary":"部署","userGoal":"部署服务","keyContext":""}',
+                    '{"decision":"skip","action":"skip","confidence":0.1,"reason":"不生成"}',
+                ]
+            )
+            server, plane = build(tmp, llm, rounds=1)
+            try:
+                server.evolution.configure_dream({"idleSeconds": 0, "accumulateRounds": 1, "intervalSeconds": 5})
+                self._as("lisi")
+                call(server, "memory_save", {"content": "李四的私有密钥"})
+                self._as("zhangsan")
+                call(server, "memory_save", {"content": "张三记得先跑迁移"})
+                queued = call(
+                    server,
+                    "evolution_ingest",
+                    {"sessionKey": "s1", "messages": [{"role": "user", "content": "帮我部署服务"}]},
+                )
+                self.assertTrue(queued["result"]["structuredContent"]["dreaming"])
+                current_auth.set(None)
+                current_access.set(None)
+                dreamed = server.evolution.dream_once()
+                self.assertEqual(dreamed["sessions"][0]["outcome"]["outcome"], "skip")
+                self.assertTrue(llm.prompts)
+                self.assertNotIn("李四的私有密钥", llm.prompts[1])
+                self.assertIn("张三记得先跑迁移", llm.prompts[1])
+                recalls = [arguments for name, arguments in plane.calls if name == "lk_memory_recall"]
+                self.assertEqual(recalls[-1]["profile"], "alpha")
+                self.assertEqual(recalls[-1]["member_persons"], ["zhangsan"])
+                self.assertTrue(recalls[-1]["include_team"])
+                self.assertFalse((Path(tmp) / "alpha" / "evolution.sqlite").exists())
+            finally:
+                server.evolution.close()
+
+    def test_dreamed_material_from_a_workspace_is_team_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision"}]}'])
+            server, plane = build(tmp, llm)
+            try:
+                self.assertTrue(
+                    server.evolution.note_material(source="ws:alpha:kb_add_text", content="发布说明")
+                )
+                dreamed = server.evolution.dream_once()
+                self.assertEqual(dreamed["materials"][0]["saved"], 1)
+                saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
+                self.assertEqual(saved[0]["profile"], "alpha")
+                self.assertEqual(saved[0]["metadata"]["layer"], "team")
+                self.assertEqual(saved[0]["metadata"]["person"], "team")
+            finally:
+                server.evolution.store.close()
 
 
 class ExperienceApprovalTests(unittest.TestCase):

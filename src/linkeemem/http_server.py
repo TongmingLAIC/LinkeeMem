@@ -83,6 +83,8 @@ def serve(transport: HttpTransport, host: str, port: int) -> None:
 
 def main() -> None:
     prepare_environment()
+    # 这个进程对外提供 HTTP。路径类工具会关掉，导入也只允许团队自己的数据目录。
+    os.environ["LINKEE_REMOTE"] = "1"
     try:
         host, port, token, origins = read_settings(os.environ)
         gate = load_gate(os.environ)

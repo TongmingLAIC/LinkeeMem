@@ -1,6 +1,7 @@
 """Accumulate conversation turns, then summarize, recall, decide, and generate."""
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -114,6 +115,8 @@ class SessionBuffer:
 
 
 _MATERIAL_KINDS = {"fact", "preference", "decision", "workflow", "summary"}
+# 后台沉淀时钉住常用语所在的库。记忆库仍由 current_profile 指向团队，两者不要绑在一起。
+_dream_library: contextvars.ContextVar[str | None] = contextvars.ContextVar("linkee_dream_library", default=None)
 
 
 def _workspace_source(source: str) -> tuple[str | None, str]:
@@ -122,6 +125,26 @@ def _workspace_source(source: str) -> tuple[str | None, str]:
         if workspace:
             return workspace, rest
     return None, source
+
+
+def _dream_scope(role: str, person: str, visible_raw: str) -> dict[str, Any] | None:
+    """后台沉淀召回时允许看见的范围。空角色是本机共享模式，不额外收窄。"""
+    if role in {"member", "ingestor"}:
+        try:
+            parsed = json.loads(visible_raw) if visible_raw else [person]
+        except json.JSONDecodeError:
+            parsed = [person]
+        people: list[str] = []
+        for item in parsed if isinstance(parsed, list) else [person]:
+            name = str(item).strip()
+            if name and name not in people:
+                people.append(name)
+        if person and person not in people:
+            people.insert(0, person)
+        return {"include_team": True, "member_persons": people}
+    if role == "team_bot":
+        return {"include_team": True}
+    return None
 
 
 def _env_int(key: str, default: int) -> int:
@@ -163,6 +186,9 @@ class EvolutionService:
 
         if current_auth.get() is not None:
             return ""
+        pinned = _dream_library.get()
+        if pinned is not None:
+            return pinned
         return (current_profile.get() or "").strip()
 
     @property
@@ -268,19 +294,21 @@ class EvolutionService:
         if not timing["enabled"]:
             return {"ran": False, "reason": "后台沉淀已关闭", "dream": self.status()["dream"]}
         now = _now()
-        from linkeemem.auth import current_auth
         from linkeemem.memory_port import current_profile
 
-        auth_on = current_auth.get() is not None
-        with self._library_lock:
-            names = [] if auth_on else list(self._libraries)
         session_outcomes: list[dict[str, Any]] = []
         material_outcomes: list[dict[str, Any]] = []
-
-        for profile in [None, *names]:
-            token = None if auth_on else current_profile.set(profile or self._default_profile or None)
+        targets: list[tuple[str, EvolutionStore]] = [(self._default_profile, self._default_store)]
+        with self._library_lock:
+            targets.extend(self._libraries.items())
+        seen: set[int] = set()
+        for fallback, store in targets:
+            if id(store) in seen:
+                continue
+            seen.add(id(store))
+            token = current_profile.set(fallback or None)
+            pinned = _dream_library.set(fallback or "")
             try:
-                store = self._default_store if auth_on else self.store
                 sessions = store.claim_due_sessions(
                     now=now,
                     idle_ms=timing["idleSeconds"] * 1000,
@@ -289,10 +317,13 @@ class EvolutionService:
                 )
                 for session in sessions:
                     try:
-                        outcome = self.execute(
-                            session_key=session["session_key"],
-                            agent_id=session["agent_id"],
-                            messages=session["messages"],
+                        outcome = self._as_dream_actor(
+                            session,
+                            lambda session=session: self.execute(
+                                session_key=session["session_key"],
+                                agent_id=session["agent_id"],
+                                messages=session["messages"],
+                            ),
                         )
                     except Exception as exc:  # noqa: BLE001
                         outcome = {"outcome": "skip", "reason": str(exc)}
@@ -309,8 +340,8 @@ class EvolutionService:
                         store.finish_material(item["id"])
                     material_outcomes.append(result)
             finally:
-                if token is not None:
-                    current_profile.reset(token)
+                _dream_library.reset(pinned)
+                current_profile.reset(token)
         self._default_store.mark_dream_run(now)
         return {
             "ran": True,
@@ -318,6 +349,53 @@ class EvolutionService:
             "materials": material_outcomes,
             "dream": self.status()["dream"],
         }
+
+    def _dream_actor(self) -> dict[str, str]:
+        from linkeemem.auth import current_access, current_auth
+        from linkeemem.memory_port import current_agent
+
+        caller = current_agent.get() or ""
+        auth = current_auth.get()
+        if auth is None:
+            return {"workspace": "", "person": "", "role": "", "visible_persons": "", "caller": caller}
+        people = [auth.person]
+        if auth.role == "member":
+            store = current_access.get()
+            if store is not None:
+                for subject in store.readable(auth.workspace, auth.person):
+                    if subject not in people:
+                        people.append(subject)
+        visible = json.dumps(people, ensure_ascii=False) if auth.role in {"member", "ingestor"} else ""
+        return {
+            "workspace": auth.workspace,
+            "person": auth.person,
+            "role": auth.role,
+            "visible_persons": visible,
+            "caller": caller,
+        }
+
+    def _as_dream_actor(self, session: dict[str, Any], action):
+        """后台线程按入队时的团队、人和可见范围执行，避免写进默认库或读到同事的私有记忆。"""
+        from linkeemem.memory_port import current_agent, current_person, current_profile, current_recall_scope
+
+        tokens = []
+        workspace = str(session.get("workspace") or "")
+        if workspace:
+            tokens.append((current_profile, current_profile.set(workspace)))
+        person = str(session.get("person") or "")
+        if person:
+            tokens.append((current_person, current_person.set(person)))
+        caller = str(session.get("caller") or "")
+        if caller:
+            tokens.append((current_agent, current_agent.set(caller)))
+        scope = _dream_scope(str(session.get("role") or ""), person, str(session.get("visible_persons") or ""))
+        if scope is not None:
+            tokens.append((current_recall_scope, current_recall_scope.set(scope)))
+        try:
+            return action()
+        finally:
+            for variable, token in reversed(tokens):
+                variable.reset(token)
 
     def _dream_loop(self) -> None:
         while not self._dream_stop.is_set():
@@ -350,12 +428,17 @@ class EvolutionService:
                 kind = str(raw.get("kind") or "fact")
                 if not content or kind not in _MATERIAL_KINDS:
                     continue
-                self.memory.save_record(
-                    content=content[:4000],
-                    kind=kind,
-                    scope="profile",
-                    metadata={"source": "dream", "dreamSource": source},
-                )
+                # 资料来自团队公共库。抽出来的事实写成团队层，避免 person=shared 的个人记录谁也召不回。
+                recorded: dict[str, Any] = {
+                    "content": content[:4000],
+                    "kind": kind,
+                    "scope": "profile",
+                    "metadata": {"source": "dream", "dreamSource": source},
+                }
+                if workspace:
+                    recorded["person"] = "team"
+                    recorded["layer"] = "team"
+                self.memory.save_record(**recorded)
                 saved += 1
         finally:
             if profile_token is not None:
@@ -368,7 +451,9 @@ class EvolutionService:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
         if self.llm.configured:
-            session = self.store.append_dream_session(session_key=session_key, agent_id=agent_id, messages=messages)
+            session = self.store.append_dream_session(
+                session_key=session_key, agent_id=agent_id, messages=messages, **self._dream_actor(),
+            )
             timing = self._default_store.dream_timing()
             return {
                 "skipped": False,
