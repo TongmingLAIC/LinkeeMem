@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -37,6 +38,7 @@ from typing import Any, Iterable
 
 from linkeemem.engine.core.context import RequestContext
 from linkeemem.engine.core.hooks import Allow, AskUser, Deny, HookDecision, Rewrite
+from linkeemem.engine.timing import report_event
 
 # Field names whose VALUES will be redacted before logging. Match is
 # case-insensitive on the full key. We prefer false positives (over-
@@ -192,8 +194,13 @@ class AuditLogHook:
         critical section."""
         async with self._lock:
             if not self._tail_loaded:
+                started = time.perf_counter()
                 self._prev_hash = await asyncio.to_thread(_load_tail_hash, self._path)
                 self._tail_loaded = True
+                report_event(
+                    "audit_tail_load", (time.perf_counter() - started) * 1000,
+                    bytes=self._path.stat().st_size if self._path.exists() else 0,
+                )
             record["prev_hash"] = self._prev_hash
             # record_hash = hash(prev_hash || canonical(record_minus_record_hash))
             # Including prev_hash inside the canonical encoding chains the
@@ -201,7 +208,9 @@ class AuditLogHook:
             record_hash = _short_hash(_canonical(record))
             record["record_hash"] = record_hash
             line = _canonical(record) + "\n"
+            started = time.perf_counter()
             await asyncio.to_thread(_append_line, self._path, line)
+            report_event("audit_append", (time.perf_counter() - started) * 1000, size=len(line))
             self._prev_hash = record_hash
 
 
@@ -252,26 +261,65 @@ def verify_audit_log(path: Path | str) -> tuple[bool, str | None, int]:
 # ============================================================ helpers
 
 
+# How many bytes to read from the end of the log when resuming the chain.
+# One record is ~1-2 KB, so 1 MiB covers hundreds of records; a bigger
+# value only matters when single records approach this size.
+_TAIL_WINDOW_BYTES = 1 << 20
+
+
+def _hash_from_jsonl_line(raw: str | bytes) -> str | None:
+    """Parse one JSONL record and return its record_hash, if readable."""
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    try:
+        rec = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    h = rec.get("record_hash")
+    return h if isinstance(h, str) else None
+
+
 def _load_tail_hash(path: Path) -> str | None:
-    """Read the last record's record_hash so we can resume the chain."""
+    """Read the last record's record_hash so we can resume the chain.
+
+    The log grows without bound while every tool call rebuilds the hook and
+    reloads the tail, so a full pass makes writes slower over time. Instead
+    read a fixed window from the end of the file and take the last complete
+    line; a torn final line (crash mid-write, no trailing newline) is
+    ignored in favour of the last complete record. Only when the window
+    holds no complete line at all (records larger than the window, or a
+    fresh small file) do we fall back to scanning the whole file.
+    """
     if not path.exists() or path.stat().st_size == 0:
         return None
-    # Audit logs are typically small; a full pass is fine and avoids
-    # subtle bugs with seek-and-scan over multi-byte UTF-8.
+    with path.open("rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        window = min(size, _TAIL_WINDOW_BYTES)
+        fh.seek(size - window)
+        data = fh.read(window)
+    parts = data.split(b"\n")
+    if window < size:
+        parts = parts[1:]  # drop the fragment cut by the window start
+    # The final element is either empty (file ends with a newline) or a
+    # torn line without one; neither is a complete record.
+    for raw in reversed(parts[:-1]):
+        raw = raw.strip()
+        if raw:
+            return _hash_from_jsonl_line(raw)
+    if window >= size:
+        return None  # the whole file was read and holds no complete record
+    # Pathological case: every line in the window was longer than it. Take
+    # the slow path once instead of failing to resume the chain.
     last = None
     with path.open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if line:
                 last = line
-    if not last:
-        return None
-    try:
-        rec = json.loads(last)
-    except json.JSONDecodeError:
-        return None
-    h = rec.get("record_hash")
-    return h if isinstance(h, str) else None
+    return _hash_from_jsonl_line(last) if last else None
 
 
 def _append_line(path: Path, line: str) -> None:

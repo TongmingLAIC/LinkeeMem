@@ -94,3 +94,31 @@ def _report(entry: dict[str, Any]) -> None:
             handle.write(line + "\n")
     except OSError:
         pass  # Timing must never fail a tool call.
+
+
+def report_event(name: str, ms: float, **fields: Any) -> None:
+    """Record one storage-layer event that is not a whole tool call.
+
+    Used by the audit log, the ingest ledger and the store schema open to
+    pin down where a slow write spent its time (lock wait, disk, tail load).
+    Appended to ``LINKEE_TIMING_FILE`` when set; printed to stderr with the
+    ``[linkeemem slow]`` prefix once it reaches ``LINKEE_SLOW_MS``. Like
+    ``CallTimer``, only names, sizes and durations are recorded.
+    """
+    entry: dict[str, Any] = {
+        "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "event": name,
+        "ms": round(ms, 1),
+        **{key: value for key, value in fields.items() if value is not None},
+    }
+    threshold = slow_threshold_ms()
+    if threshold > 0 and ms >= threshold:
+        print(f"[linkeemem slow] {json.dumps(entry, ensure_ascii=False)}", file=sys.stderr, flush=True)
+    path = os.environ.get("LINKEE_TIMING_FILE", "").strip()
+    if not path:
+        return
+    try:
+        with _WRITE_LOCK, open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # Reporting must never fail the operation it measures.

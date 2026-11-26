@@ -18,6 +18,9 @@ KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience",
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
 MAX_IMPORT_TURNS = 100
+# The most items one memory_save_batch accepts. The public tool schema in
+# server.py states the same number; callers with more split into several calls.
+MAX_BATCH_ITEMS = 200
 # The most one memory_recall returns, however large a top_k the caller asks for.
 # The memory_recall tool schema in engine/capabilities/memory/tools.py uses the same number.
 MAX_TOP_K = 100
@@ -195,6 +198,85 @@ class SharedMemory:
         if occurred:
             body["occurredAt"] = occurred
         return body
+
+    def save_records(
+        self,
+        *,
+        items: list[dict[str, Any]],
+        kind: str = "fact",
+        scope: str = "profile",
+        session_id: str = "",
+        person: str = "",
+        layer: str = "member",
+        occurred_at: Any = "",
+    ) -> dict[str, Any]:
+        """Write many memories through one storage operation.
+
+        Bulk counterpart of save_record for ingest workloads (importing
+        history, seeding a library): all items go in one plane call, one
+        transaction and one embedding pass. There is no exact-duplicate
+        suppression and no supersedes here — callers that care check with
+        recall first or update with single saves. Items carry their own
+        kind and metadata; person/layer/occurredAt apply to all of them.
+        """
+        if kind not in KINDS:
+            raise ValueError(f"不支持的 kind：{kind}")
+        if scope not in SCOPES:
+            raise ValueError(f"不支持的 scope：{scope}")
+        if layer not in LAYERS:
+            raise ValueError(f"不支持的 layer：{layer}")
+        if not isinstance(items, list) or not items:
+            raise ValueError("items 不能为空")
+        if len(items) > MAX_BATCH_ITEMS:
+            raise ValueError(f"一次最多写入 {MAX_BATCH_ITEMS} 条，请分批调用")
+        agent = current_agent.get()
+        who = person.strip()[:80] or current_person.get() or agent
+        occurred = event_time(occurred_at)
+
+        def write(operation_id: str) -> dict[str, Any]:
+            payload: list[dict[str, Any]] = []
+            for index, item in enumerate(items):
+                content = str(item.get("content") or "").strip()[:4000]
+                if not content:
+                    raise ValueError(f"第 {index + 1} 条没有 content")
+                item_kind = str(item.get("kind") or kind)
+                if item_kind not in KINDS:
+                    raise ValueError(f"第 {index + 1} 条 kind 不支持：{item_kind}")
+                extra = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                record = {
+                    **extra,
+                    "source": "linkeemem",
+                    "agent": agent,
+                    "person": who,
+                    "layer": layer,
+                }
+                if occurred:
+                    record["occurredAt"] = occurred
+                payload.append({"content": content, "kind": item_kind, "metadata": record})
+            saved = self.plane.call(
+                "lk_memory_save_batch",
+                {
+                    "operation_id": operation_id,
+                    "profile": self.profile,
+                    "items": payload,
+                    "scope": scope,
+                    **({"session_id": session_id or "shared"} if scope == "session" else {}),
+                },
+            )
+            ids = _saved_ids(saved)
+            if len(ids) != len(payload):
+                raise RuntimeError(f"存储应写入 {len(payload)} 条，实际返回 {len(ids)} 条 id")
+            return {"ids": ids}
+
+        result = self._session("write", session_id or "batch", write)
+        return {
+            "ids": result["ids"],
+            "count": len(result["ids"]),
+            "scope": scope,
+            "profile": self.profile,
+            "person": who,
+            "layer": layer,
+        }
 
     def save_conversation(
         self,
@@ -576,6 +658,24 @@ def _saved_id(saved: Any) -> str:
         if isinstance(details, dict) and details.get("id"):
             return str(details["id"])
     return ""
+
+
+def _saved_ids(saved: Any) -> list[str]:
+    """The ids of a batch write, from a flat result or a write receipt.
+
+    Same two shapes as _saved_id: ``{"ids": [...]}`` directly, or the
+    receipt's ``results[0].details.ids``.
+    """
+    if not isinstance(saved, dict):
+        return []
+    for candidate in (saved.get("ids"),):
+        if isinstance(candidate, list):
+            return [str(value) for value in candidate if value]
+    for result in saved.get("results") or []:
+        details = result.get("details") if isinstance(result, dict) else None
+        if isinstance(details, dict) and isinstance(details.get("ids"), list):
+            return [str(value) for value in details["ids"] if value]
+    return []
 
 
 def _require_saved_id(saved: Any) -> str:

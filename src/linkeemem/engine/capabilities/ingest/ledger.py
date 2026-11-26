@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -17,6 +18,7 @@ from linkeemem.engine.core.contracts import (
 )
 from linkeemem.engine.core.tools import ToolRegistry, ToolSpec
 from linkeemem.engine.core.logging import current_context
+from linkeemem.engine.timing import report_event
 
 
 def _canonical(value: Any) -> str:
@@ -168,11 +170,13 @@ class IngestLedger:
         payload = receipt.model_dump_json()
         # SQLite is the durable receipt store; the serialized JSONL append remains
         # for existing tooling. Cross-process writers cannot interleave log lines.
+        started = time.perf_counter()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?)", (receipt.receipt_id, payload))
             with self._receipts_path.open("a", encoding="utf-8") as fh:
                 fh.write(payload + "\n")
+        report_event("ledger_append", (time.perf_counter() - started) * 1000, size=len(payload))
 
     @property
     def revision(self) -> int:

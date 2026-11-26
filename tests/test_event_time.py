@@ -166,6 +166,9 @@ class EventTimeMigrationTests(unittest.TestCase):
             path = Path(tmp) / "memory.db"
             SQLiteMemoryStore(db_path=path)
             with closing(sqlite3.connect(path)) as conn, conn:
+                # The index on the column must go first; a database this old
+                # predates both the column and the partial backfill index.
+                conn.execute("DROP INDEX IF EXISTS idx_mem2_occurred_null")
                 conn.execute("ALTER TABLE memory_v2 DROP COLUMN occurred_at")
                 conn.execute(
                     "INSERT INTO memory_v2 (id, scope, profile, kind, status, content, metadata, created_at, updated_at) "

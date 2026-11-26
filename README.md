@@ -4,20 +4,66 @@
 
 这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体不用把背景再讲一遍。
 
+## 快速上手
+
+已装好 uv 时（没装见下方「安装 uv」），在项目目录执行：
+
+```bash
+uv sync --locked
+cp .env.example .env          # Windows PowerShell：Copy-Item .env.example .env
+uv run --locked python scripts/render_mcp_config.py
+```
+
+然后把生成的 `integrations/mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置，把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录，重启智能体。不填模型和向量配置也能读写记忆。细节见下文。
+
+目录：[共享方式](#共享方式) · [安装](#安装) · [接入](#接入) · [云端](#云端) · [记忆里有什么](#记忆里有什么) · [备份与重置](#备份与重置) · [交给别人](#交给别人) · [验证](#验证)
+
 ## 共享方式
 
 默认 `LINKEE_PROFILE=shared`。智能体的名字只写在每条记忆的 `agent` 字段上，召回时不过滤。
 
-同一台机器上的多个智能体要共享，就必须启动同一个 LinKeeMem 目录。各装一份、各写各的 `data/`，彼此看不到。
+同一台机器上的多个智能体要共享，就必须启动同一个 LinKeeMem 项目目录。各装一份、各写各的 `data/`，彼此看不到。
 
 ## 安装
 
-需要 Python 3.11 或更高版本。Windows、macOS、Linux 使用同一套代码。
+推荐用 uv 管理 Python 和依赖。项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`，`scripts/` 下的启动脚本会自动使用它。Windows、macOS、Linux 使用同一套代码。
 
-Windows：
+### 安装 uv
+
+首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装。已安装 uv 时可以跳过此步骤。
+
+WSL、Linux 或 macOS：
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+```
+
+Windows PowerShell：
 
 ```powershell
-cd LinKeeMem
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv --version
+```
+
+安装后重新打开终端，让安装器配置的 PATH 生效。
+
+### 安装依赖
+
+进入自己克隆的项目目录，按锁文件安装（Bash 和 PowerShell 写法相同）：
+
+```bash
+cd /path/to/LinKeeMem
+uv sync --locked
+uv pip check
+```
+
+请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
+
+不用 uv 时，也可以用 Python 3.11 或更高版本自己建虚拟环境。Windows：
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -e .
 ```
@@ -25,10 +71,13 @@ python -m venv .venv
 macOS 和 Linux：
 
 ```bash
-cd LinKeeMem
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
+
+下文的 `uv run --locked python ...` 在这种情况下换成 `.venv` 里的 `python`。
+
+### 配置
 
 将项目根目录的 `.env.example` 复制为 `.env`，填写部署配置。HTTP 和 stdio 入口启动时都会自动加载这个文件，不依赖启动工作目录。真实 `.env` 已被 Git 忽略，不要提交密钥。
 
@@ -42,54 +91,29 @@ python3 -m venv .venv
 
 这三项留空时，记忆的读写仍然可用。经验生成把提示词交回当前智能体，由它自己的模型完成。三项都填上之后，服务在进程里自己请求模型，并在空闲后后台沉淀。
 
-在当前机器上生成配置。Windows 用虚拟环境里的 `python`，macOS 和 Linux 用 `.venv/bin/python`：
+在当前机器上生成 MCP 配置：
 
 ```bash
-python scripts/render_mcp_config.py
+uv run --locked python scripts/render_mcp_config.py
 ```
 
 生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。
 
-## WSL 中使用 uv 配置环境
-
-项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`。
-
-首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装：
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-uv --version
-```
-
-进入自己克隆的项目目录后，安装或重新同步依赖：
-
-```bash
-cd /path/to/LinkeeMem
-uv sync --locked
-uv pip check
-```
-
-请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
-
 ### 启动
 
-配置好环境后，在 WSL Bash 中进入项目目录，直接启动 HTTP 服务：
-
-```bash
-cd /path/to/LinkeeMem
-uv run --locked python scripts/run_http.py
-```
-
-默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
-
-本地 stdio MCP 使用以下命令，由 MCP 客户端启动并通过标准输入输出通信：
+本地 stdio MCP 由 MCP 客户端按上面的配置启动，通过标准输入输出通信，不需要手动运行。在终端里手动执行时，进程会等待协议消息，不会打开网页：
 
 ```bash
 uv run --locked python scripts/run_mcp.py
 ```
 
-终端执行 stdio 命令时，进程会等待协议消息，不会打开网页。
+HTTP 服务在项目目录直接启动：
+
+```bash
+uv run --locked python scripts/run_http.py
+```
+
+默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
 
 ## 接入
 
@@ -132,11 +156,13 @@ mem.example.com {
 
 上面这一把令牌就是正常的 MCP 接入。本地 stdio 和云端 HTTP 都这样用，接入方读写同一份库，不经过管理平台。团队管理是企业增强：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。
 
+管理平台是单独的 LinkeeMemAdmin 仓库。它启动后在自己的 `data/keys/public.pem` 生成公钥，把这个路径填进 `LINKEE_AUTH_PUBLIC_KEY_FILE`，再在它控制台的「记忆服务连接」页填这里的地址和 `LINKEE_ADMIN_TOKEN`。团队、成员、令牌签发和待评测经验都在管理平台上操作，详见它的 README。
+
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
 ## 记忆里有什么
 
-五块都在同一份 `data/memory` 里，默认 profile 是 `shared`：
+五块都在同一份 `data/memory` 里，默认 profile 是 `shared`。开了团队令牌后，每个团队各用一份，下表的 `storage/shared/` 换成 `storage/<团队标识>/`：
 
 | 内容 | 写入 | 检索 | 位置 |
 | --- | --- | --- | --- |
@@ -186,7 +212,7 @@ mem.example.com {
 
 #### 配置向量模型
 
-向量这一路默认关闭。三种选法，在 MCP 配置的环境变量里填，改完重启服务：
+向量这一路默认关闭。三种选法，在 `.env` 里填（`.env.example` 里已有这几项，去掉注释即可；MCP 配置的 `env` 里有同名项时以它为准），改完重启服务：
 
 | 想要 | 怎么配 | 特点 |
 |---|---|---|
@@ -205,9 +231,9 @@ mem.example.com {
 记忆的向量只认这几项，不会借用 `LINKEE_LLM_*` 的地址和密钥。
 
 - 配错了不影响使用：目录不存在、缺文件或名字拼错时，日志里记一条原因（`memory_embedding_unavailable` 或 `memory_embedding_unknown_provider`），记忆照常按关键词召回，改好配置重启即可。
-- 确认有没有开：`python scripts/backfill_memory_vectors.py --status`，开了会显示模型名和已有向量的条数，没开会提示怎么配置。
+- 确认有没有开：`uv run --locked python scripts/backfill_memory_vectors.py --status`，开了会显示模型名和已有向量的条数，没开会提示怎么配置。
 - 写入不被拖住：记忆先存下，再算向量。失败或超过 `LINKEE_MEMORY_EMBED_TIMEOUT` 秒（默认 5）时，这条记忆照样保存、照样能按关键词找到，只是暂时没有向量。召回时同样受这个时限约束。
-- 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `python scripts/backfill_memory_vectors.py` 补上（环境变量与 MCP 配置相同）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
+- 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `uv run --locked python scripts/backfill_memory_vectors.py` 补上（同样读取 `.env`）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
 - 规模：向量在库里逐条比对，1 万条记忆约 0.2 秒，适合几万条以内。
 
 旧库首次启动时自动补列、建索引、建向量表，不需要手动迁移。所用 SQLite 不带 FTS5 时，关键词一路退回逐条比对，结果相同，只是记忆多了会慢。
@@ -217,11 +243,11 @@ mem.example.com {
 `scripts/data_admin.py` 处理记忆库（`LINKEE_DATA_ROOT`）和经验库（`SKILL_EVOLUTION_DATA_DIR`），不碰 `data/http` 下的令牌：
 
 ```bash
-python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
-python scripts/data_admin.py list
-python scripts/data_admin.py restore data/backups/<目录> --yes
-python scripts/data_admin.py reset --yes                   # 清空
-python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
+uv run --locked python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
+uv run --locked python scripts/data_admin.py list
+uv run --locked python scripts/data_admin.py restore data/backups/<目录> --yes
+uv run --locked python scripts/data_admin.py reset --yes                   # 清空
+uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
 ```
 
 - `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
@@ -231,33 +257,16 @@ python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # �
 
 ## 交给别人
 
-把整个 `LinKeeMem` 目录打包。不要带 `.venv/` 和 `data/`。对方按上面的安装步骤在自己的机器上创建虚拟环境，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
+把整个 `LinKeeMem` 目录打包。不要带 `.venv/`、`data/` 和 `.env`：`.env` 里有模型密钥和令牌，`data/` 里有记忆和 `data/http/mcp_token`。对方按上面的安装步骤在自己的机器上安装依赖，从 `.env.example` 复制出自己的 `.env`，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
 
 ## 验证
 
 ```bash
-python -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 这组测试不访问模型。其中 `tests/test_recall_regression.py` 是一组固定的中文召回用例，改了召回逻辑后它失败，说明用户看到的结果变了。
 
-### 压测
-
-`scripts/stress_memory.py` 在临时目录里跑，不碰 `data/`：
-
-```bash
-python scripts/stress_memory.py long --ops 6000      # 单进程连续写、查、删，按每 500 次报告耗时，看会不会越用越慢
-python scripts/stress_memory.py procs --procs 8 --writes 100   # 多个进程同时写同一个库，报告出错、丢失和最慢一次
-```
-
-### 排查变慢
-
-每次存储调用都会计时，分成 `setup`（读取配置和工具列表）、`operation`（打开或关闭操作）、`assemble`（装配存储）、`call`（执行）、`close`（关闭存储）几个阶段。超过 `LINKEE_SLOW_MS`（默认 1000 毫秒）的调用会在标准错误打印一行 `[linkeemem slow]`。设置 `LINKEE_TIMING_FILE` 后，每次调用都追加一行 JSON 到这个文件，可以事后统计哪个阶段随数据量增长。记录里只有工具名、返回条数和耗时，不含记忆内容。
-
-### 升级 MCP SDK
-
-本地 stdio 和远程 `/mcp` 使用同一套 MCP SDK 适配逻辑，支持 `2026-07-28` 和旧版握手客户端。远程客户端的 `Accept` 应同时包含 `application/json` 和 `text/event-stream`，普通工具调用返回 JSON。
-
-升级时，先在 `pyproject.toml` 更新 `mcp` 的固定版本，再重新安装项目并运行验证命令。发布前，用新版和旧版客户端验证工具列表、记忆写入与召回，并检查远程 Bearer 鉴权和调用者归属。若 SDK 的 Python 接口发生变化，在 `src/linkeemem/mcp_adapter.py` 调整接口映射。若需回滚，恢复上一个已验证的 SDK 版本并重新安装。若升级同时修改了适配代码，部署上一个已验证的项目版本。
+压测、排查变慢和升级 MCP SDK 见 [docs/开发与排查.md](docs/开发与排查.md)。
 
 仓库内部分组件采用 Apache-2.0，许可证文件随目录提供。
