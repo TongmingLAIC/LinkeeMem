@@ -287,8 +287,9 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             name="kb_add_text",
             description=(
                 "Store inline unstructured text in the knowledge base. The text "
-                "is chunked, embedded, immediately searchable, and persisted "
-                "under the active profile by default."
+                "is chunked, immediately searchable, and persisted under the "
+                "active profile by default. An embedding model enables semantic "
+                "search; without one, keyword/BM25 search is used automatically."
             ),
             input_schema={
                 "type": "object",
@@ -306,7 +307,9 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             name="kb_add_file",
             description=(
                 "Ingest a single document file (.md / .markdown / .txt) into the "
-                "knowledge base — chunked, embedded, and immediately searchable. "
+                "knowledge base — chunked and immediately searchable. An embedding "
+                "model enables semantic search; without one, keyword/BM25 search "
+                "is used automatically. "
                 "Use this both when the user adds a NEW file and when they UPDATE "
                 "an existing one; re-ingesting the same path replaces its chunks "
                 "instead of duplicating them. The path must be inside an allowed root "

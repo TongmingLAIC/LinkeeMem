@@ -153,6 +153,32 @@ def build_plane_embedding(cfg: EmbeddingConfig, *, fallback_llm: LLMConfig | Non
     directory or library) must not take every tool call down with it. It is
     replaced by one that explains the failure when something tries to embed.
     """
+    if cfg.provider not in LOCAL_PROVIDERS:
+        def _has_secret(value: Any) -> bool:
+            if value is None:
+                return False
+            raw = value.get_secret_value() if hasattr(value, "get_secret_value") else value
+            return bool(str(raw).strip())
+
+        has_api_base = cfg.api_base is not None or bool(
+            fallback_llm
+            and fallback_llm.api_base
+            and _has_secret(fallback_llm.api_key)
+        )
+        has_api_key = _has_secret(cfg.api_key) or bool(
+            fallback_llm and _has_secret(fallback_llm.api_key)
+        )
+        if not has_api_base and not has_api_key:
+            reason = (
+                f"{cfg.provider} embedding has no api_base or api_key; "
+                "keyword-only KB fallback is active"
+            )
+            _warn_once(
+                "embedding_unavailable",
+                reason,
+                {"provider": cfg.provider, "err": reason},
+            )
+            return UnavailableEmbedding(reason)
     try:
         return build_embedding(cfg, fallback_llm=fallback_llm)
     except Exception as exc:  # noqa: BLE001 - embedding is optional for everything but search

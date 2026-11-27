@@ -915,7 +915,15 @@ class IngestService:
             await self._kb.record_incremental_ingest()
             return {"chunks_added": 0, "chunks_deleted": len(stale_ids), "note": "file was empty"}
         texts = [c.text for c in chunks]
-        vectors = await provider.embed_texts(texts)
+        if provider is None:
+            vectors = [[] for _ in chunks]
+        else:
+            try:
+                vectors = await provider.embed_texts(texts)
+            except Exception as exc:  # noqa: BLE001 - switch this KB to lexical mode
+                await self._kb.enable_keyword_fallback(str(exc))
+                store = self._kb.vector_store
+                vectors = [[] for _ in chunks]
         await store.add(
             ids=[c.id for c in chunks],
             texts=texts,
@@ -2015,6 +2023,11 @@ def build_ingest_service(
     graph: GraphService | None,
     llm_client: TextModelClient,
 ) -> IngestService:
+    ingest_mode = settings.kb.ingest_mode
+    if kb is not None and getattr(kb.vector_store, "name", "") == "keyword":
+        # CocoIndex writes vector columns and cannot operate without an
+        # embedder; the lexical KB keeps the same tools through direct ingest.
+        ingest_mode = "direct"
     return IngestService(
         kb=kb,
         db=db,
@@ -2024,7 +2037,7 @@ def build_ingest_service(
         profile_data_dir=settings.data.data_dir,
         chunk_size=settings.retrieval.chunk_size,
         chunk_overlap=settings.retrieval.chunk_overlap,
-        ingest_mode=settings.kb.ingest_mode,
+        ingest_mode=ingest_mode,
         allowed_roots=[Path(p).expanduser() for p in settings.hooks.path_allowlist_extra],
     )
 

@@ -158,7 +158,7 @@ def _iter_raw_documents(
         except OSError as exc:
             _log.warning("read_fail", extra={"path": str(path), "err": str(exc)})
             continue
-        source = str(path.relative_to(data_dir))
+        source = path.relative_to(data_dir).as_posix()
         for ordinal, seg in enumerate(
             _split_text(text, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         ):
@@ -174,7 +174,7 @@ async def build_index(
     *,
     data_dir: Path,
     vector_store: VectorStore,
-    embedding: EmbeddingProvider,
+    embedding: EmbeddingProvider | None,
     chunk_size: int,
     chunk_overlap: int,
     batch_size: int = 64,
@@ -182,6 +182,8 @@ async def build_index(
     """Load, chunk, embed, and upsert everything in `data_dir` into the store.
 
     Returns a stats dict: {pre_chunked, raw_chunks, total_embedded}.
+    With no embedding provider, chunks are persisted for lexical retrieval and
+    ``total_embedded`` remains zero.
     """
     data_dir = Path(data_dir)
     stats = {"pre_chunked": 0, "raw_chunks": 0, "total_embedded": 0}
@@ -209,7 +211,11 @@ async def build_index(
     for i in range(0, len(chunks), batch_size):
         batch = chunks[i : i + batch_size]
         texts = [c.text for c in batch]
-        vectors = await embedding.embed_texts(texts)
+        vectors = (
+            await embedding.embed_texts(texts)
+            if embedding is not None
+            else [[] for _ in batch]
+        )
         if len(vectors) != len(batch):
             raise ValueError(
                 f"embedding count mismatch: expected {len(batch)}, got {len(vectors)}"
@@ -232,7 +238,8 @@ async def build_index(
                 for c in batch
             ],
         )
-        stats["total_embedded"] += len(batch)
+        if embedding is not None:
+            stats["total_embedded"] += len(batch)
 
     _log.info("index_built", extra=stats)
     return stats
