@@ -14,7 +14,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linkeemem.admin_data import approve_experience, list_experiences, list_memories
+from linkeemem.admin_data import (
+    approve_experience,
+    get_experience,
+    get_memory,
+    list_experiences,
+    list_memories,
+    reject_experience,
+    set_memory_status,
+    update_experience,
+    update_memory,
+)
 from linkeemem.auth import (
     AccessStore,
     AuthContext,
@@ -26,7 +36,7 @@ from linkeemem.auth import (
 )
 from linkeemem.http_transport import HttpTransport, read_settings
 from linkeemem.server import current_remote
-from test_linkeemem import FakePlane, ReceiptPlane, ScriptedLLM, build
+from test_linkeemem import FakePlane, LookupPlane, ReceiptPlane, ScriptedLLM, build
 
 TOKEN = "test-token-0123456789"
 ADMIN = "admin-token-0123456789"
@@ -432,6 +442,33 @@ class IsolationRepairTests(unittest.TestCase):
             finally:
                 server.evolution.store.close()
 
+    def test_member_hard_forget_is_only_an_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=LookupPlane())
+            try:
+                self._as("zhangsan")
+                saved = call(server, "memory_save", {"content": "张三的草稿"})
+                item_id = saved["result"]["structuredContent"]["id"]
+                forgotten = call(server, "memory_forget", {"id": item_id, "hard": True})
+                self.assertFalse(forgotten["result"].get("isError"))
+                sent = [arguments for name, arguments in plane.calls if name == "lk_memory_forget"]
+                self.assertEqual(sent[-1]["hard"], False)
+                current_auth.set(None)
+                current_access.set(None)
+                own = call(server, "memory_save", {"content": "本机草稿"})
+                call(server, "memory_forget", {"id": own["result"]["structuredContent"]["id"], "hard": True})
+                sent = [arguments for name, arguments in plane.calls if name == "lk_memory_forget"]
+                self.assertEqual(sent[-1]["hard"], True)
+                self._as("admin", role="admin")
+                managed = call(server, "memory_save", {"content": "管理员草稿", "layer": "member"})
+                call(server, "memory_forget", {"id": managed["result"]["structuredContent"]["id"], "hard": True})
+                sent = [arguments for name, arguments in plane.calls if name == "lk_memory_forget"]
+                self.assertEqual(sent[-1]["hard"], True)
+            finally:
+                current_auth.set(None)
+                current_access.set(None)
+                server.evolution.store.close()
+
     def test_team_admin_cannot_change_process_wide_dream_timing(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, _plane = build(tmp)
@@ -613,14 +650,274 @@ class ExperienceApprovalTests(unittest.TestCase):
                 else:
                     os.environ["LINKEE_DATA_ROOT"] = previous
 
+    def test_review_edit_reject_and_memory_can_be_restored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.environ.get("LINKEE_DATA_ROOT")
+            os.environ["LINKEE_DATA_ROOT"] = directory
+            try:
+                database = Path(directory) / "storage" / "alpha" / "memory.db"
+                database.parent.mkdir(parents=True)
+                connection = sqlite3.connect(database)
+                try:
+                    connection.execute(
+                        """
+                        CREATE TABLE memory_v2 (
+                          id TEXT PRIMARY KEY, kind TEXT, status TEXT, content TEXT, metadata TEXT,
+                          layer TEXT, person TEXT, content_key TEXT, terms TEXT, archived_at REAL,
+                          created_at REAL, updated_at REAL
+                        )
+                        """
+                    )
+                    connection.execute(
+                        "INSERT INTO memory_v2 (id, kind, status, content, metadata, layer, person, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        ("exp-1", "experience", "active", "先检查环境\n第二行", json.dumps({"name": "部署", "person": "zhangsan", "status": "pending", "layer": "member", "scripts": ["a.sh"]}), "member", "zhangsan", 1, 1),
+                    )
+                    connection.execute(
+                        "INSERT INTO memory_v2 (id, kind, status, content, metadata, layer, person, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        ("fact-1", "fact", "active", "周会在周一", json.dumps({"person": "zhangsan", "layer": "member", "supersedes": "fact-0"}), "member", "zhangsan", 2, 2),
+                    )
+                    connection.execute("CREATE TABLE memory_vec (id TEXT PRIMARY KEY, model TEXT, dim INTEGER, vec BLOB)")
+                    connection.execute("INSERT INTO memory_vec VALUES ('fact-1', 'mock', 2, X'0000')")
+                    connection.commit()
+                finally:
+                    connection.close()
+                full = get_experience("alpha", "exp-1")
+                self.assertIn("第二行", full["content"])
+                self.assertEqual(full["scripts"], ["a.sh"])
+                update_experience("alpha", "exp-1", "先检查环境\n改过", name="上线", description="发布步骤")
+                self.assertEqual(get_experience("alpha", "exp-1")["name"], "上线")
+                self.assertEqual(list_memories("alpha", query="改过")[0]["id"], "exp-1")
+                self.assertEqual(reject_experience("alpha", "exp-1")["recordStatus"], "archived")
+                self.assertEqual(list_experiences("alpha"), [])
+                self.assertEqual(list_memories("alpha", state="archived")[0]["id"], "exp-1")
+                with self.assertRaises(ValueError):
+                    approve_experience("alpha", "exp-1")
+                listed = list_memories("alpha", person="zhangsan", layer="member")
+                self.assertEqual(listed[0]["id"], "fact-1")
+                self.assertEqual(listed[0]["supersedes"], "fact-0")
+                update_memory("alpha", "fact-1", "周会改到周二")
+                self.assertEqual(get_memory("alpha", "fact-1")["content"], "周会改到周二")
+                self.assertEqual(set_memory_status("alpha", "fact-1", "archived")["recordStatus"], "archived")
+                self.assertEqual(list_memories("alpha"), [])
+                self.assertEqual(set_memory_status("alpha", "fact-1", "active")["recordStatus"], "active")
+                connection = sqlite3.connect(database)
+                try:
+                    stored = connection.execute("SELECT content_key, terms, archived_at FROM memory_v2 WHERE id = 'fact-1'").fetchone()
+                    self.assertTrue(stored[0])
+                    self.assertIn("周会", stored[1])
+                    self.assertIsNone(stored[2])
+                    stale_vec = connection.execute("SELECT 1 FROM memory_vec WHERE id = 'fact-1'").fetchone()
+                    self.assertIsNone(stale_vec)
+                finally:
+                    connection.close()
+                private, _pem, public_pem = generate_keypair()
+                del private
+                server, _plane = build(directory)
+                gate = load_gate(
+                    {
+                        "LINKEE_AUTH_PUBLIC_KEY": public_pem,
+                        "LINKEE_ADMIN_TOKEN": ADMIN,
+                        "LINKEE_AUTH_STORE": str(Path(directory) / "policy.json"),
+                    }
+                )
+                transport = HttpTransport(server, "", set(), gate=gate)
+                try:
+                    raw = json.dumps({
+                        "revoked": [{"jti": "gone", "exp": 9_000_000_000}],
+                        "grants": [{"workspace": "alpha", "reader": "lisi", "subject": "zhangsan"}],
+                    }).encode("utf-8")
+                    response = transport.handle(
+                        "PUT",
+                        "/admin/policy",
+                        {"authorization": f"Bearer {ADMIN}", "content-type": "application/json", "content-length": str(len(raw))},
+                        raw,
+                    )
+                    self.assertEqual(response.status, 200, response.body)
+                    replaced = json.loads(response.body)
+                    self.assertEqual(replaced["grants"], [{"workspace": "alpha", "reader": "lisi", "subject": "zhangsan"}])
+                    self.assertEqual(replaced["revoked"], [{"jti": "gone", "exp": 9_000_000_000}])
+                    found = transport.handle(
+                        "GET",
+                        "/admin/memory?workspace=alpha&id=fact-1",
+                        {"authorization": f"Bearer {ADMIN}"},
+                        b"",
+                    )
+                    self.assertEqual(json.loads(found.body)["content"], "周会改到周二")
+                finally:
+                    server.evolution.store.close()
+            finally:
+                if previous is None:
+                    os.environ.pop("LINKEE_DATA_ROOT", None)
+                else:
+                    os.environ["LINKEE_DATA_ROOT"] = previous
+
     def test_missing_gate_hides_admin(self):
         with tempfile.TemporaryDirectory() as directory:
-            server, _plane = build(directory)
+            previous = os.environ.get("LINKEE_DATA_ROOT")
+            os.environ["LINKEE_DATA_ROOT"] = directory
+            server, plane = build(directory)
+            plane.tool_definitions = lambda: [
+                {"name": "lk_kb_search", "description": "搜索知识库。", "inputSchema": {"type": "object"}},
+                {"name": "lk_db_query", "description": "查询表。", "inputSchema": {"type": "object"}},
+                {"name": "lk_graph_search", "description": "查询图谱。", "inputSchema": {"type": "object"}},
+            ]
             try:
-                response = HttpTransport(server, TOKEN, set()).handle("GET", "/admin/policy", {}, b"")
-                self.assertEqual(response.status, 404)
+                database = Path(directory) / "storage" / server.profile / "memory.db"
+                database.parent.mkdir(parents=True)
+                connection = sqlite3.connect(database)
+                try:
+                    connection.execute(
+                        """
+                        CREATE TABLE memory_v2 (
+                          id TEXT PRIMARY KEY, kind TEXT, status TEXT, content TEXT, metadata TEXT,
+                          layer TEXT, person TEXT, recall_count INTEGER DEFAULT 0, last_recalled_at REAL,
+                          created_at REAL, updated_at REAL
+                        )
+                        """
+                    )
+                    connection.execute(
+                        "INSERT INTO memory_v2 VALUES ('p-1', 'preference', 'active', '我喜欢深色主题', '{}', 'member', 'shared', 3, 10, 1, 1)"
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+                transport = HttpTransport(server, TOKEN, set())
+                # 企业专用的策略路由仍然不存在，但个人模式可以用共享令牌看库、删错记忆。
+                self.assertEqual(transport.handle("GET", "/admin/policy", {}, b"").status, 404)
+                self.assertEqual(transport.handle("GET", "/admin/status", {}, b"").status, 401)
+                status = transport.handle("GET", "/admin/status", {"authorization": f"Bearer {TOKEN}"}, b"")
+                self.assertEqual(json.loads(status.body)["mode"], "personal")
+                listed = transport.handle("GET", "/admin/memories", {"authorization": f"Bearer {TOKEN}"}, b"")
+                self.assertEqual(json.loads(listed.body)["items"][0]["recallCount"], 3)
+                raw = json.dumps({"id": "p-1"}).encode("utf-8")
+                deleted = transport.handle(
+                    "POST",
+                    "/admin/memories/delete",
+                    {"authorization": f"Bearer {TOKEN}", "content-type": "application/json", "content-length": str(len(raw))},
+                    raw,
+                )
+                self.assertEqual(deleted.status, 200)
+                after = transport.handle("GET", "/admin/memories", {"authorization": f"Bearer {TOKEN}"}, b"")
+                self.assertEqual(json.loads(after.body)["items"], [])
+
+                tools = {tool["name"]: tool["description"] for tool in server.tool_definitions()}
+                self.assertIn("memory_save", tools["kb_search"])
+                self.assertIn("团队公共资料", tools["db_query"])
+                self.assertIn("团队公共资料", tools["graph_search"])
+                self.assertIn("kb/db/graph", tools["memory_save"])
             finally:
+                if previous is None:
+                    os.environ.pop("LINKEE_DATA_ROOT", None)
+                else:
+                    os.environ["LINKEE_DATA_ROOT"] = previous
                 server.evolution.store.close()
+
+    def test_dream_replaces_conflicting_preference_and_http_allows_parallel_calls(self):
+        import threading as _threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = ScriptedLLM(
+                [
+                    json.dumps(
+                        {
+                            "summary": "用户改口成浅色主题",
+                            "userGoal": "调整主题",
+                            "keyContext": "",
+                            "toolUsage": [],
+                            "preferences": ["我改用浅色主题"],
+                        }
+                    ),
+                    json.dumps({"decision": "skip", "action": "skip", "confidence": 0.9}),
+                ]
+            )
+            class ScoredLookupPlane(LookupPlane):
+                def call(self, name, arguments):
+                    answer = super().call(name, arguments)
+                    if name == "lk_memory_recall":
+                        by_id = {item["id"]: item.get("score", 0.0) for item in self.saved}
+                        for item in answer.get("results") or []:
+                            item["score"] = by_id.get(item["id"], 0.0)
+                    return answer
+
+            plane = ScoredLookupPlane()
+            server, _ = build(tmp, llm, plane=plane)
+            try:
+                current_profile_token = current_auth.set(
+                    AuthContext("alpha", "zhangsan", "member", "cursor", frozenset({"*"}), "j-1")
+                )
+                old = call(server, "memory_save", {"content": "我习惯深色主题", "kind": "preference"})["result"]["structuredContent"]
+                plane.saved[-1]["score"] = 0.82
+                server.evolution.ingest(
+                    session_key="s-pref",
+                    agent_id="cursor",
+                    messages=[{"role": "user", "content": "以后都用浅色主题"}],
+                )
+                current_auth.reset(current_profile_token)
+                server.evolution.store.update_dream_timing({"idleSeconds": 0, "accumulateRounds": 1})
+                dreamed = server.evolution.dream_once()
+                self.assertEqual(dreamed["sessions"][0]["outcome"]["preferences"], 1)
+                self.assertEqual(plane.saved[0]["status"], "archived")
+                prefs = [item for item in plane.saved if item.get("kind") == "preference" and item.get("status", "active") == "active"]
+                self.assertEqual(len(prefs), 1)
+                self.assertEqual(prefs[0]["metadata"]["supersedes"], old["id"])
+
+                barrier = _threading.Barrier(2, timeout=5)
+                original = server.call_tool
+
+                def blocking_call(name, arguments, caller="agent"):
+                    if name in {"memory_recall", "evolution_status"}:
+                        barrier.wait()
+                    return original(name, arguments, caller)
+
+                server.call_tool = blocking_call
+                transport = HttpTransport(server, TOKEN, set())
+
+                def one_http(tool_name: str) -> int:
+                    init_raw = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+                        }
+                    ).encode("utf-8")
+                    opened = transport.handle(
+                        "POST",
+                        "/mcp",
+                        {"authorization": f"Bearer {TOKEN}", "content-type": "application/json", "accept": "application/json", "content-length": str(len(init_raw))},
+                        init_raw,
+                    )
+                    session = opened.headers["Mcp-Session-Id"]
+                    args = {"query": "主题"} if tool_name == "memory_recall" else {}
+                    call_raw = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool_name, "arguments": args}}).encode("utf-8")
+                    reply = transport.handle(
+                        "POST",
+                        "/mcp",
+                        {
+                            "authorization": f"Bearer {TOKEN}",
+                            "content-type": "application/json",
+                            "accept": "application/json",
+                            "content-length": str(len(call_raw)),
+                            "mcp-session-id": session,
+                        },
+                        call_raw,
+                    )
+                    return reply.status
+
+                statuses: list[int] = []
+                threads = [
+                    _threading.Thread(target=lambda n=tool_name: statuses.append(one_http(n)))
+                    for tool_name in ("memory_recall", "evolution_status")
+                ]
+                for item in threads:
+                    item.start()
+                for item in threads:
+                    item.join(timeout=8)
+                # 如果是之前的 CapacityLimiter(1)，第一个工具会一直等不到第二个工具进 barrier。
+                self.assertEqual(statuses, [200, 200])
+            finally:
+                current_auth.set(None)
+                server.evolution.close()
 
 
 if __name__ == "__main__":

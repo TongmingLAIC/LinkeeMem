@@ -144,12 +144,23 @@ def _occurred(meta: dict[str, Any], default: float) -> float:
     return parsed.timestamp()
 
 
-def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
-    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived, occurred_at = row
+def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> MemoryItem:
+    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived, occurred_at = row[:13]
     try:
         meta = json.loads(meta_json) if meta_json else {}
     except json.JSONDecodeError:
         meta = {}
+    recall_count = 0
+    last_recalled_at = None
+    if len(row) >= 15:
+        try:
+            recall_count = int(row[13] or 0)
+        except (TypeError, ValueError):
+            recall_count = 0
+        try:
+            last_recalled_at = float(row[14]) if row[14] is not None else None
+        except (TypeError, ValueError):
+            last_recalled_at = None
     return MemoryItem(
         id=rid,
         scope=scope,
@@ -162,6 +173,9 @@ def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
         metadata=meta,
         created_at=str(created_at),
         occurred_at=str(occurred_at if occurred_at is not None else created_at),
+        match_source=match_source,
+        recall_count=recall_count,
+        last_recalled_at=last_recalled_at,
     )
 
 
@@ -286,6 +300,10 @@ class SQLiteMemoryStore:
                 conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
         if "occurred_at" not in columns:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN occurred_at REAL")
+        if "recall_count" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+        if "last_recalled_at" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN last_recalled_at REAL")
         # The backfill scans below re-run on every store open (a fresh plane is
         # built per tool call), so they must stay cheap on large databases:
         # these partial indexes keep them O(log n) once every legacy row is
@@ -737,6 +755,8 @@ class SQLiteMemoryStore:
             out.append(item)
             if len(out) >= top_k:
                 break
+        if out:
+            await asyncio.to_thread(self._note_recalled, [item.id for item in out])
         return out
 
     # ------------------------------------------------------------- get
@@ -746,9 +766,11 @@ class SQLiteMemoryStore:
 
         def _run() -> MemoryItem | None:
             with closing(self._conn()) as conn, conn:
+                columns = {info[1] for info in conn.execute("PRAGMA table_info(memory_v2)")}
+                extras = ", recall_count, last_recalled_at" if "recall_count" in columns else ""
                 row = conn.execute(
                     "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at, occurred_at FROM memory_v2 WHERE id=?",
+                    f"embedding, created_at, updated_at, archived_at, occurred_at{extras} FROM memory_v2 WHERE id=?",
                     (item_id,),
                 ).fetchone()
             return _row_to_item(row) if row else None
@@ -824,13 +846,28 @@ class SQLiteMemoryStore:
         with closing(self._conn()) as conn, conn:
             return conn.execute(sql, bind).fetchall()
 
+    def _note_recalled(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        now = time.time()
+        with closing(self._conn()) as conn, conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
+            if "recall_count" not in columns:
+                return
+            for item_id in item_ids:
+                conn.execute(
+                    "UPDATE memory_v2 SET recall_count = COALESCE(recall_count, 0) + 1, "
+                    "last_recalled_at = ? WHERE id = ?",
+                    (now, item_id),
+                )
+
     def _exact(self, where: str, bind: list[Any], key: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         rows = self._rows(
             f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} AND m.content_key=? "
             "ORDER BY m.occurred_at DESC, m.created_at DESC LIMIT ?",
             [*bind, key, top_k],
         )
-        return [(1.0, _row_to_item(row, score=1.0)) for row in rows]
+        return [(1.0, _row_to_item(row, score=1.0, match_source="exact")) for row in rows]
 
     async def _by_vector(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         """Memories whose vector is close enough to the query's; empty when vectors are off or failing."""
@@ -862,7 +899,10 @@ class SQLiteMemoryStore:
         threshold = min_similarity()
         order = [int(i) for i in np.argsort(-similarity) if similarity[i] >= threshold][:limit]
         return [
-            (float(similarity[i]), _row_to_item(rows[i][:-1], score=round(float(similarity[i]), 4)))
+            (
+                float(similarity[i]),
+                _row_to_item(rows[i][:-1], score=round(float(similarity[i]), 4), match_source="vector"),
+            )
             for i in order
         ]
 
@@ -905,7 +945,7 @@ class SQLiteMemoryStore:
         out: list[tuple[float, MemoryItem]] = []
         for coverage, strength, row in candidates:
             score = round(0.5 * coverage + 0.5 * max(strength, 0.0) / best, 4)
-            out.append((score, _row_to_item(row, score=score)))
+            out.append((score, _row_to_item(row, score=score, match_source="keyword")))
         return out
 
 
@@ -918,16 +958,22 @@ def _fuse(*ranked: list[tuple[float, MemoryItem]]) -> list[tuple[float, MemoryIt
     """
     total: dict[str, float] = {}
     items: dict[str, MemoryItem] = {}
+    sources: dict[str, set[str]] = {}
     for results in ranked:
         ordered = sorted(results, key=lambda pair: (-pair[0], -_when(pair[1])))
         for rank, (_, item) in enumerate(ordered, start=1):
             total[item.id] = total.get(item.id, 0.0) + 1.0 / (RRF_K + rank)
             items.setdefault(item.id, item)
+            bucket = sources.setdefault(item.id, set())
+            for part in str(item.match_source or "").split("+"):
+                if part.strip():
+                    bucket.add(part.strip())
     best = len(ranked) / (RRF_K + 1)
     out: list[tuple[float, MemoryItem]] = []
     for item_id, value in total.items():
         score = round(value / best, 4)
-        out.append((score, items[item_id].model_copy(update={"score": score})))
+        route = "+".join(sorted(sources.get(item_id) or ()))
+        out.append((score, items[item_id].model_copy(update={"score": score, "match_source": route})))
     return out
 
 

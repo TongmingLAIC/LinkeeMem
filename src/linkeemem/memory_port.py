@@ -815,6 +815,10 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
 def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
     metadata = _meta(item)
     hit = _hit(item)
+    try:
+        recall_count = int(item.get("recall_count") or 0)
+    except (TypeError, ValueError):
+        recall_count = 0
     return {
         "id": str(item.get("id") or ""),
         "content": hit["snippet"],
@@ -827,6 +831,9 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "sessionKey": hit["sessionId"],
         "createdAt": _iso(_timestamp(item.get("created_at"))),
         "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
+        "matchSource": str(item.get("match_source") or ""),
+        "recallCount": recall_count,
+        "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
     }
 
 

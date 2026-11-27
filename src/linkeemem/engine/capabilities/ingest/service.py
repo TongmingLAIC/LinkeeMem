@@ -536,7 +536,7 @@ class IngestService:
                     "operations.sqlite3-shm", "operations.sqlite3-journal",
                 }:
                     continue
-                artifacts[f"{label}/{candidate.relative_to(root)}"] = self._file_hash(candidate)
+                artifacts[f"{label}/{candidate.relative_to(root).as_posix()}"] = self._file_hash(candidate)
         manifest = {
             "build_id": build_id,
             "workspace": state["workspace"],

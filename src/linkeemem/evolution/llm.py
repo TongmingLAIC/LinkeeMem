@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 DEFAULT_TIMEOUT_S = 60.0
 # Rate limits, overload and gateway errors pass; a retry later may succeed.
@@ -84,7 +85,14 @@ class ChatClient:
         )
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+            host = (urlparse(url).hostname or "").lower()
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                if host in {"127.0.0.1", "localhost", "::1"}
+                else None
+            )
+            call = opener.open if opener is not None else urllib.request.urlopen
+            with call(request, timeout=self.timeout_s) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]

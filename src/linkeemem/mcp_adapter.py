@@ -23,8 +23,9 @@ def create_server(
     tool_definitions: Callable[[], Iterable[dict[str, Any]]],
     call_tool: Callable[[str, dict[str, Any], str], dict[str, Any]],
 ) -> Server:
-    # 记忆库是进程内状态，工具调用仍然串行。
-    limiter = anyio.CapacityLimiter(1)
+    # 不同团队的召回可以并行；SQLite WAL 和每个工具自己开的操作会话负责串写。
+    # 以前容量为 1 时，一次经验生成在等模型，其他团队的召回也会卡住。
+    limiter = anyio.CapacityLimiter(32)
 
     async def list_tools(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         auth, access, remote = _attached(_ctx)

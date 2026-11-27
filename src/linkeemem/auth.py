@@ -170,6 +170,35 @@ class AccessStore:
             self._grants.discard((workspace, reader, subject))
             self._write()
 
+    def replace(self, revoked: list[Any], grants: list[Any]) -> None:
+        """用平台记录整份覆盖吊销和授权。过期吊销会在写入时丢掉。"""
+        new_revoked: dict[str, int] = {}
+        for item in revoked:
+            if not isinstance(item, dict):
+                raise ValueError("revoked 格式不正确")
+            jti = str(item.get("jti") or "").strip()
+            exp = item.get("exp")
+            if not jti or isinstance(exp, bool) or not isinstance(exp, int) or exp < 0:
+                raise ValueError("revoked 需要 jti 和 exp")
+            new_revoked[jti] = exp
+        new_grants: set[tuple[str, str, str]] = set()
+        for item in grants:
+            if not isinstance(item, dict):
+                raise ValueError("grants 格式不正确")
+            triple = (
+                str(item.get("workspace") or "").strip(),
+                str(item.get("reader") or "").strip(),
+                str(item.get("subject") or "").strip(),
+            )
+            if not all(triple):
+                raise ValueError("grants 需要 workspace、reader 和 subject")
+            new_grants.add(triple)
+        with self._lock:
+            self._revoked = new_revoked
+            self._grants = new_grants
+            self._prune()
+            self._write()
+
     def can_read(self, workspace: str, reader: str, subject: str) -> bool:
         with self._lock:
             return (workspace, reader, subject) in self._grants

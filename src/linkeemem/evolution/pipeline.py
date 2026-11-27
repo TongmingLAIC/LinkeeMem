@@ -167,6 +167,7 @@ class EvolutionService:
         self.llm = llm
         self.settings = settings
         self._sessions: dict[str, SessionBuffer] = {}
+        self._session_lock = threading.Lock()
         self._dream_stop = threading.Event()
         self._dream_thread: threading.Thread | None = None
         self._default_store.ensure_dream_timing(self._timing_defaults())
@@ -438,8 +439,16 @@ class EvolutionService:
                 if workspace:
                     recorded["person"] = "team"
                     recorded["layer"] = "team"
-                self.memory.save_record(**recorded)
-                saved += 1
+                if kind == "preference":
+                    saved += 1 if self._save_preference(
+                        content,
+                        person=str(recorded.get("person") or ""),
+                        layer=str(recorded.get("layer") or "member"),
+                        metadata=dict(recorded["metadata"]),
+                    ) else 0
+                else:
+                    self.memory.save_record(**recorded)
+                    saved += 1
         finally:
             if profile_token is not None:
                 current_profile.reset(profile_token)
@@ -466,23 +475,29 @@ class EvolutionService:
                 "accumulateRounds": timing["accumulateRounds"],
                 "outcome": None,
             }
-        buffer = self._sessions.setdefault(self._buffer_key(session_key), SessionBuffer())
-        buffer.rounds += 1
-        buffer.messages.extend(messages)
         timing = self._default_store.dream_timing()
-        ready = buffer.rounds >= timing["accumulateRounds"] or buffer.chars >= timing["accumulateMaxChars"]
+        key = self._buffer_key(session_key)
+        with self._session_lock:
+            buffer = self._sessions.setdefault(key, SessionBuffer())
+            buffer.rounds += 1
+            buffer.messages.extend(messages)
+            rounds = buffer.rounds
+            ready = rounds >= timing["accumulateRounds"] or buffer.chars >= timing["accumulateMaxChars"]
+            if ready:
+                snapshot = list(buffer.messages)
+                buffer.rounds = 0
+                buffer.messages.clear()
+            else:
+                snapshot = []
         if not ready:
             return {
                 "skipped": False,
                 "persisted": persisted,
                 "triggered": False,
-                "rounds": buffer.rounds,
+                "rounds": rounds,
                 "outcome": None,
             }
-        snapshot = list(buffer.messages)
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=snapshot)
-        buffer.rounds = 0
-        buffer.messages.clear()
         return self._triggered(persisted, outcome)
 
     def run_now(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
@@ -500,7 +515,8 @@ class EvolutionService:
                 "outcome": None,
             }
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=messages)
-        self._sessions.pop(self._buffer_key(session_key), None)
+        with self._session_lock:
+            self._sessions.pop(self._buffer_key(session_key), None)
         return self._triggered(persisted, outcome)
 
     def _generate(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
@@ -635,8 +651,9 @@ class EvolutionService:
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
+        preferences = self._save_session_preferences(summary.get("preferences"), session_key=session_key)
         if not summary_text:
-            return {"outcome": "skip", "reason": "摘要为空"}
+            return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
         user_goal = str(summary.get("userGoal") or "")[:200]
         users = user_contents(messages)
         raw_query = users[0] if users else ""
@@ -664,7 +681,7 @@ class EvolutionService:
             )
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"决策失败：{exc}", "retry": _transient(exc)}
-        return self._apply(
+        outcome = self._apply(
             decision,
             session_key=session_key,
             agent_id=agent_id,
@@ -674,6 +691,9 @@ class EvolutionService:
             raw_query=raw_query,
             memory_hits=_memory_input(hits),
         )
+        if preferences:
+            outcome["preferences"] = preferences
+        return outcome
 
     def _apply(
         self,
@@ -780,6 +800,89 @@ class EvolutionService:
                 "action": str(decision.get("action") or ""),
             },
         )
+
+    def _save_session_preferences(self, raw: Any, *, session_key: str) -> int:
+        if not isinstance(raw, list):
+            return 0
+        from linkeemem.memory_port import current_agent, current_person
+
+        person = current_person.get() or current_agent.get() or ""
+        saved = 0
+        for entry in raw[:5]:
+            text = str(entry.get("content") if isinstance(entry, dict) else entry or "").strip()
+            if not text:
+                continue
+            if self._save_preference(
+                text,
+                person=person,
+                layer="member",
+                metadata={"source": "dream", "sessionKey": session_key},
+                session_id=session_key,
+            ):
+                saved += 1
+        return saved
+
+    def _save_preference(
+        self,
+        content: str,
+        *,
+        person: str,
+        layer: str,
+        metadata: dict[str, Any],
+        session_id: str = "",
+    ) -> bool:
+        """写入一条偏好；同一个人同一层里语义相近的旧偏好用 supersedes 替换。"""
+        text = content.strip()[:4000]
+        if not text:
+            return False
+        replace = self._conflicting_preference(text, person=person, layer=layer)
+        record: dict[str, Any] = {
+            "content": text,
+            "kind": "preference",
+            "scope": "profile",
+            "session_id": session_id,
+            "metadata": metadata,
+            "layer": layer,
+        }
+        if person:
+            record["person"] = person
+        try:
+            self.memory.save_record(**record, supersedes=replace)
+        except ValueError:
+            if not replace:
+                raise
+            self.memory.save_record(**record)
+        return True
+
+    def _conflicting_preference(self, content: str, *, person: str, layer: str) -> str:
+        """同一个人、同一层里，语义相近的旧偏好会被新偏好替换。"""
+        text = content.strip()
+        if not text:
+            return ""
+        try:
+            page = self.memory.recall_query(
+                query=text[:500],
+                top_k=5,
+                layer=layer if layer in {"member", "team"} else None,
+                person=person if layer == "member" else "",
+            )
+        except Exception:
+            return ""
+        hits = page.hits if hasattr(page, "hits") else page[0] if isinstance(page, tuple) else []
+        for hit in hits:
+            if not isinstance(hit, dict) or hit.get("kind") != "preference":
+                continue
+            if person and str(hit.get("person") or "") not in {person, ""}:
+                continue
+            if layer and str(hit.get("layer") or "member") != layer:
+                continue
+            try:
+                score = float(hit.get("score") or 0)
+            except (TypeError, ValueError):
+                score = 0.0
+            if score >= 0.35 and str(hit.get("content") or "").strip() != text:
+                return str(hit.get("id") or "")
+        return ""
 
     def _prior_experience(self, item_id: str) -> str:
         found = self.memory.lookup(item_id)
