@@ -53,3 +53,5 @@ where = ["src"]
     "skills/*/*.yml",
     "skills/*/*.json",
 ]
+# 事件记忆引擎的许可证、署名和本地改动说明，随包分发。
+"linkeemem.events" = ["LICENSE", "NOTICE", "CHANGES.md"]

@@ -64,16 +64,19 @@ class DataAdminTests(unittest.TestCase):
         self.tool("memory_save", {"content": "备份后的记录：李四喜欢喝绿茶", "person": "李四"})
         restored, _ = self.admin("restore", saved["backup"], "--yes")
         self.assertEqual(self.recall("王五健身房"), ["备份前的记录：王五每周三去健身房"])
-        self.assertEqual(self.recall("李四绿茶"), [])
+        # These checks read the deployment .env. With vector recall on, a loosely related
+        # record may come back for a query, so what is asserted is whether the record
+        # itself is there, not that the query returns exactly this and nothing else.
+        self.assertNotIn("备份后的记录：李四喜欢喝绿茶", self.recall("李四绿茶"))
         # The state before the restore was backed up and can be restored in turn.
         self.admin("restore", restored["previous"], "--yes")
-        self.assertEqual(self.recall("李四绿茶"), ["备份后的记录：李四喜欢喝绿茶"])
+        self.assertIn("备份后的记录：李四喜欢喝绿茶", self.recall("李四绿茶"))
 
     def test_reset_with_seed_loads_starting_data_and_keeps_a_backup(self):
         self.tool("memory_save", {"content": "旧数据：彩排时随手写的记录", "person": "测试"})
         result, _ = self.admin("reset", "--seed", str(ROOT / "scripts" / "seed_example.json"), "--yes")
         self.assertEqual(result["seeded"], {"memories": 4, "turns": 2})
-        self.assertEqual(self.recall("彩排随手写"), [])
+        self.assertNotIn("旧数据：彩排时随手写的记录", self.recall("彩排随手写"))
         self.assertIn("李四：好的，周末值班轮到我", self.recall("周末值班"))
         self.assertTrue(Path(result["previous"], "backup.json").exists())
 

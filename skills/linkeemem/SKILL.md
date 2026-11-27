@@ -37,15 +37,19 @@ description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeem
 检索：
 
 - 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
-- 记忆条目和经验：`memory_recall`。
+- 记忆条目和经验：`memory_recall`。问一段经过、带着单号，或者记忆里一条都没查到时，它会自己另外查事件库，结果在返回的 `events` 和 `eventContext` 里。
 - 文档：`kb_search`。
 - 表格：`db_list_tables` 之后，用 `db_query_sql` 或 `db_query_nl`。
 - 图谱：先 `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse`。
+- 连接里列出了 `event_search` 时，要事件里的事实和长期记忆，或者要指定事件库，用它，例如“查完票之后我做了什么”“那个快递是怎么走的”。它按事件返回标题、摘要、时间和事实；只归并过的库返回事件里的原始记录。单个事实和偏好仍然用 `memory_recall`。
+- 连接里列出了 `event_read` 时，顺着订单号、运单号或某一天查看经过用它。
 
 写入：
 
 - 用户说出可长期保留的事实、偏好或决定：有召回权限时，先在同一连接用 `memory_recall` 查旧记录，再用 `memory_save` 写入。仅具备写入权限时，可以新增，只有拿到同域同人同层的旧记录 ID 才能指定 `supersedes`。过去发生的事按实际日期填入 `occurredAt`。
 - 用户要把一段已有的聊天记录存进来：`memory_import_conversation`，每轮带说话人，一次最多 100 轮。
+- 连接里列出了 `event_add` 时，成段的带时间的记录交给它，写入后调用 `event_build`，用 `event_status` 跟进进度。一个事件库只能构建一次，新数据换一个库名。聊天记录要存进共享记忆时仍然用 `memory_import_conversation`。
+- `event_build` 有两种方式，之后都能用 `event_search` 和 `event_read`。传 `mode=group` 只归并记录，不调用模型，几秒完成；它的检索结果和浏览结果是事件里的原始记录，没有标题和摘要，`top_k` 给到 10 左右。完整构建会调用模型写出标题、摘要、事实和长期记忆，要数次数、要跨多条记录汇总的问题答得更好。只归并过的库以后可以再用完整构建接着做。
 - 文档：`kb_add_text`、`kb_add_file` 或 `kb_add_path`。
 - 表格：`db_import_csv`、`db_import_records` 或 `db_import_path`。
 - 图谱：`graph_upsert_triples` 或 `graph_add_triples_from_text`。

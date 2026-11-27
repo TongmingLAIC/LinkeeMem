@@ -1,0 +1,31 @@
+{"type": "calendar", "timestamp": "2026-05-02T18:00:00+08:00", "data": {"from_app": "日历", "title": "项目周会", "content": "过一遍本周进度和风险", "start_time": "2026-05-06T10:00:00+08:00", "end_time": "2026-05-06T11:00:00+08:00", "remind_time": "2026-05-06T09:50:00+08:00", "calendar_type": "工作", "entities": {"organizer": "李四"}}}
+{"type": "screen", "timestamp": "2026-05-03T08:55:00+08:00", "data": {"from_app": "铁路12306", "action_description": "在 12306 查询 5月8日 北京南到上海虹桥 G15 次二等座余票", "title": "车票查询", "ocr": "G15 08:00 北京南 到 12:28 上海虹桥 二等座 有票 553元"}}
+{"type": "sms", "timestamp": "2026-05-03T09:06:00+08:00", "data": {"from_app": "短信", "content": "【铁路12306】订单E2026050301已支付，G15次5车08F，5月8日北京南开往上海虹桥。", "sender": "12306", "anchors": {"order_id": "E2026050301"}}}
+{"type": "sms", "timestamp": "2026-05-03T09:07:00+08:00", "data": {"from_app": "短信", "content": "【招商银行】您尾号6688的账户于09:06支出553.00元，余额12,300.50元。", "sender": "95555"}}
+{"type": "recording", "timestamp": "2026-05-03T09:30:00+08:00", "data": {"from_app": "通话录音", "entities": {"contact": "张三"}, "transcript": [{"text": "下周三我去杭州出差，你帮我看看行程", "offset_ms": 0, "speaker": "user"}, {"text": "好的，我帮你订周三早上的高铁", "offset_ms": 5200, "speaker": "张三"}]}}
+{"type": "calendar", "timestamp": "2026-05-03T10:00:00+08:00", "data": {"from_app": "日历", "title": "去上海出差", "content": "带上合同，下午拜访客户", "start_time": "2026-05-08T09:00:00+08:00", "end_time": "2026-05-08T18:00:00+08:00", "remind_time": "2026-05-08T07:30:00+08:00", "calendar_type": "工作", "entities": {"organizer": "李四"}}}
+{"type": "clipboard", "timestamp": "2026-05-03T10:30:00+08:00", "data": {"from_app": "邮件", "action": "copy", "content": "合同编号 HT-2026-0512"}}
+{"type": "position", "timestamp": "2026-05-03T11:00:00+08:00", "data": {"latitude": 39.8650, "longitude": 116.3790, "accuracy": 15, "location": "北京南站"}}
+{"type": "chat", "timestamp": "2026-05-03T11:46:40+08:00", "data": {"from_app": "MyAssistant", "session_id": "s-20260503-01", "query": "我不吃香菜，帮我找家附近的川菜馆", "answer": "为你找到蜀味轩，步行 8 分钟，已备注不放香菜"}}
+{"type": "chat", "timestamp": "2026-05-03T11:48:10+08:00", "data": {"from_app": "MyAssistant", "session_id": "s-20260503-01", "query": "帮我订今晚 7 点两个人的位子", "answer": "已为你预订蜀味轩今晚 19:00 两位", "anchors": {"reservation_id": "SW20260503-019"}}}
+{"type": "screen", "timestamp": "2026-05-03T12:05:00+08:00", "data": {"from_app": "美团", "action_description": "在美团下单蜀味轩的麻婆豆腐和米饭，备注不放香菜"}}
+{"type": "push", "timestamp": "2026-05-03T12:10:00+08:00", "data": {"from_app": "美团", "action": "receive", "title": "订单提醒", "content": "您的外卖已送达，请及时取餐", "anchors": {"order_id": "MT20260503001"}}}
+{"type": "push", "timestamp": "2026-05-03T12:12:30+08:00", "data": {"from_app": "美团", "action": "open", "title": "订单提醒", "content": "您的外卖已送达，请及时取餐", "anchors": {"order_id": "MT20260503001"}}}
+{"type": "screen", "timestamp": "2026-05-03T14:00:00+08:00", "data": {"from_app": "淘宝", "action_description": "在淘宝搜索框输入便携相机补光棒", "typed_text": "便携相机 补光棒"}}
+{"type": "clipboard", "timestamp": "2026-05-03T14:05:00+08:00", "data": {"from_app": "淘宝", "action": "copy", "content": "https://example.com/item/123 便携相机 补光棒", "anchors": {"url": "https://example.com/item/123"}}}
+{"type": "sms", "timestamp": "2026-05-03T15:20:00+08:00", "data": {"from_app": "短信", "content": "【顺丰速运】运单号SF1234567890的快件已到达北京海淀转运中心，预计明天派送。", "sender": "SF", "anchors": {"tracking_id": "SF1234567890"}}}
+{"type": "position", "timestamp": "2026-05-03T19:00:00+08:00", "data": {"ssid": "Home_5G"}}
+{"type": "screen", "timestamp": "2026-05-03T19:30:00+08:00", "data": {"from_app": "微信", "action_description": "与张三聊天，讨论周三去杭州出差的行程", "entities": {"contact": "张三"}}}
+{"type": "gallery", "timestamp": "2026-05-03T20:10:00+08:00", "data": {"from_app": "相册", "image_description": "西湖断桥边的合影，两个人站在桥头", "image_path": "/sdcard/DCIM/Camera/IMG_20250301_153012.jpg", "captured_at": "2025-03-01T15:30:12+08:00", "location": "杭州西湖断桥"}}
+{"type": "note", "timestamp": "2026-05-03T21:30:00+08:00", "data": {"from_app": "笔记", "action": "create", "title": "杭州出差", "content": "周三去杭州，带上合同；我不吃香菜，订餐时注意"}}
+{"type": "note", "timestamp": "2026-05-03T21:35:00+08:00", "data": {"from_app": "笔记", "action": "edit", "title": "杭州出差", "content": "周三去杭州，带上合同和发票；我不吃香菜，订餐时注意"}}
+{"type": "screen", "timestamp": "2026-05-04T09:05:00+08:00", "data": {"from_app": "铁路12306", "action_description": "在 12306 查询 5月13日 北京南到杭州东 G37 次余票", "title": "车票查询", "ocr": "G37 08:20 北京南 到 13:05 杭州东 二等座 有票 538元"}}
+{"type": "sms", "timestamp": "2026-05-04T09:10:00+08:00", "data": {"from_app": "短信", "content": "【铁路12306】订单E2026050402已支付，G37次8车12A，5月13日北京南开往杭州东。", "sender": "12306", "anchors": {"order_id": "E2026050402"}}}
+{"type": "sms", "timestamp": "2026-05-04T09:11:00+08:00", "data": {"from_app": "短信", "content": "【招商银行】您尾号6688的账户于09:10支出538.00元，余额11,762.50元。", "sender": "95555"}}
+{"type": "clipboard", "timestamp": "2026-05-04T09:15:00+08:00", "data": {"from_app": "铁路12306", "action": "copy", "content": "G37 5月13日 08:20 北京南到杭州东 8车12A"}}
+{"type": "recording", "timestamp": "2026-05-04T16:00:00+08:00", "data": {"from_app": "录音机", "transcript": [{"text": "这周的发布先做数据库迁移测试", "offset_ms": 0, "speaker": "user"}, {"text": "好的，迁移脚本我来写", "offset_ms": 4000, "speaker": "李四"}]}}
+{"type": "screen", "timestamp": "2026-05-04T12:05:00+08:00", "data": {"from_app": "美团", "action_description": "在美团下单蜀味轩的宫保鸡丁，备注不放香菜"}}
+{"type": "push", "timestamp": "2026-05-04T12:30:00+08:00", "data": {"from_app": "美团", "action": "receive", "title": "订单提醒", "content": "您的外卖已送达，请及时取餐", "anchors": {"order_id": "MT20260504002"}}}
+{"type": "chat", "timestamp": "2026-05-04T12:20:00+08:00", "data": {"from_app": "MyAssistant", "session_id": "s-20260504-02", "query": "我接下来有哪些出行安排", "answer": "5月8日去上海出差，5月13日去杭州出差，车票都已支付"}}
+{"type": "gallery", "timestamp": "2026-05-04T18:30:00+08:00", "data": {"from_app": "相册", "image_description": "一张上海虹桥站出站口指示牌的照片", "ocr": "出站口 出租车 南广场"}}
+{"type": "note", "timestamp": "2026-05-04T21:00:00+08:00", "data": {"from_app": "笔记", "action": "create", "title": "出差清单", "content": "身份证、充电器、合同、发票。订餐不吃香菜。"}}

@@ -26,6 +26,9 @@ current_access: contextvars.ContextVar[AccessStore | None] = contextvars.Context
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
 ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit", "dream_configure"}
+# 事件记忆的工具。它们默认不对外暴露；打开 LINKEE_EVENT_TOOLS 之后，各角色按这两组获得权限。
+EVENT_READ_TOOLS = frozenset({"event_status", "event_search", "event_read"})
+EVENT_WRITE_TOOLS = frozenset({"event_add", "event_build"})
 CLOCK_SKEW = 30
 
 MEMBER_SCOPES = frozenset(
@@ -58,6 +61,8 @@ MEMBER_SCOPES = frozenset(
         "shortcut_create",
         "shortcut_update",
         "shortcut_delete",
+        *EVENT_READ_TOOLS,
+        *EVENT_WRITE_TOOLS,
     }
 )
 TEAM_BOT_SCOPES = frozenset(
@@ -73,6 +78,7 @@ TEAM_BOT_SCOPES = frozenset(
         "evolution_status",
         "dream_status",
         "shortcut_list",
+        *EVENT_READ_TOOLS,
     }
 )
 INGESTOR_SCOPES = frozenset(
@@ -88,6 +94,9 @@ INGESTOR_SCOPES = frozenset(
         "kb_add_path",
         "graph_upsert_triples",
         "graph_add_triples_from_text",
+        # 构建在后台跑，导入方要用 event_status 跟进进度。
+        *EVENT_WRITE_TOOLS,
+        "event_status",
     }
 )
 ROLE_SCOPES = {

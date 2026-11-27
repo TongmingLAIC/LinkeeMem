@@ -1,3 +1,7 @@
 src/linkeemem/engine/ 中的存储实现包含来自 DataMind 2.1.0 的代码（https://github.com/OpenDCAI/DataMind）。
 该部分以 Apache License 2.0 授权，许可证全文见 src/linkeemem/engine/LICENSE。
 版权归原作者所有。
+
+src/linkeemem/events/engine/ 中的代码来自 OS-Memory（https://github.com/TongmingLAIC/OS-Memory），由小米开源。
+该部分以 Apache License 2.0 授权，许可证全文和署名见 src/linkeemem/events/LICENSE 和 src/linkeemem/events/NOTICE，本地改动见 src/linkeemem/events/CHANGES.md。
+版权归原作者所有。
