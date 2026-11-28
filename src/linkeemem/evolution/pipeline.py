@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
-from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured
+from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
 from linkeemem.evolution.prompts import (
     decision_prompt,
@@ -408,10 +408,18 @@ class EvolutionService:
             except Exception:
                 continue
 
+    def _model_json(self, prompt: str, max_tokens: int = 1500) -> dict[str, Any]:
+        """问模型一步并取出 JSON。模型答了但内容用不了时，也记进 lastModelError，状态里才看得出为什么跳过。"""
+        try:
+            return extract_json(self.llm.complete(prompt, max_tokens=max_tokens))
+        except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
+            note_error(self.llm, exc)
+            raise
+
     def _dream_material(self, item: dict[str, Any]) -> dict[str, Any]:
         workspace, source = _workspace_source(str(item.get("source") or ""))
         try:
-            parsed = extract_json(self.llm.complete(material_prompt(source=source, content=item["content"])))
+            parsed = self._model_json(material_prompt(source=source, content=item["content"]))
         except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
             return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc), "retry": _transient(exc)}
         raw_items = parsed.get("items")
@@ -647,7 +655,7 @@ class EvolutionService:
             return {"outcome": "skip", "reason": "未配置生成用的 LLM"}
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:30000]
         try:
-            summary = extract_json(self.llm.complete(summary_prompt(conversation), max_tokens=800))
+            summary = self._model_json(summary_prompt(conversation), max_tokens=800)
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
@@ -662,22 +670,20 @@ class EvolutionService:
         history_sessions = count_other_sessions(hits, session_key)
         repeated = in_session_hits(raw_query, users)
         try:
-            decision = extract_json(
-                self.llm.complete(
-                    decision_prompt(
-                        summary=summary_text[:500],
-                        user_goal=user_goal,
-                        key_context=str(summary.get("keyContext") or "")[:300],
-                        raw_user_query=raw_query[:200],
-                        history_sessions=history_sessions,
-                        in_session_hits=repeated,
-                        history_threshold=self.settings.history_threshold,
-                        memory_hits=_format_hits(hits),
-                        experiences=_format_experiences(hits),
-                        shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
-                    ),
-                    max_tokens=512,
-                )
+            decision = self._model_json(
+                decision_prompt(
+                    summary=summary_text[:500],
+                    user_goal=user_goal,
+                    key_context=str(summary.get("keyContext") or "")[:300],
+                    raw_user_query=raw_query[:200],
+                    history_sessions=history_sessions,
+                    in_session_hits=repeated,
+                    history_threshold=self.settings.history_threshold,
+                    memory_hits=_format_hits(hits),
+                    experiences=_format_experiences(hits),
+                    shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
+                ),
+                max_tokens=512,
             )
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"决策失败：{exc}", "retry": _transient(exc)}
@@ -787,7 +793,7 @@ class EvolutionService:
                 },
             )
         try:
-            draft = extract_json(self.llm.complete(prompt, max_tokens=4000))
+            draft = self._model_json(prompt, max_tokens=4000)
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"经验生成失败：{exc}", "retry": _transient(exc)}
         return self._commit_experience(
@@ -922,11 +928,8 @@ class EvolutionService:
             )
         if not provided:
             try:
-                drafted = extract_json(
-                    self.llm.complete(
-                        shortcut_prompt(user_query=raw_query[:200], summary=summary_text[:500]),
-                        max_tokens=400,
-                    )
+                drafted = self._model_json(
+                    shortcut_prompt(user_query=raw_query[:200], summary=summary_text[:500]), max_tokens=400
                 )
             except (LlmError, ValueError, json.JSONDecodeError) as exc:
                 return {"outcome": "skip", "reason": f"常用语生成失败：{exc}"}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,13 @@ from urllib.parse import urlparse
 DEFAULT_TIMEOUT_S = 60.0
 # Rate limits, overload and gateway errors pass; a retry later may succeed.
 _TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+# GLM 4.5 及以后的模型默认先思考再回答，思考的 token 也算在 max_tokens 里。
+# 摘要这一步只给 800 个 token，思考就用去了大半，正文被截断成半截 JSON，这一步随之失败。
+# 这些服务接受下面的字段，关掉思考后正文几百个 token 就够了。别的服务不一定认这个字段，所以只对已知的服务加。
+THINKING_OFF_HOSTS = ("bigmodel.cn",)
+THINKING_OFF_BODY = {"thinking": {"type": "disabled"}}
+# 要补进每次模型请求的字段，一个 JSON 对象；用来覆盖上面的默认值，或适配别的服务。
+EXTRA_BODY_ENV = "LINKEE_LLM_EXTRA_BODY"
 
 
 class LlmNotConfigured(RuntimeError):
@@ -36,13 +44,49 @@ def timeout_from_env() -> float:
     return min(max(value, 1.0), 600.0)
 
 
+def extra_body_from_env(base_url: str) -> dict[str, Any]:
+    """每次模型请求要补的字段：已知会先思考的服务默认关掉思考，再用环境变量补充或覆盖。"""
+    extra: dict[str, Any] = {}
+    host = (urlparse(base_url).hostname or "").lower()
+    if host.endswith(THINKING_OFF_HOSTS):
+        extra.update(THINKING_OFF_BODY)
+    raw = os.environ.get(EXTRA_BODY_ENV, "").strip()
+    if not raw:
+        return extra
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        extra.update(parsed)
+    else:
+        # 配置写错了不影响使用：按默认值继续请求，只提示一下。
+        print(f"[linkeemem] {EXTRA_BODY_ENV} 不是 JSON 对象，已忽略", file=sys.stderr)
+    return extra
+
+
+def note_error(client: Any, exc: BaseException) -> None:
+    """记住一次失败的模型步骤。模型给了回答但内容用不了时，状态里也要看得出为什么跳过。"""
+    record = getattr(client, "note_error", None)
+    if callable(record):
+        record(exc)
+
+
 class ChatClient:
-    def __init__(self, base_url: str, api_key: str, model: str, timeout_s: float | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        timeout_s: float | None = None,
+        extra_body: dict[str, Any] | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         # One call waits at most this long; generation makes up to three calls.
         self.timeout_s = timeout_s if timeout_s is not None else timeout_from_env()
+        self.extra_body = extra_body_from_env(self.base_url) if extra_body is None else dict(extra_body)
         self.last_error: dict[str, Any] | None = None
 
     @property
@@ -53,14 +97,18 @@ class ChatClient:
         try:
             content = self._complete(prompt, max_tokens=max_tokens)
         except LlmError as exc:
-            self.last_error = {
-                "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "reason": str(exc)[:300],
-                "transient": exc.transient,
-            }
+            self.note_error(exc)
             raise
         self.last_error = None
         return content
+
+    def note_error(self, exc: BaseException) -> None:
+        transient = bool(getattr(exc, "transient", False))
+        self.last_error = {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "reason": str(exc)[:300],
+            "transient": transient,
+        }
 
     def _complete(self, prompt: str, *, max_tokens: int) -> str:
         if not self.configured:
@@ -73,6 +121,7 @@ class ChatClient:
             "temperature": 0,
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
+            **self.extra_body,
         }
         request = urllib.request.Request(
             url,
@@ -106,9 +155,14 @@ class ChatClient:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise LlmError("LLM 响应不是 JSON", transient=True) from exc
         try:
-            content = payload["choices"][0]["message"]["content"]
+            choice = payload["choices"][0]
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LlmError("LLM 响应缺少 content") from exc
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            # 思考或正文写到了上限，后面的内容没了。截断的 JSON 用不了，但模型下一次未必想这么久，
+            # 所以当作暂时失败留给重试，而不是把这次对话直接丢掉。
+            raise LlmError(f"LLM 输出被 max_tokens={max_tokens} 截断", transient=True)
         if not isinstance(content, str) or not content.strip():
             raise LlmError("LLM 返回空内容")
         return content
