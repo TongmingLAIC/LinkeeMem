@@ -197,15 +197,23 @@ class LinKeeMemTests(unittest.TestCase):
             finally:
                 server.evolution.close()
 
-    def test_data_tools_open_an_operation_when_the_caller_does_not(self):
+    def test_data_tools_preserve_explicit_operations_and_required_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
             try:
-                server.call_tool("kb_search", {"query": "制度"})
+                plane.tool_definitions = lambda: [{
+                    "name": "lk_kb_search", "description": "搜索知识库",
+                    "inputSchema": {"type": "object", "properties": {
+                        "query": {"type": "string"}, "operation_id": {"type": "string"}},
+                        "required": ["query", "operation_id"]},
+                }]
+                tool = next(tool for tool in server.tool_definitions() if tool["name"] == "kb_search")
+                self.assertIn("operation_id", tool["inputSchema"]["required"])
+                server.call_tool("kb_search", {"query": "制度", "operation_id": "explicit-operation"})
                 names = [name for name, _arguments in plane.calls]
-                self.assertEqual(names[-3:], ["lk_operation_begin", "lk_kb_search", "lk_operation_close"])
-                self.assertEqual(plane.calls[-2][1]["operation_id"], "op")
-                self.assertEqual(plane.calls[-2][1]["profile"], "shared")
+                self.assertEqual(names, ["lk_kb_search"])
+                self.assertEqual(plane.calls[-1][1]["operation_id"], "explicit-operation")
+                self.assertEqual(plane.calls[-1][1]["profile"], "shared")
             finally:
                 server.evolution.close()
 

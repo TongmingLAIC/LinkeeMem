@@ -160,6 +160,23 @@ mem.example.com {
 
 只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
 
+### 企业 HTTP 的 operation
+
+企业默认角色均可调用 `operation_begin` 和 `operation_close`，文档、表格和图谱工具仍要求显式传入 `operation_id`。先创建，再复用 ID 调用业务工具，结束后关闭：
+
+```text
+operation_begin(mode="read", pin_workspace=false)
+  → db_list_tables(operation_id=返回的ID)
+  → db_query_sql(sql="SELECT ...", operation_id=同一个ID)
+  → operation_close(operation_id=同一个ID)
+```
+
+读操作默认固定当前已发布快照；查询刚入库的实时数据时显式设置 `pin_workspace=false`。导入使用 `mode="write"`。`team_bot` 只能创建读操作，`ingestor` 只能创建写操作；业务工具仍单独检查当前令牌的权限。记忆读写已有内部操作管理，不需要客户端手动创建 operation。
+
+企业 operation 持久绑定 JWT 的 `ws`、`sub` 和 `client`，每次使用和关闭都检查归属，管理员也不能借用其他成员的 ID。同一身份重新签发令牌可以继续使用原操作。更新后重启企业服务并刷新客户端工具列表；旧版没有归属信息的 operation 不能用于企业访问，应重新创建。个人端原有显式调用保持兼容。
+
+未声明 `scopes` 的 JWT 在服务重启后使用新的角色默认范围；显式写入 `scopes` 的旧令牌若缺少这两个工具，需由签发方按需要重新签发，不能修改令牌正文。
+
 ## 记忆里有什么
 
 五块都在同一份 `data/memory` 里，默认 profile 是 `shared`。开了团队令牌后，每个团队各用一份，下表的 `storage/shared/` 换成 `storage/<团队标识>/`：

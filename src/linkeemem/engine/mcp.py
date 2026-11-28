@@ -10,6 +10,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from linkeemem.auth import current_auth
 from linkeemem.engine.config import DataSettings
 from linkeemem.engine.core.contracts import ToolAccess
 from linkeemem.engine.core.logging import bind_context
@@ -158,6 +159,9 @@ async def _execute(name, arguments, timer):
         with timer.phase('operation'):
             operations.close(token)
         return {'closed':True}
+    auth = current_auth.get()
+    if auth is not None and auth.role == 'team_bot' and mode != 'read':
+        raise PermissionError('The team_bot role only permits read operations')
     target = name.removeprefix('lk_')
     spec = {**catalogue(), **{s.name: s for s in workspace_tools(None)}}[target]
     if mode == 'read' and spec.access == ToolAccess.WRITE:

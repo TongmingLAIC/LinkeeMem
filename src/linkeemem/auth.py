@@ -28,6 +28,7 @@ ROLES = {"member", "admin", "team_bot", "ingestor"}
 # dream_configure 改的是整个进程的沉淀开关。团队管理员不能动它，只留给未启用
 # 团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
 ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
+OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
 CLOCK_SKEW = 30
 
 MEMBER_SCOPES = frozenset(
@@ -94,10 +95,10 @@ INGESTOR_SCOPES = frozenset(
     }
 )
 ROLE_SCOPES = {
-    "member": MEMBER_SCOPES,
-    "admin": MEMBER_SCOPES | ADMIN_TOOLS,
-    "team_bot": TEAM_BOT_SCOPES,
-    "ingestor": INGESTOR_SCOPES,
+    "member": MEMBER_SCOPES | OPERATION_TOOLS,
+    "admin": MEMBER_SCOPES | ADMIN_TOOLS | OPERATION_TOOLS,
+    "team_bot": TEAM_BOT_SCOPES | OPERATION_TOOLS,
+    "ingestor": INGESTOR_SCOPES | OPERATION_TOOLS,
 }
 
 
@@ -118,6 +119,13 @@ class AuthContext:
         if self.role != "admin" and tool in ADMIN_TOOLS:
             return False
         return "*" in self.scopes or tool in self.scopes
+
+    def allows_operation_mode(self, mode: str) -> bool:
+        if self.role == "team_bot":
+            return mode == "read"
+        if self.role == "ingestor":
+            return mode == "write"
+        return mode in {"read", "write"}
 
 
 @dataclass
