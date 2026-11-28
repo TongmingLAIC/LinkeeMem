@@ -98,6 +98,10 @@ def build_memory_embedding(cfg: EmbeddingConfig) -> EmbeddingProvider | None:
     chat endpoint usually has no embedding model, and every save and recall
     would then wait on a failing request.
     """
+    if not str(cfg.provider or "").strip():
+        # An empty provider, as from a client that defines every setting as an empty string,
+        # means none was asked for. That is keyword recall, not a setting worth reporting.
+        return None
     if cfg.provider not in LOCAL_PROVIDERS:
         if cfg.api_base is None:
             if cfg.provider not in embedding_registry:
