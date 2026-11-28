@@ -25,7 +25,9 @@ current_access: contextvars.ContextVar[AccessStore | None] = contextvars.Context
 
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
-ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit", "dream_configure"}
+# dream_configure 改的是整个进程的沉淀开关。团队管理员不能动它，只留给未启用
+# 团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
+ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
 OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
 CLOCK_SKEW = 30
 
@@ -34,6 +36,7 @@ MEMBER_SCOPES = frozenset(
         "memory_save",
         "memory_import_conversation",
         "memory_recall",
+        "memory_get",
         "memory_forget",
         "kb_search",
         "kb_add_text",
@@ -173,6 +176,35 @@ class AccessStore:
     def revoke_grant(self, workspace: str, reader: str, subject: str) -> None:
         with self._lock:
             self._grants.discard((workspace, reader, subject))
+            self._write()
+
+    def replace(self, revoked: list[Any], grants: list[Any]) -> None:
+        """用平台记录整份覆盖吊销和授权。过期吊销会在写入时丢掉。"""
+        new_revoked: dict[str, int] = {}
+        for item in revoked:
+            if not isinstance(item, dict):
+                raise ValueError("revoked 格式不正确")
+            jti = str(item.get("jti") or "").strip()
+            exp = item.get("exp")
+            if not jti or isinstance(exp, bool) or not isinstance(exp, int) or exp < 0:
+                raise ValueError("revoked 需要 jti 和 exp")
+            new_revoked[jti] = exp
+        new_grants: set[tuple[str, str, str]] = set()
+        for item in grants:
+            if not isinstance(item, dict):
+                raise ValueError("grants 格式不正确")
+            triple = (
+                str(item.get("workspace") or "").strip(),
+                str(item.get("reader") or "").strip(),
+                str(item.get("subject") or "").strip(),
+            )
+            if not all(triple):
+                raise ValueError("grants 需要 workspace、reader 和 subject")
+            new_grants.add(triple)
+        with self._lock:
+            self._revoked = new_revoked
+            self._grants = new_grants
+            self._prune()
             self._write()
 
     def can_read(self, workspace: str, reader: str, subject: str) -> bool:

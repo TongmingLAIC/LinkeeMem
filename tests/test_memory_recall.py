@@ -185,6 +185,16 @@ class StoreRecallTests(unittest.TestCase):
         self.assertEqual([hit.content for hit in self.recall("王五什么时候去健身")], ["王五每周三下午去健身房"])
         self.assertEqual(self.recall("完全无关的查询"), [])
 
+    def test_recall_records_match_source_and_usage_count(self):
+        saved = self.save("王五每周三下午去健身房")
+        first = self.recall("王五健身")
+        self.assertEqual(first[0].match_source, "keyword")
+        exact = self.recall("王五每周三下午去健身房", exact=True)
+        self.assertEqual(exact[0].match_source, "exact")
+        loaded = run(self.store.get(saved))
+        self.assertEqual(loaded.recall_count, 2)
+        self.assertIsNotNone(loaded.last_recalled_at)
+
 
 class MigrationTests(unittest.TestCase):
     def test_an_old_database_is_upgraded_and_searchable(self):

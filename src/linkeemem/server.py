@@ -33,9 +33,10 @@ from linkeemem.paths import SHARED_AGENT, prepare_environment, product_root, sha
 
 INSTRUCTIONS = (
     "LinKeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
-    "回答前调用 memory_recall。出现可长期保留的事实、偏好或决定时调用 memory_save。"
+    "回答前调用 memory_recall。个人偏好、私密事实和决定请用 memory_save；不要把私密内容写进文档、表格或图谱。"
+    "文档（kb_*）、表格（db_*）和图谱（graph_*）是团队公共资料：同一团队里大家都能读，适合放可公开的说明、数据和关系，不适合放个人隐私。"
     "一段多步骤任务结束后调用 evolution_ingest，把可复用过程收成待评测的经验。经验写在同一份记忆里，评测通过前不是可直接使用的技能。"
-    "配置了模型时，服务会在空闲后自己沉淀经验和从新资料抽出的事实。用 dream_configure 修改沉淀时机。"
+    "配置了模型时，服务会在空闲后自己沉淀经验和从新资料抽出的事实。未启用团队令牌时用 dream_configure 修改沉淀时机；启用后由平台管理接口配置。"
     "返回 needsModel 时，用当前智能体自己的模型按 prompt 只输出 JSON，再调用 evolution_continue。"
     "文档、表格和图谱使用本服务列出的对应工具，它们也落在同一份共享数据里。"
     "调用要求 operation_id 的工具前先 operation_begin，后续调用复用该 id，结束后 operation_close。"
@@ -46,6 +47,31 @@ INSTRUCTIONS = (
 )
 
 _INTERNAL_PREFIX = "lk_"
+# 云端 HTTP 不接受指向服务器磁盘的路径。正文类工具仍然可用。
+REMOTE_PATH_TOOLS = frozenset(
+    {
+        "kb_add_file",
+        "kb_add_path",
+        "kb_delete_file",
+        "db_import_csv",
+        "db_import_path",
+        "db_update_csv",
+        "db_update_path",
+        "db_update_records",
+        "db_delete_path",
+        "raw_file_read",
+        "workspace_inspect",
+        "workspace_prepare",
+        "workspace_publish",
+        "build_start",
+        "build_export",
+        "graph_build_lineage",
+        "graph_add_path",
+        "graph_replace_source",
+        "graph_forget_source",
+    }
+)
+current_remote: contextvars.ContextVar[bool] = contextvars.ContextVar("linkee_remote", default=False)
 
 _OBJECT = {"type": "object", "additionalProperties": False}
 _MESSAGES = {
@@ -74,7 +100,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "memory_save": {
         "name": "memory_save",
         "description": (
-            "把事实、偏好或决定写入共享记忆。任何智能体之后都能召回。agent 只用于标记来源，不隔离数据。"
+            "把事实、偏好或决定写入记忆。个人隐私和偏好必须走本工具，不要写进 kb/db/graph（那三类是团队公共资料）。"
+            "启用团队令牌后，个人层只本人和被授权的人能召回；团队层全员可见。"
+            "agent 只用于标记来源，不隔离数据。"
             "写入前先用 memory_recall 查一下：已有相同内容就不要再写；"
             "新内容推翻了某条旧记录（例如偏好变了），把旧记录的 id 填进 supersedes，旧记录会被替换。"
             "同一个人、同一 kind 下内容完全相同的记录服务端会自动去重，返回已有记录的 id 并标记 deduplicated。"
@@ -215,7 +243,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_forget": {
         "name": "memory_forget",
-        "description": "按 id 删除一条共享记忆。id 来自 memory_recall。",
+        "description": "按 id 归档一条记忆，召回不再返回。个人模式下 hard 为 true 会彻底删除；团队成员令牌即使传 hard 也只归档，只有团队管理员能彻底删除。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"id": {"type": "string"}, "hard": {"type": "boolean"}},
@@ -298,7 +326,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "dream_configure": {
         "name": "dream_configure",
-        "description": "修改后台沉淀时机。idleSeconds 为写入后的空闲等待秒数，0 表示凑满轮次或字数后下一轮检查就沉淀。改动会保存，重启后仍然有效。",
+        "description": "修改后台沉淀时机，作用于整个进程。仅未启用团队令牌时可用；团队模式下请走平台管理接口 /admin/dream。idleSeconds 为写入后的空闲等待秒数，0 表示凑满轮次或字数后下一轮检查就沉淀。改动会保存，重启后仍然有效。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -312,12 +340,12 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "shortcut_list": {
         "name": "shortcut_list",
-        "description": "列出共享常用语。",
+        "description": "列出常用语。团队模式下同一团队共用一套常用语。",
         "inputSchema": {**_OBJECT, "properties": {}},
     },
     "shortcut_create": {
         "name": "shortcut_create",
-        "description": "新增一条共享常用语。",
+        "description": "新增一条常用语。团队模式下全团队共用，个人私密信息请走 memory_save。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -409,6 +437,8 @@ class Server:
         auth = current_auth.get()
         if auth is not None and "*" not in auth.scopes:
             tools = [tool for tool in tools if auth.allows(str(tool.get("name") or ""))]
+        if current_remote.get():
+            tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
         return tools
 
     def call_tool(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
@@ -435,13 +465,13 @@ class Server:
             resets.append((current_person, current_person.set(auth.person)))
             resets.append((current_profile, current_profile.set(auth.workspace)))
         try:
+            if current_remote.get() and name in REMOTE_PATH_TOOLS:
+                raise PermissionError("云端模式不能读取服务器上的本地路径，请改用正文导入")
             if name in TOOLS:
                 return self._local(name, arguments)
             internal = self._internal_tool(name)
             if internal:
-                forwarded = dict(arguments)
-                forwarded["profile"] = self.memory.profile
-                result = self.plane.call(internal, forwarded)
+                result = self._forward(internal, arguments)
                 self._queue_material(name, arguments)
                 return result
             raise ValueError(f"未知工具 {name}")
@@ -457,8 +487,20 @@ class Server:
         public["name"] = name[len(_INTERNAL_PREFIX):]
         description = public.get("description")
         if isinstance(description, str):
-            public["description"] = description.replace("DataMind", "LinKeeMem").replace("datamind", "linkeemem")
+            text = description.replace("DataMind", "LinKeeMem").replace("datamind", "linkeemem")
+            short = public["name"]
+            if short.startswith(("kb_", "db_", "graph_")) and "团队公共" not in text:
+                text = (
+                    text.rstrip()
+                    + " 团队公共资料：同一团队内大家都能读；私密偏好和事实请用 memory_save。"
+                )
+            public["description"] = text
         return public
+
+    def _forward(self, internal: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        forwarded = dict(arguments)
+        forwarded["profile"] = self.memory.profile
+        return self.plane.call(internal, forwarded)
 
     def _internal_tool(self, name: str) -> str:
         names = {str(tool.get("name") or "") for tool in self.plane.tool_definitions()}
@@ -589,7 +631,14 @@ class Server:
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
                 raise ValueError("缺少 id")
-            return self.memory.get(item_id)
+            found = self.memory.get(item_id)
+            auth = current_auth.get()
+            if auth is not None and isinstance(found, dict) and found.get("found"):
+                item = found.get("item")
+                store = current_access.get()
+                if not isinstance(item, dict) or store is None or not can_see(item, auth, store):
+                    raise PermissionError("无权查看这条记忆")
+            return found
         if name == "memory_recall":
             query = str(arguments.get("query") or "").strip()
             if not query:
@@ -640,7 +689,11 @@ class Server:
             auth = current_auth.get()
             if auth is not None and not can_forget(self.memory.lookup(item_id), auth):
                 raise PermissionError("无权删除这条记忆")
-            return self.memory.forget(item_id, hard=bool(arguments.get("hard")))
+            hard = bool(arguments.get("hard"))
+            # 团队成员没有恢复入口，硬删会把正文直接清掉。个人模式没有管理台，仍允许彻底删除。
+            if auth is not None and auth.role != "admin":
+                hard = False
+            return self.memory.forget(item_id, hard=hard)
         if name == "evolution_status":
             body = self.evolution.status()
             body["profile"] = self.memory.profile
@@ -650,6 +703,8 @@ class Server:
         if name == "dream_status":
             return self.evolution.status()["dream"]
         if name == "dream_configure":
+            if current_auth.get() is not None:
+                raise PermissionError("团队令牌不能修改全站沉淀时机，请使用平台管理接口")
             return self.evolution.configure_dream(arguments)
         if name in {"evolution_ingest", "evolution_run"}:
             session_key = str(arguments.get("sessionKey") or "").strip()

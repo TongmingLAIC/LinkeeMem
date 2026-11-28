@@ -50,7 +50,7 @@ class HybridRetriever:
         self,
         *,
         vector_store: VectorStore,
-        embedding: EmbeddingProvider,
+        embedding: EmbeddingProvider | None,
         rrf_k: int = 60,
         vector_weight: float = 1.0,
         bm25_weight: float = 1.0,
@@ -158,14 +158,17 @@ class HybridRetriever:
 
         def rank_lexical():
             if bm25 is not None and ids:
-                scores = bm25.get_scores(_tokenize(query))
+                query_tokens = _tokenize(query)
+                scores = bm25.get_scores(query_tokens)
                 eligible = [i for i in range(len(scores)) if matches_metadata(metas[i], filters)]
                 order = sorted(eligible, key=lambda i: -scores[i])[:k_inner]
                 return {
                     ids[i]: (rank, RetrievedChunk(
                         id=ids[i], text=texts[i], score=float(scores[i]),
                         source=metas[i].get("source"), metadata=metas[i],
-                    )) for rank, i in enumerate(order) if scores[i] > 0
+                    )) for rank, i in enumerate(order)
+                    if scores[i] > 0
+                    or any(token and token in texts[i].casefold() for token in query_tokens)
                 }
             else:
                 return {}
@@ -176,13 +179,21 @@ class HybridRetriever:
             fallback_ranked = rank_lexical()
             return None  # Distinct from a successful vector search returning [].
 
-        vec_hits = await recover_read(
-            vector_search, component=lambda: stage, retries=self._vector_retries,
-            attempt_timeout_s=self._vector_timeout,
-            fallback=lexical_fallback if self._fallback == "bm25" else None,
-            fallback_method="bm25",
-        )
-        degraded = vec_hits is None
+        if self._embed is None:
+            # A keyword store has no vector query to attempt.  Keep the same
+            # result metadata as a failed vector request so callers can tell
+            # that semantic ranking is currently unavailable.
+            await lexical_fallback()
+            vec_hits = None
+            degraded = True
+        else:
+            vec_hits = await recover_read(
+                vector_search, component=lambda: stage, retries=self._vector_retries,
+                attempt_timeout_s=self._vector_timeout,
+                fallback=lexical_fallback if self._fallback == "bm25" else None,
+                fallback_method="bm25",
+            )
+            degraded = vec_hits is None
         vec_ranked = {ch.id: (rank, ch) for rank, ch in enumerate(vec_hits or [])}
         bm25_ranked = fallback_ranked if degraded else rank_lexical()
         fused: dict[str, tuple[float, RetrievedChunk]] = {}

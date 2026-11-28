@@ -147,28 +147,10 @@ class IngestService:
         self._chunk_size = chunk_size
         self._chunk_overlap = chunk_overlap
         self.ingest_mode = ingest_mode
-        # Default allow-list: this profile's data dir + cwd + cwd parent
-        # + system temp + macOS-specific /tmp aliases.
-        # The parent-of-cwd entry is what lets users keep demo data in
-        # `~/Desktop/LinKeeMem/demo-uploads/` while running the server from
-        # `~/Desktop/LinKeeMem/LinKeeMem/` — without this they'd have to
-        # either move the files into cwd or pass the basename of an
-        # already-uploaded file. Add more roots via constructor if your
-        # deployment needs a wider blast radius — symlinks resolve before
-        # the prefix check.
-        import tempfile  # local — avoid global import
-        cwd = Path.cwd()
-        self._allowed_roots: list[Path] = [
-            profile_data_dir,
-            cwd,
-            cwd.parent,
-            Path(tempfile.gettempdir()),
-            # On macOS /tmp is a symlink to /private/tmp; resolve()
-            # canonicalises to /private/tmp, so we need that explicit root.
-            Path("/tmp"),
-            Path("/private/tmp"),
-            *(allowed_roots or []),
-        ]
+        # Local stdio includes cwd and its parent so demo files next to the
+        # project can be ingested. HTTP (LINKEE_REMOTE=1) keeps only this
+        # profile's data dir plus any explicitly configured extra roots.
+        self._allowed_roots = default_allowed_roots(profile_data_dir, allowed_roots)
         self._coco_backend = None
 
     def _locate_file(self, raw_path: str) -> Path:
@@ -554,7 +536,7 @@ class IngestService:
                     "operations.sqlite3-shm", "operations.sqlite3-journal",
                 }:
                     continue
-                artifacts[f"{label}/{candidate.relative_to(root)}"] = self._file_hash(candidate)
+                artifacts[f"{label}/{candidate.relative_to(root).as_posix()}"] = self._file_hash(candidate)
         manifest = {
             "build_id": build_id,
             "workspace": state["workspace"],
@@ -933,7 +915,15 @@ class IngestService:
             await self._kb.record_incremental_ingest()
             return {"chunks_added": 0, "chunks_deleted": len(stale_ids), "note": "file was empty"}
         texts = [c.text for c in chunks]
-        vectors = await provider.embed_texts(texts)
+        if provider is None:
+            vectors = [[] for _ in chunks]
+        else:
+            try:
+                vectors = await provider.embed_texts(texts)
+            except Exception as exc:  # noqa: BLE001 - switch this KB to lexical mode
+                await self._kb.enable_keyword_fallback(str(exc))
+                store = self._kb.vector_store
+                vectors = [[] for _ in chunks]
         await store.add(
             ids=[c.id for c in chunks],
             texts=texts,
@@ -1998,6 +1988,33 @@ class IngestService:
 # ============================================================ DI
 
 
+def default_allowed_roots(profile_data_dir: Path, extra: list[Path] | None = None) -> list[Path]:
+    """Directories path-bearing tools may read.
+
+    HTTP mode must not include the process working directory: a remote client
+    can pass a relative path such as ``.env`` or ``../other-project``.
+    """
+    import os
+    import tempfile
+
+    roots = [profile_data_dir]
+    if os.environ.get("LINKEE_REMOTE", "").strip() != "1":
+        cwd = Path.cwd()
+        roots.extend(
+            [
+                cwd,
+                cwd.parent,
+                Path(tempfile.gettempdir()),
+                # On macOS /tmp is a symlink to /private/tmp; resolve()
+                # canonicalises to /private/tmp, so we need that explicit root.
+                Path("/tmp"),
+                Path("/private/tmp"),
+            ]
+        )
+    roots.extend(extra or [])
+    return roots
+
+
 def build_ingest_service(
     *,
     settings,
@@ -2006,6 +2023,11 @@ def build_ingest_service(
     graph: GraphService | None,
     llm_client: TextModelClient,
 ) -> IngestService:
+    ingest_mode = settings.kb.ingest_mode
+    if kb is not None and getattr(kb.vector_store, "name", "") == "keyword":
+        # CocoIndex writes vector columns and cannot operate without an
+        # embedder; the lexical KB keeps the same tools through direct ingest.
+        ingest_mode = "direct"
     return IngestService(
         kb=kb,
         db=db,
@@ -2015,7 +2037,7 @@ def build_ingest_service(
         profile_data_dir=settings.data.data_dir,
         chunk_size=settings.retrieval.chunk_size,
         chunk_overlap=settings.retrieval.chunk_overlap,
-        ingest_mode=settings.kb.ingest_mode,
+        ingest_mode=ingest_mode,
         allowed_roots=[Path(p).expanduser() for p in settings.hooks.path_allowlist_extra],
     )
 

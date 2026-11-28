@@ -146,33 +146,77 @@ class HttpTransport:
         origin: str,
         query: dict[str, list[str]] | None = None,
     ) -> HttpResponse:
-        if self.gate is None:
+        personal = self.gate is None
+        if personal and route in {
+            "/admin/policy",
+            "/admin/grants",
+            "/admin/revocations",
+            "/admin/experiences",
+            "/admin/experience",
+            "/admin/experiences/approve",
+            "/admin/experiences/update",
+            "/admin/experiences/reject",
+            "/admin/dream",
+        }:
             return self._json(404, {"error": "not found"}, origin)
-        if not self.gate.admin_ok(headers.get("authorization", "")):
+        if not self._admin_ok(headers.get("authorization", "")):
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
+        if route == "/admin/status" and method == "GET":
+            return self._json(
+                200,
+                {
+                    "mode": "personal" if personal else "enterprise",
+                    "profile": self.server.profile,
+                },
+                origin,
+            )
         if route == "/admin/policy" and method == "GET":
             return self._json(200, self.gate.store.snapshot(), origin)
         if route == "/admin/experiences" and method == "GET":
             from linkeemem.admin_data import list_experiences
 
-            workspace = str((query or {}).get("workspace", [""])[0]).strip()
+            workspace = self._workspace(query)
             try:
                 items = list_experiences(workspace)
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/experience" and method == "GET":
+            from linkeemem.admin_data import get_experience
+
+            try:
+                item = get_experience(self._workspace(query), _query_text(query, "id"))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, item, origin)
         if route == "/admin/memories" and method == "GET":
             from linkeemem.admin_data import list_memories
 
-            workspace = str((query or {}).get("workspace", [""])[0]).strip()
-            raw_limit = str((query or {}).get("limit", ["200"])[0]).strip()
+            workspace = self._workspace(query)
+            raw_limit = _query_text(query, "limit") or "200"
             try:
-                items = list_memories(workspace, int(raw_limit) if raw_limit.isdigit() else 200)
+                items = list_memories(
+                    workspace,
+                    int(raw_limit) if raw_limit.isdigit() else 200,
+                    query=_query_text(query, "q"),
+                    kind=_query_text(query, "kind"),
+                    person=_query_text(query, "person"),
+                    layer=_query_text(query, "layer"),
+                    state=_query_text(query, "state") or "active",
+                )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/memory" and method == "GET":
+            from linkeemem.admin_data import get_memory
+
+            try:
+                item = get_memory(self._workspace(query), _query_text(query, "id"))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, item, origin)
         if route == "/admin/experiences/approve" and method == "POST":
             from linkeemem.admin_data import approve_experience
 
@@ -187,7 +231,7 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, approved, origin)
-        if method in {"POST", "DELETE"}:
+        if method in {"POST", "DELETE", "PUT"}:
             payload = _json_object(body)
             if payload is None:
                 return self._json(400, {"error": "invalid json"}, origin)
@@ -217,7 +261,91 @@ class HttpTransport:
             else:
                 self.gate.store.revoke_grant(workspace, reader, subject)
             return self._json(200, {"ok": True}, origin)
+        if route == "/admin/policy" and method == "PUT" and payload is not None:
+            revoked = payload.get("revoked")
+            grants = payload.get("grants")
+            if not isinstance(revoked, list) or not isinstance(grants, list):
+                return self._json(400, {"error": "revoked and grants must be lists"}, origin)
+            try:
+                self.gate.store.replace(revoked, grants)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, self.gate.store.snapshot(), origin)
+        if route == "/admin/experiences/update" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import update_experience
+
+            try:
+                updated = update_experience(
+                    str(payload.get("workspace") or ""),
+                    str(payload.get("id") or ""),
+                    str(payload.get("content") or ""),
+                    name=None if "name" not in payload else str(payload.get("name") or ""),
+                    description=None if "description" not in payload else str(payload.get("description") or ""),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, updated, origin)
+        if route == "/admin/experiences/reject" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import reject_experience
+
+            try:
+                rejected = reject_experience(str(payload.get("workspace") or ""), str(payload.get("id") or ""))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, rejected, origin)
+        if route == "/admin/memories/update" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import update_memory
+
+            try:
+                updated = update_memory(
+                    self._payload_workspace(payload),
+                    str(payload.get("id") or ""),
+                    str(payload.get("content") or ""),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, updated, origin)
+        if route in {"/admin/memories/archive", "/admin/memories/restore"} and method == "POST" and payload is not None:
+            from linkeemem.admin_data import set_memory_status
+
+            status = "archived" if route.endswith("/archive") else "active"
+            try:
+                changed = set_memory_status(self._payload_workspace(payload), str(payload.get("id") or ""), status)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, changed, origin)
+        if route == "/admin/memories/delete" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import delete_memory
+
+            try:
+                deleted = delete_memory(self._payload_workspace(payload), str(payload.get("id") or ""))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, deleted, origin)
+        if route == "/admin/dream" and method == "GET":
+            return self._json(200, self.server.evolution.status()["dream"], origin)
+        if route == "/admin/dream" and method == "POST" and payload is not None:
+            try:
+                configured = self.server.evolution.configure_dream(payload)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, configured, origin)
         return self._json(404, {"error": "not found"}, origin)
+
+    def _admin_ok(self, header: str) -> bool:
+        scheme, _, rest = header.strip().partition(" ")
+        if scheme.lower() != "bearer" or not rest.strip():
+            return False
+        token = rest.strip()
+        if self.gate is not None:
+            return self.gate.admin_ok(header)
+        return hmac.compare_digest(token, self.token)
+
+    def _workspace(self, query: dict[str, list[str]] | None) -> str:
+        return _query_text(query, "workspace") or self.server.profile
+
+    def _payload_workspace(self, payload: dict[str, Any]) -> str:
+        return str(payload.get("workspace") or "").strip() or self.server.profile
 
     def _origin_allowed(self, origin: str) -> bool:
         key = origin_key(origin)
@@ -236,7 +364,7 @@ class HttpTransport:
         }
         if origin and self._origin_allowed(origin):
             headers["Access-Control-Allow-Origin"] = origin
-            headers["Access-Control-Allow-Methods"] = "POST, DELETE, OPTIONS"
+            headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             headers["Access-Control-Allow-Headers"] = (
                 "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version"
             )
@@ -255,6 +383,10 @@ def media_type(value: str) -> str:
 
 def accept_types(value: str) -> set[str]:
     return {media_type(part) for part in value.split(",") if part.strip()}
+
+
+def _query_text(query: dict[str, list[str]] | None, key: str) -> str:
+    return str((query or {}).get(key, [""])[0]).strip()
 
 
 def _json_object(body: bytes) -> dict[str, Any] | None:
@@ -376,6 +508,7 @@ class _ProtocolBridge:
             "state": {},
             "linkee.auth": auth,
             "linkee.access": access,
+            "linkee.remote": True,
         }
         await self._app(scope, receive, send)
         return status, response_headers, b"".join(chunks)

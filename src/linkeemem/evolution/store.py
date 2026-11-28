@@ -107,6 +107,12 @@ class EvolutionStore:
             "attempts": "INTEGER NOT NULL DEFAULT 0",
             "claimed_at": "INTEGER",
             "inflight": "TEXT",
+            # 入队时的身份。后台线程没有请求上下文，靠这几列写回原来的团队和人。
+            "workspace": "TEXT NOT NULL DEFAULT ''",
+            "person": "TEXT NOT NULL DEFAULT ''",
+            "role": "TEXT NOT NULL DEFAULT ''",
+            "visible_persons": "TEXT NOT NULL DEFAULT ''",
+            "caller": "TEXT NOT NULL DEFAULT ''",
         })
         self._add_columns("dream_materials", {
             "attempts": "INTEGER NOT NULL DEFAULT 0",
@@ -393,8 +399,20 @@ class EvolutionStore:
             self._db.commit()
         return self.dream_timing()
 
-    def append_dream_session(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
+    def append_dream_session(
+        self,
+        *,
+        session_key: str,
+        agent_id: str,
+        messages: list[dict[str, str]],
+        workspace: str = "",
+        person: str = "",
+        role: str = "",
+        visible_persons: str = "",
+        caller: str = "",
+    ) -> dict[str, Any]:
         now = _now()
+        actor = (workspace, person, role, visible_persons, caller)
         with self._lock:
             row = self._db.execute(
                 "SELECT messages, rounds, chars FROM dream_sessions WHERE session_key = ?",
@@ -408,10 +426,11 @@ class EvolutionStore:
                 self._db.execute(
                     """
                     UPDATE dream_sessions
-                    SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending'
+                    SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending',
+                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?
                     WHERE session_key = ?
                     """,
-                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, session_key),
+                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, session_key),
                 )
             else:
                 stored = list(messages)
@@ -419,10 +438,13 @@ class EvolutionStore:
                 chars = sum(len(message["content"]) for message in messages)
                 self._db.execute(
                     """
-                    INSERT INTO dream_sessions (session_key, agent_id, messages, rounds, chars, updated_at, status)
-                    VALUES (?, ?, ?, ?, ?, ?, 'pending')
+                    INSERT INTO dream_sessions (
+                      session_key, agent_id, messages, rounds, chars, updated_at, status,
+                      workspace, person, role, visible_persons, caller
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
                     """,
-                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now),
+                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor),
                 )
             self._db.commit()
         return {"rounds": rounds, "chars": chars, "updatedAt": now}
@@ -432,7 +454,8 @@ class EvolutionStore:
             self._recover_stale_sessions(now)
             rows = self._db.execute(
                 """
-                SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts
+                SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts,
+                       workspace, person, role, visible_persons, caller
                 FROM dream_sessions
                 WHERE status = 'pending' AND inflight IS NULL
                   AND (? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)
@@ -464,6 +487,11 @@ class EvolutionStore:
                         "messages": json.loads(row["messages"]),
                         "updated_at": int(row["updated_at"]),
                         "attempts": int(row["attempts"] or 0),
+                        "workspace": str(row["workspace"] or ""),
+                        "person": str(row["person"] or ""),
+                        "role": str(row["role"] or ""),
+                        "visible_persons": str(row["visible_persons"] or ""),
+                        "caller": str(row["caller"] or ""),
                     }
                 )
             self._db.commit()

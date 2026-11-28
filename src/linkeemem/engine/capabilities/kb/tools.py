@@ -77,7 +77,9 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
         ToolSpec(
             name="kb_search",
             description=(
-                "Search the knowledge base (vector RAG). "
+                "Search the knowledge base. When an embedding model is available, "
+                "this uses vector or hybrid RAG; otherwise it automatically falls "
+                "back to keyword/BM25 search and marks results as degraded. "
                 "Use this for any question about the documents you have indexed. "
                 "Returns the top-k most relevant chunks with their text, source path, and relevance score."
             ),
@@ -123,6 +125,7 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
                 "Rebuild the knowledge base index from scratch. "
                 "Expensive; use only when incremental sync is broken "
                 "(corrupted state, manual DB edits, or embedding model change). "
+                "Without an embedding model, this rebuilds the keyword/BM25 index."
             ),
             input_schema={"type": "object", "properties": {}},
             handler=_reindex,

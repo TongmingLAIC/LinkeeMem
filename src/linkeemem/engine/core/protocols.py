@@ -214,6 +214,10 @@ class MemoryItem(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: str | None = None
     occurred_at: str | None = None  # when the remembered event happened; created_at by default
+    # Not stored: which search route produced this hit (keyword / vector / exact / keyword+vector).
+    match_source: str = ""
+    recall_count: int = 0
+    last_recalled_at: float | None = None
 
     # ---- v0.2 compat shim ------------------------------------------------
     namespace: str | None = None  # populated by providers that still use it

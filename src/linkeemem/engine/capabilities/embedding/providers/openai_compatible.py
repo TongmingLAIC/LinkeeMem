@@ -17,6 +17,7 @@ import asyncio
 import math
 import random
 from typing import Any, Sequence
+from urllib.parse import urlparse
 
 import httpx
 
@@ -80,9 +81,11 @@ class OpenAICompatibleEmbedding:
         # Local endpoints often need no key; an empty "Bearer " header is rejected by httpx.
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        host = (urlparse(base).hostname or "").lower()
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s),
             headers=headers,
+            trust_env=host not in {"127.0.0.1", "localhost", "::1"},
         )
 
     @property

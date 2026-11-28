@@ -13,6 +13,10 @@ from linkeemem.evolution.memory import user_contents
 current_agent: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_agent", default="shared")
 current_person: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_person", default="")
 current_profile: contextvars.ContextVar[str | None] = contextvars.ContextVar("linkee_profile", default=None)
+# 后台沉淀没有请求上的身份。None 表示不额外收窄；有值时只召回这里允许的人和团队层。
+current_recall_scope: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "linkee_recall_scope", default=None
+)
 
 KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
 SCOPES = {"global", "profile", "session"}
@@ -481,22 +485,32 @@ class SharedMemory:
         text = query.strip()
         if not text:
             return []
+        visibility = _recall_visibility()
+        if visibility is _DENY:
+            return []
 
         def read(operation_id: str) -> list[dict[str, Any]]:
-            payload = self.plane.call(
-                "lk_memory_recall",
-                {
-                    "operation_id": operation_id,
-                    "profile": self.profile,
-                    "query": text[:500],
-                    "top_k": 20,
-                    "scope_filter": ["global", "profile"],
-                },
-            )
+            arguments: dict[str, Any] = {
+                "operation_id": operation_id,
+                "profile": self.profile,
+                "query": text[:500],
+                "top_k": 20,
+                "scope_filter": ["global", "profile"],
+            }
+            if isinstance(visibility, dict):
+                if "member_persons" in visibility:
+                    arguments["member_persons"] = list(visibility["member_persons"])
+                if visibility.get("include_team"):
+                    arguments["include_team"] = True
+            payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
                 return []
-            return [_hit(item) for item in results if isinstance(item, dict)]
+            kept = [
+                item for item in results
+                if isinstance(item, dict) and _visible_memory(item, visibility if isinstance(visibility, dict) else None)
+            ]
+            return [_hit(item) for item in kept]
 
         return self._session("read", "linkee-recall", read)
 
@@ -638,6 +652,41 @@ class SharedMemory:
 
 
 
+class _DenyVisibility:
+    """召回时身份还在，但没有授权表：什么都不返回，避免把别人的记忆放进提示词。"""
+
+
+_DENY = _DenyVisibility()
+
+
+def _recall_visibility() -> dict[str, Any] | None | _DenyVisibility:
+    """None 表示不额外收窄。字典交给存储层和结果过滤。_DENY 表示直接返回空。"""
+    from linkeemem.auth import current_access, current_auth, visible_to
+
+    auth = current_auth.get()
+    if auth is not None:
+        access = current_access.get()
+        if access is None:
+            return _DENY
+        allowed = visible_to(auth, access)
+        if allowed is None:
+            return _DENY
+        return allowed or None
+    return current_recall_scope.get()
+
+
+def _visible_memory(item: dict[str, Any], visibility: dict[str, Any] | None) -> bool:
+    if not visibility:
+        return True
+    metadata = _meta(item)
+    layer = str(metadata.get("layer") or item.get("layer") or "member")
+    person = str(metadata.get("person") or metadata.get("agent") or item.get("person") or "")
+    if visibility.get("include_team") and layer == "team":
+        return True
+    people = visibility.get("member_persons")
+    return isinstance(people, list) and layer != "team" and person in people
+
+
 def dedup_enabled() -> bool:
     """Exact-duplicate suppression is on unless LINKEE_MEMORY_DEDUP is 0, false, off or no."""
     return os.environ.get("LINKEE_MEMORY_DEDUP", "1").strip().lower() not in {"0", "false", "off", "no"}
@@ -766,6 +815,10 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
 def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
     metadata = _meta(item)
     hit = _hit(item)
+    try:
+        recall_count = int(item.get("recall_count") or 0)
+    except (TypeError, ValueError):
+        recall_count = 0
     return {
         "id": str(item.get("id") or ""),
         "content": hit["snippet"],
@@ -778,6 +831,9 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "sessionKey": hit["sessionId"],
         "createdAt": _iso(_timestamp(item.get("created_at"))),
         "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
+        "matchSource": str(item.get("match_source") or ""),
+        "recallCount": recall_count,
+        "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
     }
 
 
