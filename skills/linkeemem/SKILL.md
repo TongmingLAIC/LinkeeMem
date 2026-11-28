@@ -15,6 +15,7 @@ description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeem
 | 工作记录、团队决定和企业资料 | `linkeemem-enterprise`（企业版） | 使用启用 JWT 的 HTTP 连接。令牌的 `ws` 决定工作空间，`sub` 决定当前身份。服务忽略调用参数中的 `profile`。 |
 
 - 客户端可能给连接配置别名。按已配置的服务和身份识别连接，使用该连接实际暴露的工具和参数。下文使用工具短名，两边出现同名工具时也按目标域选择。
+- 云端 HTTP 入口不提供读服务器路径的工具，例如 `kb_add_file`、`kb_add_path`、`db_import_path`，它们只在本地 stdio 可用。文件内容改用正文类工具写入：`kb_add_text`、`db_import_records`。
 - 目标连接未接入、缺少所需工具或权限不足时，说明具体限制。禁止把内容转发到另一域来完成操作。对话同时涉及个人和工作时，按归属分别检索和提交，仅传入各域所需的内容。归属不清、目标工作空间不明或需要跨域复制时，先向用户确认，跨域复制须获得明确授权。
 
 ## 企业权限
@@ -39,16 +40,17 @@ description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
 - 记忆条目和经验：`memory_recall`。
 - 文档：`kb_search`。
-- 表格：`db_list_tables` 之后，用 `db_query_sql` 或 `db_query_nl`。
+- 表格：`db_list_tables` 之后，用 `db_query_sql`。
 - 图谱：先 `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse`。
 
 写入：
 
 - 用户说出可长期保留的事实、偏好或决定：有召回权限时，先在同一连接用 `memory_recall` 查旧记录，再用 `memory_save` 写入。仅具备写入权限时，可以新增，只有拿到同域同人同层的旧记录 ID 才能指定 `supersedes`。过去发生的事按实际日期填入 `occurredAt`。
 - 用户要把一段已有的聊天记录存进来：`memory_import_conversation`，每轮带说话人，一次最多 100 轮。
-- 文档：`kb_add_text`、`kb_add_file` 或 `kb_add_path`。
-- 表格：`db_import_csv`、`db_import_records` 或 `db_import_path`。
-- 图谱：`graph_upsert_triples` 或 `graph_add_triples_from_text`。
+- 文档：`kb_add_text`。本地 stdio 还可以用 `kb_add_file`、`kb_add_path` 直接读服务器上的文件。
+- 表格：`db_import_records`。本地 stdio 还可以用 `db_import_path`。
+- 图谱：`graph_upsert_triples`。
+- 要求 `operation_id` 的工具（文档、表格、图谱，以及知识型技能 `skill_*`、构建 `build_*`、工作区版本 `workspace_*`）：先 `operation_begin`，把返回的 id 传给后续调用，用完再 `operation_close`。查询用 `mode=read`、`pin_workspace=false`；导入和修改用 `mode=write`。
 - 一轮里完成了有步骤、有坑的任务：`evolution_ingest` 或 `evolution_run`。生成结果写入记忆条目。服务已配置模型时，`evolution_ingest` 只入队，后台在空闲后自己生成；要马上生成用 `evolution_run`。
 - 调整后台沉淀时机：`dream_configure`。查看当前时机：`dream_status`。
 
@@ -61,8 +63,6 @@ description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeem
 ```json
 { "query": "用户对发布流程有什么要求" }
 ```
-
-查询团队共识时传 `layer=team`。查询成员原始记录时，在权限范围内传 `layer=member`。
 
 查询团队共识时传 `layer=team`。查询成员原始记录时，在权限范围内传 `layer=member`。
 
