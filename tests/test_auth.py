@@ -442,6 +442,33 @@ class IsolationRepairTests(unittest.TestCase):
             finally:
                 server.evolution.store.close()
 
+    def test_a_member_is_told_when_the_requested_layer_or_person_is_redirected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=ReceiptPlane())
+            try:
+                self._as("zhangsan")
+                saved = call(server, "memory_save", {"content": "周会改到周四", "layer": "team", "person": "李四"})["result"]["structuredContent"]
+                self.assertIn("layer=team 没有生效", saved["note"])
+                self.assertIn("layer=member", saved["note"])
+                self.assertIn("团队层由团队管理员写入", saved["note"])
+                self.assertIn("person=李四 没有生效", saved["note"])
+                sent = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
+                self.assertEqual((sent[-1]["metadata"]["layer"], sent[-1]["metadata"]["person"]), ("member", "zhangsan"))
+                imported = call(server, "memory_import_conversation", {
+                    "sessionKey": "s1", "layer": "team",
+                    "messages": [{"role": "user", "content": "第一轮"}, {"role": "assistant", "content": "第二步"}],
+                })["result"]["structuredContent"]
+                self.assertIn("layer=team 没有生效", imported["note"])
+                plain = call(server, "memory_save", {"content": "自己的记录"})["result"]["structuredContent"]
+                self.assertNotIn("note", plain)
+                self._as("admin", role="admin")
+                team = call(server, "memory_save", {"content": "接口统一用 REST", "layer": "team"})["result"]["structuredContent"]
+                self.assertNotIn("note", team)
+                corrected = call(server, "memory_save", {"content": "层别写错了", "layer": "department"})["result"]["structuredContent"]
+                self.assertIn("layer=department 没有生效", corrected["note"])
+            finally:
+                server.evolution.close()
+
     def test_member_hard_forget_is_only_an_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp, plane=LookupPlane())

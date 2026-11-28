@@ -204,6 +204,24 @@ class ServerBatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.batch(items=[{"content": " "}])
 
+    def test_a_member_is_told_when_the_batch_goes_to_their_own_layer(self):
+        # The default roles do not offer the batch tool; a token can allow it through its scopes.
+        from linkeemem.auth import AccessStore, AuthContext, current_access, current_auth
+
+        with tempfile.TemporaryDirectory() as directory:
+            current_access.set(AccessStore.open(Path(directory) / "policy.json"))
+            current_auth.set(AuthContext("alpha", "zhangsan", "member", "cursor", frozenset({"memory_save_batch"}), "test"))
+            try:
+                answer = self.batch(items=[{"content": "周会改到周四"}], layer="team")
+            finally:
+                current_auth.set(None)
+                current_access.set(None)
+        self.assertEqual(answer["count"], 1)
+        stamped = self.batch_calls()[-1]["items"][0]["metadata"]
+        self.assertEqual((stamped["layer"], stamped["person"]), ("member", "zhangsan"))
+        self.assertIn("layer=team 没有生效", answer["note"])
+        self.assertIn("团队层由团队管理员写入", answer["note"])
+
     def test_the_tool_is_listed(self):
         names = [tool["name"] for tool in self.server.tool_definitions()]
         self.assertIn("memory_save_batch", names)

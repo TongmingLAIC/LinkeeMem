@@ -13,6 +13,7 @@ from linkeemem.auth import (
     current_access,
     current_auth,
     stamp_save,
+    stamp_save_note,
     visible_to,
 )
 from linkeemem.evolution.config import load_settings
@@ -542,8 +543,11 @@ class Server:
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "memory_save":
             auth = current_auth.get()
+            note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
+                stamped = stamp_save(auth, arguments)
+                note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
             content = str(arguments.get("content") or "").strip()
             if not content:
                 raise ValueError("缺少 content")
@@ -552,7 +556,7 @@ class Server:
             if session_key:
                 metadata = {**metadata, "sessionKey": session_key}
             layer = str(arguments.get("layer") or "member")
-            return self.memory.save_record(
+            result = self.memory.save_record(
                 content=content[:4000],
                 kind=str(arguments.get("kind") or "fact"),
                 scope=str(arguments.get("scope") or "profile"),
@@ -563,15 +567,23 @@ class Server:
                 supersedes=str(arguments.get("supersedes") or ""),
                 occurred_at=arguments.get("occurredAt") or "",
             )
+            if note and isinstance(result, dict):
+                result["note"] = note
+            return result
         if name == "memory_save_batch":
             auth = current_auth.get()
+            stamp_note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
+                stamped = stamp_save(auth, arguments)
+                stamp_note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
             raw = arguments.get("items")
             if not isinstance(raw, list) or not raw:
                 raise ValueError("缺少 items")
             # Lenient parameter handling, same as top_k: clamp instead of failing.
             notes: list[str] = []
+            if stamp_note:
+                notes.append(stamp_note)
             skipped = 0
             if len(raw) > MAX_BATCH_ITEMS:
                 overflow = len(raw) - MAX_BATCH_ITEMS
@@ -618,15 +630,21 @@ class Server:
             return result
         if name == "memory_import_conversation":
             auth = current_auth.get()
+            note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
-            return self.memory.save_conversation(
+                stamped = stamp_save(auth, arguments)
+                note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
+            result = self.memory.save_conversation(
                 session_key=str(arguments.get("sessionKey") or ""),
                 messages=arguments.get("messages") if isinstance(arguments.get("messages"), list) else [],
                 occurred_at=arguments.get("occurredAt") or "",
                 person=str(arguments.get("person") or ""),
                 layer=str(arguments.get("layer") or "member"),
             )
+            if note and isinstance(result, dict):
+                result["note"] = note
+            return result
         if name == "memory_get":
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
