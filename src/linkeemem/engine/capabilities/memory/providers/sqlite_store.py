@@ -68,11 +68,12 @@ DEFAULT_EMBED_TIMEOUT_S = 5.0
 RRF_K = 60
 _COLUMNS = (
     "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
-    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at"
+    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at, "
+    "m.recall_count, m.last_recalled_at"
 )
 # Positions after _COLUMNS in keyword-recall rows.
-_TERMS = 13
-_STRENGTH = 14
+_TERMS = 15
+_STRENGTH = 16
 
 
 def min_coverage() -> float:
@@ -150,6 +151,7 @@ def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> M
         meta = json.loads(meta_json) if meta_json else {}
     except json.JSONDecodeError:
         meta = {}
+    # The two counters are the last columns of _COLUMNS, behind any terms or score columns.
     recall_count = 0
     last_recalled_at = None
     if len(row) >= 15:

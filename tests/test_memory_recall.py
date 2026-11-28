@@ -195,6 +195,20 @@ class StoreRecallTests(unittest.TestCase):
         self.assertEqual(loaded.recall_count, 2)
         self.assertIsNotNone(loaded.last_recalled_at)
 
+    def test_recall_results_carry_the_same_counters_as_get(self):
+        # Each call reports the counters as they stood before its own hits were counted.
+        saved = self.save("王五每周三下午去健身房")
+        for earlier in range(3):
+            before = run(self.store.get(saved))
+            hits = self.recall("王五健身")
+            self.assertEqual((hits[0].recall_count, hits[0].last_recalled_at), (before.recall_count, before.last_recalled_at))
+            self.assertEqual(run(self.store.get(saved)).recall_count, earlier + 1)
+        exact = self.recall("王五每周三下午去健身房", exact=True)
+        self.assertEqual(exact[0].recall_count, 3)
+        self.store._fts = False  # the scan without the FTS5 index returns the same columns
+        hits = self.recall("王五健身")
+        self.assertEqual((hits[0].recall_count, hits[0].match_source), (4, "keyword"))
+
 
 class MigrationTests(unittest.TestCase):
     def test_an_old_database_is_upgraded_and_searchable(self):
