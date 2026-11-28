@@ -5,6 +5,7 @@ import contextvars
 import json
 import os
 import re
+import sqlite3
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +23,9 @@ from linkeemem.evolution.prompts import (
 from linkeemem.evolution.store import EvolutionStore, _now
 
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
+# close() waits this long for the background thread. The thread leaves at its next check;
+# one still waiting on the model is left to finish and finds the stores closed.
+DREAM_JOIN_SECONDS = 2.0
 SKILL_TOOL_RE = re.compile(r"skill_workshop|co-skill-creator|skill-evolution", re.I)
 SKILL_INTENT_RE = re.compile(
     r"(?:创建|新建|做一个|生成|编写|帮我写).{0,10}(?:技能|skill)|(?:技能|skill).{0,10}(?:创建|新建|修改|更新)",
@@ -206,6 +210,14 @@ class EvolutionService:
             return found
 
     def close(self) -> None:
+        # The background thread goes first, so it never touches a store while it is being
+        # closed and does not outlive the service in a process that keeps running. A
+        # generation already waiting on the model is not interrupted: its claim is put
+        # back after STALE_CLAIM_MS, the same as after a crash.
+        self.stop_dreaming()
+        thread = self._dream_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=DREAM_JOIN_SECONDS)
         self._default_store.close()
         with self._library_lock:
             stores = list(self._libraries.values())
@@ -400,7 +412,10 @@ class EvolutionService:
 
     def _dream_loop(self) -> None:
         while not self._dream_stop.is_set():
-            timing = self._default_store.dream_timing()
+            try:
+                timing = self._default_store.dream_timing()
+            except sqlite3.ProgrammingError:
+                return  # The store was closed: the service is shutting down.
             if self._dream_stop.wait(max(1, timing["intervalSeconds"])):
                 return
             try:

@@ -127,7 +127,11 @@ class EvolutionStore:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
-        self._db.close()
+        # Take the lock like every other method. The dream thread may be in the middle
+        # of a statement on this connection, and a connection closed underneath a
+        # running statement is a native crash, not an exception. Closing twice is harmless.
+        with self._lock:
+            self._db.close()
 
     def save_pending(self, *, session_key: str, agent_id: str, step: str, prompt: str, payload: dict[str, Any]) -> None:
         now = _now()
