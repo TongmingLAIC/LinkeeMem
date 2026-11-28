@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from linkeemem.engine.capabilities.embedding.factory import build_memory_embedding  # noqa: E402
 from linkeemem.engine.capabilities.memory import build_memory_service  # noqa: E402
 from linkeemem.engine.mcp import load_settings  # noqa: E402
+from linkeemem.paths import prepare_environment  # noqa: E402
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -46,13 +47,16 @@ async def run(args: argparse.Namespace) -> int:
     return 1 if result.get("error") else 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    # 和服务走同一套环境：读项目目录的 .env，没设 LINKEE_DATA_ROOT 时用服务默认的数据目录。
+    # 不这么做的话，在项目目录下运行会在当前目录另建一个空库，报告 0 条，实际一条也没补。
+    prepare_environment()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", default=None, help="库名，默认用 LINKEE_PROFILE")
     parser.add_argument("--batch", type=int, default=32, help="每次请求的条数")
     parser.add_argument("--limit", type=int, default=None, help="最多处理多少条")
     parser.add_argument("--status", action="store_true", help="只看有多少条缺向量")
-    return asyncio.run(run(parser.parse_args()))
+    return asyncio.run(run(parser.parse_args(argv)))
 
 
 if __name__ == "__main__":
