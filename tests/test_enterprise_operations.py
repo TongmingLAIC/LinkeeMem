@@ -37,7 +37,9 @@ def identity(person="alice", workspace="alpha", client="desktop", role="member",
 
 class OperationOwnershipTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        # The engine keeps some SQLite and vector-index handles open on Windows until the
+        # objects are collected; leftover files in a throw-away directory are harmless there.
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.auth_token = current_auth.set(None)
         self.addCleanup(current_auth.reset, self.auth_token)
@@ -153,7 +155,9 @@ class EnterpriseOperationTests(unittest.TestCase):
         cls.thread.join()
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
+        # The engine keeps some SQLite and vector-index handles open on Windows until the
+        # objects are collected; leftover files in a throw-away directory are harmless there.
+        self.directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         env = {k: v for k, v in os.environ.items()
