@@ -62,21 +62,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(result.body)
 
     def log_message(self, fmt: str, *args: object) -> None:
-        print(f"LinKeeMem: {self.address_string()} {fmt % args}", file=sys.stderr)
+        print(f"LinkeeMem: {self.address_string()} {fmt % args}", file=sys.stderr)
 
 
 def serve(transport: HttpTransport, host: str, port: int) -> None:
     try:
         httpd = LinKeeHTTPServer((host, port), Handler)
     except OSError as exc:
-        print(f"LinKeeMem: 无法监听 {host}:{port}：{exc}", file=sys.stderr)
+        print(f"LinkeeMem: 无法监听 {host}:{port}：{exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     httpd.transport = transport
-    print(f"LinKeeMem HTTP 正在监听 http://{host}:{port}/mcp", file=sys.stderr)
+    print(f"LinkeeMem HTTP 正在监听 http://{host}:{port}/mcp", file=sys.stderr)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("LinKeeMem HTTP 已停止", file=sys.stderr)
+        print("LinkeeMem HTTP 已停止", file=sys.stderr)
     finally:
         httpd.server_close()
 
@@ -89,7 +89,7 @@ def main() -> None:
         host, port, token, origins = read_settings(os.environ)
         gate = load_gate(os.environ)
     except ValueError as exc:
-        print(f"LinKeeMem: {exc}", file=sys.stderr)
+        print(f"LinkeeMem: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     if gate is not None:
         os.environ["LINKEE_AUTH_MODE"] = "jwt"

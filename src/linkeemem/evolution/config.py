@@ -1,4 +1,4 @@
-"""技能生成的运行参数。记忆读写走同一份 LinKeeMem 数据。"""
+"""技能生成的运行参数。记忆读写走同一份 LinkeeMem 数据。"""
 from __future__ import annotations
 
 import os

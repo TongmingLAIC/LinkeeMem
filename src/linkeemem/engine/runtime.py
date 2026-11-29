@@ -55,7 +55,7 @@ async def assemble_data_plane(settings: Settings, *, enable: set[str] | None = N
     active = defaults if enable is None else set(enable)
     unknown = active - defaults
     if unknown:
-        raise ValueError(f"Unknown LinKeeMem surfaces: {sorted(unknown)}")
+        raise ValueError(f"Unknown LinkeeMem surfaces: {sorted(unknown)}")
     settings.ensure_dirs()
 
     client = fallback_client = text_client

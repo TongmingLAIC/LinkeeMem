@@ -1,9 +1,9 @@
 ---
 name: linkeemem
-description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeemem-enterprise MCP）共享记忆。回答依赖历史信息时按内容召回，保存长期事实、偏好和决定，沉淀待评测经验。按内容选择个人域或企业工作空间，并按当前身份处理成员记忆、团队汇总和企业经验审批。
+description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeemem-enterprise MCP）共享记忆。回答依赖历史信息时按内容召回，保存长期事实、偏好和决定，沉淀待评测经验。按内容选择个人域或企业工作空间，并按当前身份处理成员记忆、团队汇总和企业经验审批。
 ---
 
-# LinKeeMem
+# LinkeeMem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 

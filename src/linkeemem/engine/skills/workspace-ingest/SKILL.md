@@ -1,14 +1,14 @@
 ---
 name: workspace-ingest
 version: 1.3.0
-description: Guide Codex to ingest a workspace into LinKeeMem with source evidence, checked write receipts, and optional atomic publication.
+description: Guide Codex to ingest a workspace into LinkeeMem with source evidence, checked write receipts, and optional atomic publication.
 keywords: [ingest, workspace, 入库, 导入, 文档, 表格]
 ---
 
 # Workspace ingestion
 
 Codex is the main agent: inspect sources, choose surfaces, extract relationships,
-and generate SQL when needed. LinKeeMem executes validated data operations.
+and generate SQL when needed. LinkeeMem executes validated data operations.
 MCP tools have the `lk_` prefix. The operation steps below describe MCP.
 Python DataPlane tools omit the prefix and use a bound RequestContext; use
 Workspace.reader for pinned Python reads.
@@ -23,7 +23,7 @@ Workspace.reader for pinned Python reads.
    Submit `workspace_publish(path, surfaces, graph_sources)` with one entry per
    new or changed document in incremental mode (all documents in snapshot mode): `{uri, version, triples}` matching prepare's SHA-256. Include explicit
    empty lists for documents with no relationships; mark `truncated=true` if the
-   extraction is incomplete. Tables are parsed by LinKeeMem. A small agreed
+   extraction is incomplete. Tables are parsed by LinkeeMem. A small agreed
    relation vocabulary helps; new domain relation strings are supported.
 4. For independent live imports use `kb_add_path`, `db_import_path`, and
    `graph_replace_source(path, expected_version, triples)`. Get the expected hash
@@ -38,7 +38,7 @@ Workspace.reader for pinned Python reads.
    the previous revision readable.
 
 KB still requires a configured embedding provider. Graph/SQL/Skills/Memory do
-not require a LinKeeMem conversation-model key. Do not switch providers silently.
+not require a LinkeeMem conversation-model key. Do not switch providers silently.
 After publication, start a new read operation to select the new revision.
 
 Use `workspace_history` to inspect retention. New workspaces default to latest;

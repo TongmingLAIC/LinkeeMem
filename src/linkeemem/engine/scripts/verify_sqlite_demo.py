@@ -2,7 +2,7 @@
 
 This is intentionally smaller than ``hello_db``: it does not need an LLM
 gateway. It creates a temporary profile, seeds a real SQLite database through
-the same ``DBService`` used by LinKeeMem, exercises the public DB tools, and
+the same ``DBService`` used by LinkeeMem, exercises the public DB tools, and
 checks that destructive SQL is rejected.
 
 Run:

@@ -83,7 +83,7 @@ def run_on_own_loop(coroutine):
 
 
 class EnginePlane:
-    """进程内调用 LinKeeMem 自己的存储，不再另起一个服务。"""
+    """进程内调用 LinkeeMem 自己的存储，不再另起一个服务。"""
 
     def __init__(self) -> None:
         import linkeemem.engine.mcp as mcp

@@ -17,7 +17,7 @@ Design notes:
 - Path safety: `_resolve_safe_path` guards against ".." traversal AND
   enforces an allow-list of roots (profile data_dir + cwd by default).
 - LLM triple extraction uses the same protocol-neutral model client as the
-  rest of LinKeeMem — no hidden provider-specific endpoint.
+  rest of LinkeeMem — no hidden provider-specific endpoint.
 """
 from __future__ import annotations
 
@@ -559,7 +559,7 @@ class IngestService:
         return {"build_id": build_id, "status": "FROZEN", "artifacts": len(artifacts), "freeze_lock": manifest["freeze_lock"]}
 
     async def build_verify(self, *, build_id: str) -> dict[str, Any]:
-        """Verify that a frozen build's LinKeeMem artifacts have not changed."""
+        """Verify that a frozen build's LinkeeMem artifacts have not changed."""
         run_dir = self._build_dir(build_id)
         manifest_path = run_dir / "manifest.json"
         if not manifest_path.is_file():

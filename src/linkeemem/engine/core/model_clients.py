@@ -1,6 +1,6 @@
 """Protocol-neutral model clients.
 
-The rest of LinKeeMem never calls ``messages.create`` or an OpenAI endpoint
+The rest of LinkeeMem never calls ``messages.create`` or an OpenAI endpoint
 directly.  Both outer tool loops and internal text generation share these
 clients, which prevents a gateway from working for the agent but failing in
 NL2SQL, multi-query retrieval, memory, or ingest.

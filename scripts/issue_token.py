@@ -16,7 +16,7 @@ from linkeemem.auth import generate_keypair, sign_rs256
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="签发 LinKeeMem JWT，或生成 RSA 密钥")
+    parser = argparse.ArgumentParser(description="签发 LinkeeMem JWT，或生成 RSA 密钥")
     parser.add_argument("--generate", help="把 private.pem 和 public.pem 写到这个目录")
     parser.add_argument("--private-key", help="PKCS8 PEM 私钥")
     parser.add_argument("--workspace", help="团队，对应 profile")

@@ -1,4 +1,4 @@
-"""Optional official Codex SDK host. LinKeeMem does not run an inner agent."""
+"""Optional official Codex SDK host. LinkeeMem does not run an inner agent."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,7 @@ def sdk_config(*, workspace: str, data_root: str, profile: str = 'default',
     cwd = str(Path(workspace).expanduser().resolve())
     unknown = set(preapproved_tools) - definitions().keys()
     if unknown:
-        raise ValueError('Unknown LinKeeMem tools in preapproval list: ' + ', '.join(sorted(unknown)))
+        raise ValueError('Unknown LinkeeMem tools in preapproval list: ' + ', '.join(sorted(unknown)))
     approved = tuple(f'mcp_servers.linkeemem.tools.{name}.approval_mode="approve"' for name in preapproved_tools)
     result = {
         'cwd': cwd,
@@ -68,7 +68,7 @@ class CodexSession:
         try:
             from openai_codex import AsyncCodex, CodexConfig, ApprovalMode, Sandbox
         except ImportError as exc:
-            raise ImportError("Install LinKeeMem's official Codex SDK integration: pip install 'linkeemem[codex]'") from exc
+            raise ImportError("Install LinkeeMem's official Codex SDK integration: pip install 'linkeemem[codex]'") from exc
         self.client = AsyncCodex(CodexConfig(**self.config))
         await self.client.__aenter__()
         try:

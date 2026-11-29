@@ -1,4 +1,4 @@
-"""LinKeeMem MCP 服务。标准输出只放 JSON-RPC。"""
+"""LinkeeMem MCP 服务。标准输出只放 JSON-RPC。"""
 from __future__ import annotations
 
 import contextvars
@@ -33,7 +33,7 @@ from linkeemem.memory_port import (
 from linkeemem.paths import SHARED_AGENT, prepare_environment, product_root, shared_profile
 
 INSTRUCTIONS = (
-    "LinKeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
+    "LinkeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
     "回答前调用 memory_recall。个人偏好、私密事实和决定请用 memory_save；不要把私密内容写进文档、表格或图谱。"
     "文档（kb_*）、表格（db_*）和图谱（graph_*）是团队公共资料：同一团队里大家都能读，适合放可公开的说明、数据和关系，不适合放个人隐私。"
     "一段多步骤任务结束后调用 evolution_ingest，把可复用过程收成待评测的经验。经验写在同一份记忆里，评测通过前不是可直接使用的技能。"
@@ -498,7 +498,7 @@ class Server:
         public["name"] = name[len(_INTERNAL_PREFIX):]
         description = public.get("description")
         if isinstance(description, str):
-            text = description.replace("DataMind", "LinKeeMem").replace("datamind", "linkeemem")
+            text = description.replace("DataMind", "LinkeeMem").replace("datamind", "linkeemem")
             short = public["name"]
             if short.startswith(("kb_", "db_", "graph_")) and "团队公共" not in text:
                 text = (

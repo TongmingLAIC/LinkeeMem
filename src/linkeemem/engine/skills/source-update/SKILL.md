@@ -1,7 +1,7 @@
 ---
 name: source-update
 version: 1.2.0
-description: Guide Codex to update or retract LinKeeMem source data while preserving other evidence and published workspace consistency.
+description: Guide Codex to update or retract LinkeeMem source data while preserving other evidence and published workspace consistency.
 keywords: [update, delete, reingest, 更新, 删除, 同步, 版本]
 ---
 

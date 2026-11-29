@@ -1,4 +1,4 @@
-"""Immutable workspace revisions over the existing LinKeeMem capability services.
+"""Immutable workspace revisions over the existing LinkeeMem capability services.
 
 The catalog is safe across processes on one host. Builds prepare private indexes;
 publication uses compare-and-swap against their starting revision. Readers retain

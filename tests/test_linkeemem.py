@@ -149,7 +149,7 @@ def build(tmp, llm=None, rounds=3, plane=None):
     return Server(evolution, memory, plane, "shared"), plane
 
 
-class LinKeeMemTests(unittest.TestCase):
+class LinkeeMemTests(unittest.TestCase):
     def test_agents_write_the_same_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)

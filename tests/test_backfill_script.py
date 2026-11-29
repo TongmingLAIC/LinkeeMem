@@ -58,7 +58,7 @@ class BackfillScriptTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def environment(self, **values):
-        """The process environment without any LinKeeMem setting, plus the given ones."""
+        """The process environment without any LinkeeMem setting, plus the given ones."""
         kept = {key: value for key, value in os.environ.items() if not key.startswith(("LINKEE_", "SKILL_EVOLUTION_"))}
         return mock.patch.dict(os.environ, {**kept, **values}, clear=True)
 

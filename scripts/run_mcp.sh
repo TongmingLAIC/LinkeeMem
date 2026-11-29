@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start LinKeeMem. Stdout is reserved for JSON-RPC.
+# Start LinkeeMem. Stdout is reserved for JSON-RPC.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
