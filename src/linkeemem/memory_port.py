@@ -410,9 +410,20 @@ class SharedMemory:
         can lose information. Different people keep their own copies so a team
         rollup can still see that several people said the same thing.
         """
+        found = self._exact_match(
+            operation_id, content, kind=kind, scope=scope, session_id=session_id,
+            person=person, layer=layer, exclude=exclude, occurred=occurred,
+        )
+        return str(found["id"]) if found else ""
+
+    def _exact_match(
+        self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
+        person: str, layer: str, exclude: str, occurred: str = "",
+    ) -> dict[str, Any] | None:
+        """The active memory _find_duplicate names, or None."""
         target = normalize_content(content)
         if not target:
-            return ""
+            return None
         arguments: dict[str, Any] = {
             "operation_id": operation_id,
             "profile": self.profile,
@@ -444,8 +455,8 @@ class SharedMemory:
                 and str(metadata.get("occurredAt") or "") == occurred
                 and normalize_content(str(item.get("content") or "")) == target
             ):
-                return str(item["id"])
-        return ""
+                return item
+        return None
 
     def _check_replaceable(self, operation_id: str, old_id: str, *, person: str, layer: str) -> None:
         """Only an active memory of the same person and layer in this profile may be replaced.
@@ -475,9 +486,19 @@ class SharedMemory:
         contents = user_contents(messages)
         if not contents:
             return 0
+        who = current_person.get() or current_agent.get()
 
         def write(operation_id: str) -> int:
+            written = 0
             for content in contents:
+                # The same turn handed in twice (evolution_ingest, then evolution_run with the
+                # whole conversation) is already in the library under this session.
+                found = self._exact_match(
+                    operation_id, content, kind="summary", scope="profile", session_id="",
+                    person=who, layer="member", exclude="", occurred="",
+                )
+                if found and str(_meta(found).get("sessionKey") or "") == session_key:
+                    continue
                 _require_saved_id(self.plane.call(
                     "lk_memory_save",
                     {
@@ -489,14 +510,15 @@ class SharedMemory:
                         "metadata": {
                             "source": "linkeemem",
                             "agent": current_agent.get(),
-                            "person": current_person.get() or current_agent.get(),
+                            "person": who,
                             "layer": "member",
                             "sessionKey": session_key,
                             "role": "user",
                         },
                     },
                 ))
-            return len(contents)
+                written += 1
+            return written
 
         return self._session("write", session_key, write)
 
