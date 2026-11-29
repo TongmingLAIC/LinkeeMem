@@ -21,6 +21,7 @@ from test_linkeemem import build  # noqa: E402
 
 from linkeemem.evolution.llm import (  # noqa: E402
     THINKING_OFF_BODY,
+    THINKING_OFF_HOSTS,
     ChatClient,
     LlmError,
     extra_body_from_env,
@@ -32,6 +33,9 @@ DECISION = '{"decision":"skill","action":"create","skillName":"deploy-service","
 DRAFT = ('{"name":"deploy-service","description":"部署","shortcut":"部署服务",'
          '"skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}')
 RATE_LIMITED = LlmError("LLM HTTP 429: too many requests", transient=True)
+# A service the client knows to turn thinking off for, and one it has never heard of.
+KNOWN_HOST = f"https://api.{THINKING_OFF_HOSTS[0]}/v1"
+OTHER_HOST = "https://api.example.com/v1"
 
 
 class FlakyLLM:
@@ -70,8 +74,8 @@ class _ModelHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":"x"}')
             return
         type(self).bodies.append(json.loads(raw))
-        if mode == "glm":
-            # A model that thinks before it answers, the way GLM does unless asked not to:
+        if mode == "thinking":
+            # A model that thinks before it answers unless asked not to:
             # with thinking off the whole answer arrives, otherwise it is cut off at the token limit.
             answer = [SUMMARY, DECISION, DRAFT][type(self).step % 3]
             type(self).step += 1
@@ -249,31 +253,31 @@ class ChatClientRequestTests(unittest.TestCase):
         cls.http.shutdown()
         cls.http.server_close()
 
-    def test_glm_hosts_turn_thinking_off_and_other_hosts_are_left_alone(self):
+    def test_known_hosts_turn_thinking_off_and_other_hosts_are_left_alone(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("LINKEE_LLM_EXTRA_BODY", None)
-            self.assertEqual(extra_body_from_env("https://open.bigmodel.cn/api/paas/v4"), THINKING_OFF_BODY)
-            self.assertEqual(extra_body_from_env("https://open.bigmodel.cn/api/coding/paas/v4"), THINKING_OFF_BODY)
-            self.assertEqual(extra_body_from_env("https://api.example.com/v1"), {})
+            self.assertEqual(extra_body_from_env(KNOWN_HOST), THINKING_OFF_BODY)
+            self.assertEqual(extra_body_from_env(f"{KNOWN_HOST}/coding/paas/v4"), THINKING_OFF_BODY)
+            self.assertEqual(extra_body_from_env(OTHER_HOST), {})
 
     def test_the_setting_adds_fields_and_can_override_the_default(self):
         wanted = {"thinking": {"type": "enabled"}, "top_k": 1}
         with mock.patch.dict(os.environ, {"LINKEE_LLM_EXTRA_BODY": json.dumps(wanted)}):
-            self.assertEqual(extra_body_from_env("https://open.bigmodel.cn/api/paas/v4"), wanted)
-            self.assertEqual(extra_body_from_env("https://api.example.com/v1"), wanted)
+            self.assertEqual(extra_body_from_env(KNOWN_HOST), wanted)
+            self.assertEqual(extra_body_from_env(OTHER_HOST), wanted)
 
     def test_a_malformed_setting_is_ignored_with_a_hint(self):
         for setting in ("not json", "[1, 2]"):
             shown = io.StringIO()
             with self.subTest(setting=setting), mock.patch.dict(os.environ, {"LINKEE_LLM_EXTRA_BODY": setting}):
                 with contextlib.redirect_stderr(shown):
-                    self.assertEqual(extra_body_from_env("https://open.bigmodel.cn/api/paas/v4"), THINKING_OFF_BODY)
+                    self.assertEqual(extra_body_from_env(KNOWN_HOST), THINKING_OFF_BODY)
             self.assertIn("LINKEE_LLM_EXTRA_BODY", shown.getvalue())
 
     def test_the_request_carries_the_extra_fields(self):
-        _ModelHandler.mode, _ModelHandler.step, _ModelHandler.bodies = "glm", 0, []
-        glm = extra_body_from_env("https://open.bigmodel.cn/api/paas/v4")
-        ChatClient(self.url, "k", "m", timeout_s=5, extra_body=glm).complete("你好")
+        _ModelHandler.mode, _ModelHandler.step, _ModelHandler.bodies = "thinking", 0, []
+        thinking_off = extra_body_from_env(KNOWN_HOST)
+        ChatClient(self.url, "k", "m", timeout_s=5, extra_body=thinking_off).complete("你好")
         with self.assertRaises(LlmError):  # the same model, now thinking: the answer is cut off
             ChatClient(self.url, "k", "m", timeout_s=5).complete("你好")
         self.assertEqual([body.get("thinking") for body in _ModelHandler.bodies], [{"type": "disabled"}, None])
@@ -326,7 +330,7 @@ class DreamBadAnswerTests(unittest.TestCase):
 
 
 class ThinkingModelTests(unittest.TestCase):
-    """A model that thinks before it answers, the way GLM does unless it is asked not to."""
+    """A model that thinks before it answers unless it is asked not to."""
 
     @classmethod
     def setUpClass(cls):
@@ -351,13 +355,13 @@ class ThinkingModelTests(unittest.TestCase):
                 server.evolution.close()
 
     def test_the_experience_is_generated_once_thinking_is_off(self):
-        _ModelHandler.mode, _ModelHandler.step = "glm", 0
-        glm = extra_body_from_env("https://open.bigmodel.cn/api/paas/v4")
-        outcome = self.run_with(ChatClient(self.url, "k", "m", timeout_s=5, extra_body=glm), "s1")
+        _ModelHandler.mode, _ModelHandler.step = "thinking", 0
+        thinking_off = extra_body_from_env(KNOWN_HOST)
+        outcome = self.run_with(ChatClient(self.url, "k", "m", timeout_s=5, extra_body=thinking_off), "s1")
         self.assertEqual(outcome.get("outcome"), "experience", outcome)
 
     def test_without_it_the_step_is_cut_off_and_left_for_a_retry(self):
-        _ModelHandler.mode, _ModelHandler.step = "glm", 0
+        _ModelHandler.mode, _ModelHandler.step = "thinking", 0
         outcome = self.run_with(ChatClient(self.url, "k", "m", timeout_s=5), "s2")
         self.assertEqual(outcome.get("outcome"), "skip")
         self.assertIn("截断", outcome["reason"])
