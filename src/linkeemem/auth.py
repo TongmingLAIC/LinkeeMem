@@ -423,6 +423,20 @@ def stamp_save(auth: AuthContext, arguments: dict[str, Any]) -> dict[str, Any]:
     return stamped
 
 
+def stamp_save_note(requested: dict[str, Any], stamped: dict[str, Any], auth: AuthContext) -> str:
+    """写入身份被改写时的一句话说明，放在返回的 note 里；没改时返回空串。"""
+    wanted_layer = str(requested.get("layer") or "member").strip() or "member"
+    wanted_person = str(requested.get("person") or "").strip()
+    notes: list[str] = []
+    if wanted_layer != stamped["layer"]:
+        notes.append(f"layer={wanted_layer} 没有生效，这条记录写入了 layer={stamped['layer']}")
+        if wanted_layer == "team" and auth.role != "admin":
+            notes.append("团队层由团队管理员写入")
+    if wanted_person and wanted_person != stamped["person"]:
+        notes.append(f"person={wanted_person} 没有生效，记录记在令牌对应的 {stamped['person']} 名下")
+    return "；".join(notes)
+
+
 def _scopes(value: Any, role: str) -> frozenset[str]:
     if value is None:
         return ROLE_SCOPES[role]

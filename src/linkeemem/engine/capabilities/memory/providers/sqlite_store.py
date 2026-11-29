@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import numpy as np
+from filelock import FileLock
 
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
@@ -55,6 +57,24 @@ from linkeemem.engine.timing import report_event
 
 _log = get_logger("memory.sqlite")
 
+# How long opening a connection keeps trying the journal-mode switch while another connection
+# is still setting up the same new library (see SQLiteMemoryStore._conn).
+WAL_RETRY_SECONDS = 0.05
+WAL_ATTEMPTS = 100
+# The schema pass looks at what is there and then adds columns and indexes. Two first calls on
+# one new library did that at the same time and the second failed with "duplicate column name".
+# So one pass at a time per library, across threads and across processes. Once this process has
+# brought a library up to date, later opens find everything in place and take no lock.
+SCHEMA_LOCK_TIMEOUT_S = 30.0
+_ready_libraries: set[str] = set()
+_schema_locks: dict[str, threading.Lock] = {}
+_schema_locks_guard = threading.Lock()
+
+
+def _schema_lock(path: Path) -> threading.Lock:
+    with _schema_locks_guard:
+        return _schema_locks.setdefault(str(path), threading.Lock())
+
 Scope = Literal["global", "profile", "session"]
 Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
@@ -68,11 +88,12 @@ DEFAULT_EMBED_TIMEOUT_S = 5.0
 RRF_K = 60
 _COLUMNS = (
     "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
-    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at"
+    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at, "
+    "m.recall_count, m.last_recalled_at"
 )
 # Positions after _COLUMNS in keyword-recall rows.
-_TERMS = 13
-_STRENGTH = 14
+_TERMS = 15
+_STRENGTH = 16
 
 
 def min_coverage() -> float:
@@ -150,6 +171,7 @@ def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> M
         meta = json.loads(meta_json) if meta_json else {}
     except json.JSONDecodeError:
         meta = {}
+    # The two counters are the last columns of _COLUMNS, behind any terms or score columns.
     recall_count = 0
     last_recalled_at = None
     if len(row) >= 15:
@@ -215,14 +237,30 @@ class SQLiteMemoryStore:
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._path))
-        conn.execute("PRAGMA journal_mode = WAL")
+        # Switching the journal mode needs the file to itself, and unlike other writes SQLite does not
+        # make this statement wait: two first calls on a new library at once, one of them came back
+        # with "database is locked". Give it a moment; once the library is in WAL mode this returns at once.
+        for attempt in range(WAL_ATTEMPTS):
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or attempt == WAL_ATTEMPTS - 1:
+                    raise
+                time.sleep(WAL_RETRY_SECONDS)
         conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
     def _init_schema(self) -> None:
         started = time.perf_counter()
         try:
-            self._init_schema_inner()
+            key = str(self._path)
+            if key in _ready_libraries:
+                self._init_schema_inner()
+                return
+            with _schema_lock(self._path), FileLock(f"{self._path}.schema.lock", timeout=SCHEMA_LOCK_TIMEOUT_S):
+                self._init_schema_inner()
+            _ready_libraries.add(key)
         finally:
             # Every tool call opens a fresh store, so a schema pass that
             # touches many rows shows up as steady write slowdown.

@@ -294,6 +294,27 @@ class EngineHybridTests(unittest.TestCase):
         self.assertEqual(sent[0]["path"], "/v1/embeddings")
         self.assertEqual(sent[0]["auth"], "Bearer test-embedding-key")
 
+    def test_recall_results_report_how_often_a_memory_was_recalled(self):
+        self.start()  # keywords only
+        saved = self.call("memory_save", {"content": "王五每周三下午去健身房", "person": "王五"})
+        self.assertEqual(self.call("memory_recall", {"query": "王五健身"})["results"][0]["recallCount"], 0)
+        hit = self.call("memory_recall", {"query": "王五健身"})["results"][0]
+        self.assertEqual(hit["recallCount"], 1)
+        self.assertTrue(hit["lastRecalledAt"])
+        self.assertEqual(self.call("memory_get", {"id": saved["id"]})["item"]["recallCount"], 2)
+
+    def test_vector_hits_report_their_counters_too(self):
+        self.start(
+            LINKEE__EMBEDDING__API_BASE=self.url,
+            LINKEE__EMBEDDING__API_KEY="test-embedding-key",
+            LINKEE__EMBEDDING__MODEL="concepts",
+        )
+        self.call("memory_save", {"content": "李四喜欢喝绿茶", "person": "李四"})
+        first = self.call("memory_recall", {"query": "李四爱喝什么茶"})["results"][0]
+        self.assertEqual((first["matchSource"], first["recallCount"]), ("vector", 0))
+        second = self.call("memory_recall", {"query": "李四爱喝什么茶"})["results"][0]
+        self.assertEqual((second["recallCount"], bool(second["lastRecalledAt"])), (1, True))
+
     def test_without_an_embedding_base_no_request_is_made_even_with_a_text_model_key(self):
         self.start(LINKEE__LLM__API_BASE=self.url, LINKEE__LLM__API_KEY="test-llm-key")
         saved = self.call("memory_save", {"content": "王五每周三下午去健身房", "person": "王五"})

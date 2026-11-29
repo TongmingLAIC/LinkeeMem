@@ -10,6 +10,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zlib
@@ -195,6 +196,16 @@ class LocalEmbeddingTests(_FakeModelCase):
             build_memory_embedding(EmbeddingConfig(api_base="https://example.invalid/v1", model="x"))
         )
         self.assertEqual(_FakeTokenizer.loads, 0)
+
+    def test_an_empty_provider_means_no_vectors_and_is_not_reported(self):
+        # A client may define the setting as an empty string; that is not a provider to warn about.
+        with self.assertNoLogs("linkeemem.embedding.factory", level="WARNING"):
+            self.assertIsNone(build_memory_embedding(EmbeddingConfig(provider="")))
+            self.assertIsNone(build_memory_embedding(EmbeddingConfig(provider="  ")))
+        unknown = f"no_such_provider_{time.time_ns()}"
+        with self.assertLogs("linkeemem.embedding.factory", level="WARNING") as shown:
+            self.assertIsNone(build_memory_embedding(EmbeddingConfig(provider=unknown)))
+        self.assertIn("unknown embedding provider", "\n".join(shown.output))
 
     def test_one_provider_serves_every_call_and_survives_closing(self):
         first = build_memory_embedding(self.local())

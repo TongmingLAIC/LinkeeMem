@@ -113,6 +113,9 @@ class EvolutionStore:
             "role": "TEXT NOT NULL DEFAULT ''",
             "visible_persons": "TEXT NOT NULL DEFAULT ''",
             "caller": "TEXT NOT NULL DEFAULT ''",
+            # evolution_run 赶上后台正在沉淀同一条会话时，这次提交的轮次先排队，并在当前这一轮结束后
+            # 不等凑轮次、不等空闲，紧接着沉淀。
+            "run_now": "INTEGER NOT NULL DEFAULT 0",
         })
         self._add_columns("dream_materials", {
             "attempts": "INTEGER NOT NULL DEFAULT 0",
@@ -127,7 +130,11 @@ class EvolutionStore:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
-        self._db.close()
+        # Take the lock like every other method. The dream thread may be in the middle
+        # of a statement on this connection, and a connection closed underneath a
+        # running statement is a native crash, not an exception. Closing twice is harmless.
+        with self._lock:
+            self._db.close()
 
     def save_pending(self, *, session_key: str, agent_id: str, step: str, prompt: str, payload: dict[str, Any]) -> None:
         now = _now()
@@ -379,7 +386,7 @@ class EvolutionStore:
         raw = {row["key"]: row["value"] for row in rows}
         return {
             "idleSeconds": int(raw.get("idleSeconds", "60")),
-            "accumulateRounds": int(raw.get("accumulateRounds", "3")),
+            "accumulateRounds": int(raw.get("accumulateRounds", "1")),
             "accumulateMaxChars": int(raw.get("accumulateMaxChars", "16000")),
             "intervalSeconds": int(raw.get("intervalSeconds", "15")),
             "enabled": raw.get("enabled", "1") != "0",
@@ -410,29 +417,48 @@ class EvolutionStore:
         role: str = "",
         visible_persons: str = "",
         caller: str = "",
+        run_now: bool = False,
     ) -> dict[str, Any]:
+        """Queue turns for the background.
+
+        While the background is settling this conversation, the same turns handed in again (evolution_run
+        with what is already queued or being settled) add nothing and are not queued a second time.
+        Outside a pass every call is a round, as before: the same line sent again is another occurrence.
+        run_now marks the session to be settled as soon as the current pass ends, without waiting
+        for the round threshold or the idle time.
+        """
         now = _now()
         actor = (workspace, person, role, visible_persons, caller)
         with self._lock:
             row = self._db.execute(
-                "SELECT messages, rounds, chars FROM dream_sessions WHERE session_key = ?",
+                "SELECT messages, rounds, chars, inflight, run_now, updated_at FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
             if row:
-                stored = json.loads(row["messages"])
-                stored.extend(messages)
+                queued = json.loads(row["messages"])
+                settling = json.loads(row["inflight"])["messages"] if row["inflight"] else []
+                if settling:
+                    seen = {(item["role"], item["content"]) for item in [*queued, *settling]}
+                    fresh = [item for item in messages if (item["role"], item["content"]) not in seen]
+                else:
+                    fresh = list(messages)
+                if not fresh:
+                    return {"rounds": int(row["rounds"]), "chars": int(row["chars"]), "added": 0, "updatedAt": int(row["updated_at"])}
+                stored = [*queued, *fresh]
                 rounds = int(row["rounds"]) + 1
-                chars = int(row["chars"]) + sum(len(message["content"]) for message in messages)
+                chars = int(row["chars"]) + sum(len(message["content"]) for message in fresh)
                 self._db.execute(
                     """
                     UPDATE dream_sessions
                     SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending',
-                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?
+                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?, run_now = ?
                     WHERE session_key = ?
                     """,
-                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, session_key),
+                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor,
+                     1 if run_now or row["run_now"] else 0, session_key),
                 )
             else:
+                fresh = list(messages)
                 stored = list(messages)
                 rounds = 1
                 chars = sum(len(message["content"]) for message in messages)
@@ -440,14 +466,14 @@ class EvolutionStore:
                     """
                     INSERT INTO dream_sessions (
                       session_key, agent_id, messages, rounds, chars, updated_at, status,
-                      workspace, person, role, visible_persons, caller
+                      workspace, person, role, visible_persons, caller, run_now
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
                     """,
-                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor),
+                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, 1 if run_now else 0),
                 )
             self._db.commit()
-        return {"rounds": rounds, "chars": chars, "updatedAt": now}
+        return {"rounds": rounds, "chars": chars, "added": len(fresh), "updatedAt": now}
 
     def claim_due_sessions(self, *, now: int, idle_ms: int, rounds: int, chars: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -455,24 +481,26 @@ class EvolutionStore:
             rows = self._db.execute(
                 """
                 SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts,
-                       workspace, person, role, visible_persons, caller
+                       workspace, person, role, visible_persons, caller, run_now
                 FROM dream_sessions
                 WHERE status = 'pending' AND inflight IS NULL
-                  AND (? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)
+                  AND (run_now = 1 OR ((? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)))
                 """,
                 (now, idle_ms, rounds, chars),
             ).fetchall()
             claimed: list[dict[str, Any]] = []
             for row in rows:
+                run_now = bool(row["run_now"])
                 updated = self._db.execute(
                     """
                     UPDATE dream_sessions
-                    SET inflight = ?, messages = '[]', rounds = 0, chars = 0, status = 'running', claimed_at = ?
+                    SET inflight = ?, messages = '[]', rounds = 0, chars = 0, status = 'running', claimed_at = ?,
+                        run_now = 0
                     WHERE session_key = ? AND status = 'pending' AND updated_at = ?
                     """,
                     (
-                        json.dumps({"messages": json.loads(row["messages"]), "rounds": row["rounds"], "chars": row["chars"]},
-                                   ensure_ascii=False),
+                        json.dumps({"messages": json.loads(row["messages"]), "rounds": row["rounds"], "chars": row["chars"],
+                                    "runNow": run_now}, ensure_ascii=False),
                         now,
                         row["session_key"],
                         row["updated_at"],
@@ -492,6 +520,7 @@ class EvolutionStore:
                         "role": str(row["role"] or ""),
                         "visible_persons": str(row["visible_persons"] or ""),
                         "caller": str(row["caller"] or ""),
+                        "run_now": run_now,
                     }
                 )
             self._db.commit()
@@ -526,7 +555,7 @@ class EvolutionStore:
 
     def _release_session(self, session_key: str) -> bool:
         row = self._db.execute(
-            "SELECT messages, rounds, chars, attempts, inflight FROM dream_sessions WHERE session_key = ?",
+            "SELECT messages, rounds, chars, attempts, inflight, run_now FROM dream_sessions WHERE session_key = ?",
             (session_key,),
         ).fetchone()
         if row is None or not row["inflight"]:
@@ -547,7 +576,8 @@ class EvolutionStore:
         self._db.execute(
             """
             UPDATE dream_sessions
-            SET messages = ?, rounds = ?, chars = ?, status = 'pending', attempts = ?, inflight = NULL, claimed_at = NULL
+            SET messages = ?, rounds = ?, chars = ?, status = 'pending', attempts = ?, inflight = NULL, claimed_at = NULL,
+                run_now = ?
             WHERE session_key = ?
             """,
             (
@@ -555,6 +585,7 @@ class EvolutionStore:
                 int(row["rounds"]) + int(inflight["rounds"]),
                 int(row["chars"]) + int(inflight["chars"]),
                 attempts,
+                1 if row["run_now"] or inflight.get("runNow") else 0,
                 session_key,
             ),
         )
@@ -575,22 +606,32 @@ class EvolutionStore:
 
     def take_pending_session(self, session_key: str) -> str:
         """立刻生成前独占这条会话。running 表示后台已经领走，不能再生成一次。"""
+        return self.claim_for_run(session_key)["state"]
+
+    def claim_for_run(self, session_key: str) -> dict[str, Any]:
+        """立刻生成前独占这条会话，并把排队的轮次一并取走，让它们和这次提交的一起生成。
+
+        state 是 running（后台已经领走，不能再生成一次）、idle（没有排队）或 taken（已取走）；
+        messages 是取走的轮次，只在 taken 时非空。
+        """
         with self._lock:
             self._recover_stale_sessions(_now())
             row = self._db.execute(
-                "SELECT status, inflight FROM dream_sessions WHERE session_key = ?",
+                "SELECT status, inflight, messages FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
             if row is None:
-                return "idle"
+                return {"state": "idle", "messages": []}
             if row["status"] == "running" or row["inflight"]:
-                return "running"
+                return {"state": "running", "messages": []}
             removed = self._db.execute(
                 "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'pending'",
                 (session_key,),
             )
             self._db.commit()
-            return "taken" if removed.rowcount == 1 else "running"
+            if removed.rowcount != 1:
+                return {"state": "running", "messages": []}
+            return {"state": "taken", "messages": json.loads(row["messages"])}
 
     def enqueue_material(self, *, source: str, content: str, limit: int = 200) -> bool:
         text = content.strip()
@@ -663,8 +704,10 @@ class EvolutionStore:
 
     def dream_counts(self) -> dict[str, int]:
         with self._lock:
+            # A claimed session is still being settled. It stops counting when it is finished, so a
+            # reader waiting for zero is not told "done" the moment the background picks the work up.
             sessions = self._db.execute(
-                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0"
+                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0 OR inflight IS NOT NULL"
             ).fetchone()
             materials = self._db.execute(
                 "SELECT COUNT(*) AS n FROM dream_materials WHERE status = 'pending'"

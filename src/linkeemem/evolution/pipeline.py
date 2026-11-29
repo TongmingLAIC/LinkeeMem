@@ -5,12 +5,13 @@ import contextvars
 import json
 import os
 import re
+import sqlite3
 import threading
 from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
-from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured
+from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
 from linkeemem.evolution.prompts import (
     decision_prompt,
@@ -20,8 +21,12 @@ from linkeemem.evolution.prompts import (
     summary_prompt,
 )
 from linkeemem.evolution.store import EvolutionStore, _now
+from linkeemem.memory_port import current_agent
 
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
+# close() waits this long for the background thread. The thread leaves at its next check;
+# one still waiting on the model is left to finish and finds the stores closed.
+DREAM_JOIN_SECONDS = 2.0
 SKILL_TOOL_RE = re.compile(r"skill_workshop|co-skill-creator|skill-evolution", re.I)
 SKILL_INTENT_RE = re.compile(
     r"(?:创建|新建|做一个|生成|编写|帮我写).{0,10}(?:技能|skill)|(?:技能|skill).{0,10}(?:创建|新建|修改|更新)",
@@ -102,6 +107,20 @@ def in_session_hits(raw: str, user_messages: list[str]) -> int:
         return 0
     probe = compact[:12]
     return sum(1 for message in user_messages if probe in "".join(message.split()))
+
+
+def _merged_turns(queued: list[dict[str, str]], messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Queued turns followed by the ones handed in now; a turn that is in both appears once."""
+    seen = {(item.get("role"), item.get("content")) for item in queued}
+    return [*queued, *(item for item in messages if (item.get("role"), item.get("content")) not in seen)]
+
+
+def _waiting_note(rounds: int, timing: dict[str, Any], verb: str) -> str:
+    """Why nothing started yet, and the way out: each evolution_ingest call counts as one round."""
+    return (
+        f"还没开始{verb}：同一个 sessionKey 每调用一次 evolution_ingest 算一轮，攒满 {timing['accumulateRounds']} 轮"
+        f"（现在 {rounds} 轮）后才开始。对话已经完整、想马上{verb}，改用 evolution_run。"
+    )
 
 
 @dataclass
@@ -206,6 +225,14 @@ class EvolutionService:
             return found
 
     def close(self) -> None:
+        # The background thread goes first, so it never touches a store while it is being
+        # closed and does not outlive the service in a process that keeps running. A
+        # generation already waiting on the model is not interrupted: its claim is put
+        # back after STALE_CLAIM_MS, the same as after a crash.
+        self.stop_dreaming()
+        thread = self._dream_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=DREAM_JOIN_SECONDS)
         self._default_store.close()
         with self._library_lock:
             stores = list(self._libraries.values())
@@ -332,6 +359,9 @@ class EvolutionService:
                         outcome["willRetry"] = store.retry_dream_session(session["session_key"])
                     else:
                         store.finish_dream_session(session["session_key"], session["updated_at"])
+                        # The background only runs with a model, so a prompt waiting for the agent under this
+                        # key was left before the server had one. That conversation is settled now.
+                        store.delete_pending(session["session_key"])
                     session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
                 for item in store.claim_materials():
                     result = self._dream_material(item)
@@ -400,7 +430,10 @@ class EvolutionService:
 
     def _dream_loop(self) -> None:
         while not self._dream_stop.is_set():
-            timing = self._default_store.dream_timing()
+            try:
+                timing = self._default_store.dream_timing()
+            except sqlite3.ProgrammingError:
+                return  # The store was closed: the service is shutting down.
             if self._dream_stop.wait(max(1, timing["intervalSeconds"])):
                 return
             try:
@@ -408,10 +441,18 @@ class EvolutionService:
             except Exception:
                 continue
 
+    def _model_json(self, prompt: str, max_tokens: int = 1500) -> dict[str, Any]:
+        """问模型一步并取出 JSON。模型答了但内容用不了时，也记进 lastModelError，状态里才看得出为什么跳过。"""
+        try:
+            return extract_json(self.llm.complete(prompt, max_tokens=max_tokens))
+        except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
+            note_error(self.llm, exc)
+            raise
+
     def _dream_material(self, item: dict[str, Any]) -> dict[str, Any]:
         workspace, source = _workspace_source(str(item.get("source") or ""))
         try:
-            parsed = extract_json(self.llm.complete(material_prompt(source=source, content=item["content"])))
+            parsed = self._model_json(material_prompt(source=source, content=item["content"]))
         except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
             return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc), "retry": _transient(exc)}
         raw_items = parsed.get("items")
@@ -460,11 +501,21 @@ class EvolutionService:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
         if self.llm.configured:
+            timing = self._default_store.dream_timing()
+            if not timing["enabled"]:
+                # Nothing will pick it up. Say so, instead of promising a settling that never comes.
+                return {
+                    "skipped": False,
+                    "persisted": persisted,
+                    "triggered": False,
+                    "dreaming": False,
+                    "reason": "后台沉淀已关闭，这段对话只保存了原始记录；要生成经验请调用 evolution_run",
+                    "outcome": None,
+                }
             session = self.store.append_dream_session(
                 session_key=session_key, agent_id=agent_id, messages=messages, **self._dream_actor(),
             )
-            timing = self._default_store.dream_timing()
-            return {
+            body = {
                 "skipped": False,
                 "persisted": persisted,
                 "triggered": False,
@@ -475,6 +526,9 @@ class EvolutionService:
                 "accumulateRounds": timing["accumulateRounds"],
                 "outcome": None,
             }
+            if session["rounds"] < timing["accumulateRounds"] and session["chars"] < timing["accumulateMaxChars"]:
+                body["note"] = _waiting_note(session["rounds"], timing, "沉淀")
+            return body
         timing = self._default_store.dream_timing()
         key = self._buffer_key(session_key)
         with self._session_lock:
@@ -490,11 +544,14 @@ class EvolutionService:
             else:
                 snapshot = []
         if not ready:
+            # Real agents hand in a finished task in one call and wait for a settling that needs two more.
+            # Say what is missing and what to call instead.
             return {
                 "skipped": False,
                 "persisted": persisted,
                 "triggered": False,
                 "rounds": rounds,
+                "note": _waiting_note(rounds, timing, "生成"),
                 "outcome": None,
             }
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=snapshot)
@@ -505,16 +562,34 @@ class EvolutionService:
         if reason:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
-        if self.llm.configured and self.store.take_pending_session(session_key) == "running":
-            return {
-                "skipped": False,
-                "persisted": persisted,
-                "triggered": False,
-                "dreaming": True,
-                "reason": "这段对话正在后台沉淀",
-                "outcome": None,
-            }
-        outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=messages)
+        queued: list[dict[str, str]] = []
+        if self.llm.configured:
+            claim = self.store.claim_for_run(session_key)
+            if claim["state"] == "running":
+                # The background is working on this conversation. The turns handed in now are kept
+                # for right after it, instead of staying raw records that nothing picks up.
+                session = self.store.append_dream_session(
+                    session_key=session_key, agent_id=agent_id, messages=messages, run_now=True, **self._dream_actor(),
+                )
+                return {
+                    "skipped": False,
+                    "persisted": persisted,
+                    "triggered": False,
+                    "dreaming": True,
+                    "reason": "这段对话正在后台沉淀"
+                    + ("，本次提交的轮次已排队，这一轮结束后接着沉淀" if session["added"] else ""),
+                    "rounds": session["rounds"],
+                    "chars": session["chars"],
+                    "outcome": None,
+                }
+            # Turns queued by earlier evolution_ingest calls belong to this conversation too:
+            # settle the whole of it, not only what was handed in now.
+            queued = claim["messages"]
+        outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=_merged_turns(queued, messages))
+        if self.llm.configured:
+            # A prompt waiting for the agent under this key was left before the server had a model.
+            # Playing it back now would write a second experience for an abandoned conversation.
+            self.store.delete_pending(session_key)
         with self._session_lock:
             self._sessions.pop(self._buffer_key(session_key), None)
         return self._triggered(persisted, outcome)
@@ -531,7 +606,7 @@ class EvolutionService:
             payload={"messages": messages},
         )
 
-    def continue_with_model(self, *, session_key: str, output: str) -> dict[str, Any]:
+    def continue_with_model(self, *, session_key: str, output: str, reuse_actor: bool = True) -> dict[str, Any]:
         pending = self.store.load_pending(session_key)
         if pending is None:
             raise ValueError("没有等待模型作答的生成")
@@ -545,6 +620,18 @@ class EvolutionService:
         step = pending["step"]
         payload = pending["payload"]
         agent_id = pending["agent_id"]
+        # Write under the name the conversation was submitted with (agentId, else the client name), so
+        # the experience lands with the turns evolution_run / evolution_ingest stored, not under the
+        # client name just because evolution_continue was called without agentId.
+        actor = str(payload.get("actor") or "") if reuse_actor else ""
+        reset = current_agent.set(actor) if actor else None
+        try:
+            return self._continue_step(session_key=session_key, agent_id=agent_id, step=step, parsed=parsed, payload=payload)
+        finally:
+            if reset is not None:
+                current_agent.reset(reset)
+
+    def _continue_step(self, *, session_key: str, agent_id: str, step: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         if step == "summary":
             return self._accept_summary(session_key=session_key, agent_id=agent_id, parsed=parsed, payload=payload)
         if step == "decision":
@@ -555,15 +642,20 @@ class EvolutionService:
             result = self._commit_shortcut_draft(parsed, session_key=session_key, agent_id=agent_id, payload=payload)
         else:
             raise ValueError(f"未知生成步骤 {step}")
+        if payload.get("preferences"):
+            result["preferences"] = payload["preferences"]
         if not result.get("needsModel"):
             self.store.delete_pending(session_key)
         return result
 
     def _accept_summary(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         summary_text = str(parsed.get("summary") or "").strip()
+        # The same preferences the background saves from a summary (execute): the agent's model
+        # listed them just the same.
+        preferences = self._save_session_preferences(parsed.get("preferences"), session_key=session_key)
         if not summary_text:
             self.store.delete_pending(session_key)
-            return {"outcome": "skip", "reason": "摘要为空"}
+            return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
         messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
         user_goal = str(parsed.get("userGoal") or "")[:200]
         users = user_contents(messages)
@@ -582,7 +674,7 @@ class EvolutionService:
             experiences=_format_experiences(hits),
             shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
         )
-        return self._ask_model(
+        request = self._ask_model(
             session_key=session_key,
             agent_id=agent_id,
             step="decision",
@@ -593,11 +685,16 @@ class EvolutionService:
                 "userGoal": user_goal,
                 "rawQuery": raw_query,
                 "memoryHits": _memory_input(hits),
+                "preferences": preferences,
             },
         )
+        if preferences:
+            request["preferences"] = preferences
+        return request
 
     def _accept_decision(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+        preferences = int(payload.get("preferences") or 0)
         result = self._apply(
             parsed,
             session_key=session_key,
@@ -607,7 +704,10 @@ class EvolutionService:
             user_goal=str(payload.get("userGoal") or ""),
             raw_query=str(payload.get("rawQuery") or ""),
             memory_hits=payload.get("memoryHits") if isinstance(payload.get("memoryHits"), list) else [],
+            preferences=preferences,
         )
+        if preferences:
+            result["preferences"] = preferences
         if not result.get("needsModel"):
             self.store.delete_pending(session_key)
         return result
@@ -621,7 +721,10 @@ class EvolutionService:
         prompt: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        self.store.save_pending(session_key=session_key, agent_id=agent_id, step=step, prompt=prompt, payload=payload)
+        self.store.save_pending(
+            session_key=session_key, agent_id=agent_id, step=step, prompt=prompt,
+            payload={**payload, "actor": current_agent.get() or ""},
+        )
         return self._model_request(step, session_key, prompt)
 
     def _model_request(self, step: str, session_key: str, prompt: str) -> dict[str, Any]:
@@ -647,7 +750,7 @@ class EvolutionService:
             return {"outcome": "skip", "reason": "未配置生成用的 LLM"}
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:30000]
         try:
-            summary = extract_json(self.llm.complete(summary_prompt(conversation), max_tokens=800))
+            summary = self._model_json(summary_prompt(conversation), max_tokens=800)
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
@@ -662,22 +765,20 @@ class EvolutionService:
         history_sessions = count_other_sessions(hits, session_key)
         repeated = in_session_hits(raw_query, users)
         try:
-            decision = extract_json(
-                self.llm.complete(
-                    decision_prompt(
-                        summary=summary_text[:500],
-                        user_goal=user_goal,
-                        key_context=str(summary.get("keyContext") or "")[:300],
-                        raw_user_query=raw_query[:200],
-                        history_sessions=history_sessions,
-                        in_session_hits=repeated,
-                        history_threshold=self.settings.history_threshold,
-                        memory_hits=_format_hits(hits),
-                        experiences=_format_experiences(hits),
-                        shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
-                    ),
-                    max_tokens=512,
-                )
+            decision = self._model_json(
+                decision_prompt(
+                    summary=summary_text[:500],
+                    user_goal=user_goal,
+                    key_context=str(summary.get("keyContext") or "")[:300],
+                    raw_user_query=raw_query[:200],
+                    history_sessions=history_sessions,
+                    in_session_hits=repeated,
+                    history_threshold=self.settings.history_threshold,
+                    memory_hits=_format_hits(hits),
+                    experiences=_format_experiences(hits),
+                    shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
+                ),
+                max_tokens=512,
             )
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"决策失败：{exc}", "retry": _transient(exc)}
@@ -706,6 +807,7 @@ class EvolutionService:
         user_goal: str,
         raw_query: str,
         memory_hits: list[dict[str, str]] | None = None,
+        preferences: int = 0,
     ) -> dict[str, Any]:
         kind = str(decision.get("decision") or "").lower()
         action = str(decision.get("action") or "").lower()
@@ -739,6 +841,7 @@ class EvolutionService:
             user_goal=user_goal,
             confidence=confidence,
             memory_hits=memory_hits or [],
+            preferences=preferences,
         )
 
     def _experience(
@@ -752,6 +855,7 @@ class EvolutionService:
         user_goal: str,
         confidence: float,
         memory_hits: list[dict[str, str]] | None = None,
+        preferences: int = 0,
     ) -> dict[str, Any]:
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:12000]
         title = str(decision.get("skillName") or user_goal or summary_text[:50])
@@ -784,10 +888,11 @@ class EvolutionService:
                     "confidence": confidence,
                     "targetId": str(decision.get("targetId") or ""),
                     "action": str(decision.get("action") or ""),
+                    "preferences": preferences,
                 },
             )
         try:
-            draft = extract_json(self.llm.complete(prompt, max_tokens=4000))
+            draft = self._model_json(prompt, max_tokens=4000)
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"经验生成失败：{exc}", "retry": _transient(exc)}
         return self._commit_experience(
@@ -922,11 +1027,8 @@ class EvolutionService:
             )
         if not provided:
             try:
-                drafted = extract_json(
-                    self.llm.complete(
-                        shortcut_prompt(user_query=raw_query[:200], summary=summary_text[:500]),
-                        max_tokens=400,
-                    )
+                drafted = self._model_json(
+                    shortcut_prompt(user_query=raw_query[:200], summary=summary_text[:500]), max_tokens=400
                 )
             except (LlmError, ValueError, json.JSONDecodeError) as exc:
                 return {"outcome": "skip", "reason": f"常用语生成失败：{exc}"}

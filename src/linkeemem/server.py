@@ -13,6 +13,7 @@ from linkeemem.auth import (
     current_access,
     current_auth,
     stamp_save,
+    stamp_save_note,
     visible_to,
 )
 from linkeemem.evolution.config import load_settings
@@ -291,7 +292,10 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "evolution_run": {
         "name": "evolution_run",
-        "description": "立刻处理这段对话。后台已经在沉淀同一段时不再生成第二条。未配置模型时返回 prompt，由当前智能体自己的模型作答。",
+        "description": (
+            "立刻处理这段对话，之前用 evolution_ingest 排队的同一会话的轮次一起处理。"
+            "后台正在沉淀同一段时，这次提交的轮次排在这一轮之后接着沉淀。未配置模型时返回 prompt，由当前智能体自己的模型作答。"
+        ),
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -310,6 +314,10 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "sessionKey": {"type": "string"},
                 "output": {"type": "string"},
+                "person": {
+                    "type": "string",
+                    "description": "可选。接手续跑别人留下的生成时，填提交人的名字，sessionKey 用对方的。只有团队管理员，或已获授权阅读对方记忆的成员可以这样做；生成的经验记在提交人名下。",
+                },
             },
             "required": ["sessionKey", "output"],
         },
@@ -455,6 +463,9 @@ class Server:
             if library:
                 resets.append((current_profile, current_profile.set(library)))
         else:
+            if name == "dream_configure" and not auth.allows(name):
+                # Not in any team role's tools; say where the setting lives instead of a bare refusal.
+                raise PermissionError("团队令牌不能修改全站沉淀时机，请使用平台管理接口")
             if not auth.allows(name):
                 raise PermissionError(f"无权调用 {name}")
             if name.removeprefix(_INTERNAL_PREFIX) == "operation_begin":
@@ -517,11 +528,21 @@ class Server:
         auth = current_auth.get()
         return auth.workspace if auth is not None else SHARED_AGENT
 
-    def _scoped_session(self, session_key: str) -> str:
+    def _scoped_session(self, session_key: str, owner: str = "") -> str:
+        """团队里的会话键带上团队和人：两个人用同一个 sessionKey，待续跑的生成和后台队列各是各的。
+
+        owner 是别人的名字时（接手续跑对方留下的生成），只有团队管理员或已获授权阅读对方记忆的成员可以。
+        """
         auth = current_auth.get()
         if auth is None:
             return session_key
-        prefix = f"{auth.workspace}:"
+        person = auth.person
+        if owner and owner != auth.person:
+            access = current_access.get()
+            if auth.role != "admin" and (access is None or not access.can_read(auth.workspace, auth.person, owner)):
+                raise PermissionError(f"无权续跑 {owner} 的生成：只有本人、团队管理员或获授权阅读对方记忆的成员可以")
+            person = owner
+        prefix = f"{auth.workspace}:{person}:"
         return session_key if session_key.startswith(prefix) else prefix + session_key
 
     def _own_shortcut(self, shortcut_id: str) -> None:
@@ -542,8 +563,11 @@ class Server:
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "memory_save":
             auth = current_auth.get()
+            note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
+                stamped = stamp_save(auth, arguments)
+                note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
             content = str(arguments.get("content") or "").strip()
             if not content:
                 raise ValueError("缺少 content")
@@ -552,7 +576,7 @@ class Server:
             if session_key:
                 metadata = {**metadata, "sessionKey": session_key}
             layer = str(arguments.get("layer") or "member")
-            return self.memory.save_record(
+            result = self.memory.save_record(
                 content=content[:4000],
                 kind=str(arguments.get("kind") or "fact"),
                 scope=str(arguments.get("scope") or "profile"),
@@ -563,15 +587,23 @@ class Server:
                 supersedes=str(arguments.get("supersedes") or ""),
                 occurred_at=arguments.get("occurredAt") or "",
             )
+            if note and isinstance(result, dict):
+                result["note"] = note
+            return result
         if name == "memory_save_batch":
             auth = current_auth.get()
+            stamp_note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
+                stamped = stamp_save(auth, arguments)
+                stamp_note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
             raw = arguments.get("items")
             if not isinstance(raw, list) or not raw:
                 raise ValueError("缺少 items")
             # Lenient parameter handling, same as top_k: clamp instead of failing.
             notes: list[str] = []
+            if stamp_note:
+                notes.append(stamp_note)
             skipped = 0
             if len(raw) > MAX_BATCH_ITEMS:
                 overflow = len(raw) - MAX_BATCH_ITEMS
@@ -618,15 +650,21 @@ class Server:
             return result
         if name == "memory_import_conversation":
             auth = current_auth.get()
+            note = ""
             if auth is not None:
-                arguments = stamp_save(auth, arguments)
-            return self.memory.save_conversation(
+                stamped = stamp_save(auth, arguments)
+                note = stamp_save_note(arguments, stamped, auth)
+                arguments = stamped
+            result = self.memory.save_conversation(
                 session_key=str(arguments.get("sessionKey") or ""),
                 messages=arguments.get("messages") if isinstance(arguments.get("messages"), list) else [],
                 occurred_at=arguments.get("occurredAt") or "",
                 person=str(arguments.get("person") or ""),
                 layer=str(arguments.get("layer") or "member"),
             )
+            if note and isinstance(result, dict):
+                result["note"] = note
+            return result
         if name == "memory_get":
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
@@ -699,6 +737,10 @@ class Server:
             body["profile"] = self.memory.profile
             body["shared"] = current_auth.get() is None
             body["product"] = str(product_root())
+            if current_remote.get():
+                # Where the server keeps its files is no business of a remote team member.
+                body.pop("dataDir", None)
+                body.pop("product", None)
             return body
         if name == "dream_status":
             return self.evolution.status()["dream"]
@@ -723,7 +765,16 @@ class Server:
             text = json.dumps(output, ensure_ascii=False) if isinstance(output, dict) else str(output or "").strip()
             if not text:
                 raise ValueError("缺少 output")
-            return self.evolution.continue_with_model(session_key=self._scoped_session(session_key), output=text)
+            owner = str(arguments.get("person") or "").strip()[:80]
+            scoped = self._scoped_session(session_key, owner)
+            # Finishing someone else's generation writes the experience under their name, not the helper's.
+            acting = current_person.set(owner) if owner and owner != current_person.get() else None
+            named = bool(arguments.get("agent") or arguments.get("agentId"))
+            try:
+                return self.evolution.continue_with_model(session_key=scoped, output=text, reuse_actor=not named)
+            finally:
+                if acting is not None:
+                    current_person.reset(acting)
         if name == "shortcut_list":
             items = self.evolution.store.list_shortcuts(self._pool())
             return {"items": items, "total": len(items)}
