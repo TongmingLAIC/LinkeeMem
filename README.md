@@ -1,8 +1,10 @@
 <p align="center">
-  <strong>LinkeeMem</strong>
+  <img src="docs/assets/logo.png" alt="LinkeeMem" width="150">
 </p>
 
-<p align="center">The memory component of Linkee OS · A shared memory engine for multiple agents</p>
+<h1 align="center">LinkeeMem</h1>
+
+<p align="center">众忆 · The memory component of Linkee OS · A shared memory engine for multiple agents</p>
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -16,7 +18,7 @@
 
 ## What is LinkeeMem?
 
-**LinkeeMem is the core memory component of [Linkee OS](https://linkee.tlaic.ac.cn/): a shared memory that multiple agents read and write together, provided as an MCP service.** WorkBuddy, OpenClaw, DSH, Codex and other agents that can connect to MCP talk to the same service and the same data. Operating systems and Linkee-native applications such as [KeeCo](https://github.com/TongmingLAIC/KeeCo) connect in the same way, as MCP clients.
+**LinkeeMem (Chinese name: 众忆) is the core memory component of [Linkee OS](https://linkee.tlaic.ac.cn/): a shared memory that multiple agents read and write together, provided as an MCP service.** WorkBuddy, OpenClaw, DSH, Codex and other agents that can connect to MCP talk to the same service and the same data. Operating systems and Linkee-native applications such as [KeeCo](https://github.com/TongmingLAIC/KeeCo) connect in the same way, as MCP clients.
 
 The memory holds memory entries, documents, tables, a knowledge graph, and experiences distilled from tasks. An experience is still a SKILL.md and stays pending until it passes evaluation. Switching to another agent does not require explaining the background again.
 

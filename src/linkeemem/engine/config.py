@@ -1,4 +1,4 @@
-"""LinKeeMem v1.0 configuration.
+"""LinkeeMem v1.0 configuration.
 
 Nested `pydantic-settings` with env prefix `LINKEE__` and double-underscore
 delimiter. Example:

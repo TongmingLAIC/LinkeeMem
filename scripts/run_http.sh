@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start LinKeeMem HTTP. Logs go to stderr.
+# Start LinkeeMem HTTP. Logs go to stderr.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"

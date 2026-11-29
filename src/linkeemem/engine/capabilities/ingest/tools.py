@@ -1,7 +1,7 @@
 """ToolSpec wrappers for the ingest capability.
 
 Write tools registered under the "ingest"
-group. They share the same shape as the rest of LinKeeMem's tools so the
+group. They share the same shape as the rest of LinkeeMem's tools so the
 agent loop / system prompt grouper picks them up automatically.
 
 Tool naming convention:
@@ -224,14 +224,14 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="build_freeze",
-            description="Freeze current LinKeeMem artifacts for a build and record content hashes.",
+            description="Freeze current LinkeeMem artifacts for a build and record content hashes.",
             input_schema={"type": "object", "properties": {"build_id": {"type": "string"}}, "required": ["build_id"]},
             handler=_build_freeze,
             metadata={"group": "workspace", "access": "write"},
         ),
         ToolSpec(
             name="build_verify",
-            description="Verify that frozen LinKeeMem artifacts still match their recorded hashes.",
+            description="Verify that frozen LinkeeMem artifacts still match their recorded hashes.",
             input_schema={"type": "object", "properties": {"build_id": {"type": "string"}}, "required": ["build_id"]},
             handler=_build_verify,
             metadata={"group": "workspace", "access": "utility"},
@@ -248,7 +248,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
         ToolSpec(
             name="surface_ingest_path",
             description=(
-                "Inspect and route a workspace into selected LinKeeMem surfaces: documents to KB, "
+                "Inspect and route a workspace into selected LinkeeMem surfaces: documents to KB, "
                 "CSV/TSV/Excel to DB, and deterministic file lineage to Graph."
             ),
             input_schema={"type": "object", "properties": {

@@ -129,7 +129,7 @@ class DoltDialect(BaseSQLDialect):
         if not os.path.exists(os.path.join(storage_dir, ".dolt")):
             os.makedirs(storage_dir, exist_ok=True)
             subprocess.run(
-                ["dolt", "init", "--name", "LinKeeMem", "--email", "linkeemem@example.com"],
+                ["dolt", "init", "--name", "LinkeeMem", "--email", "linkeemem@example.com"],
                 cwd=storage_dir, check=True,
             )
 

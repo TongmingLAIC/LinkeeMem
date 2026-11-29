@@ -1,6 +1,8 @@
 <p align="center">
-  <strong>LinkeeMem</strong>
+  <img src="docs/assets/logo.png" alt="众忆 LinkeeMem" width="150">
 </p>
+
+<h1 align="center">众忆 LinkeeMem</h1>
 
 <p align="center">灵玑（Linkee OS）的记忆能力组件 · 面向多智能体的共享记忆引擎</p>
 
@@ -16,7 +18,7 @@
 
 ## LinkeeMem 是什么
 
-**LinkeeMem 是[灵玑（Linkee OS）](https://linkee.tlaic.ac.cn/)的核心记忆能力组件：一份供多个智能体共同读写的共享记忆，以 MCP 服务的形式提供。** WorkBuddy、OpenClaw、DSH、Codex 以及其他能接入 MCP 的智能体，连接的是同一个服务、同一份数据。操作系统和灵玑原生的应用（例如 [KeeCo](https://github.com/TongmingLAIC/KeeCo)）同样作为 MCP 客户端接入。
+**LinkeeMem（中文名「众忆」）是[灵玑（Linkee OS）](https://linkee.tlaic.ac.cn/)的核心记忆能力组件：一份供多个智能体共同读写的共享记忆，以 MCP 服务的形式提供。** WorkBuddy、OpenClaw、DSH、Codex 以及其他能接入 MCP 的智能体，连接的是同一个服务、同一份数据。操作系统和灵玑原生的应用（例如 [KeeCo](https://github.com/TongmingLAIC/KeeCo)）同样作为 MCP 客户端接入。
 
 这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体，不用把背景再讲一遍。
 

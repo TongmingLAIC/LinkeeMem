@@ -115,7 +115,7 @@ class HttpTransport:
                 current_access.get(),
             )
         except Exception as exc:
-            print(f"LinKeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"LinkeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
             return self._json(500, {"error": "internal error"}, origin)
         extra = self._cors(origin)
         for key, value in response_headers:
@@ -541,7 +541,7 @@ def load_token(environ: Mapping[str, str]) -> str:
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-    print(f"LinKeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
+    print(f"LinkeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
     return token
 
 

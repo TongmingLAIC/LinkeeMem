@@ -1,4 +1,4 @@
-"""Codex CLI host plus direct LinKeeMem data operations."""
+"""Codex CLI host plus direct LinkeeMem data operations."""
 from __future__ import annotations
 import asyncio
 import json
@@ -13,7 +13,7 @@ from linkeemem.engine.data_plane import build_data_plane
 from linkeemem.engine.host import CodexHost
 
 app = typer.Typer(no_args_is_help=True, add_completion=False,
-                  help='LinKeeMem — shared workspace data tools for the main Codex agent.')
+                  help='LinkeeMem — shared workspace data tools for the main Codex agent.')
 console = Console()
 
 

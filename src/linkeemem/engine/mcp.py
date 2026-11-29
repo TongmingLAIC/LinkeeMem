@@ -20,7 +20,7 @@ from linkeemem.engine.operations import OperationStore
 from linkeemem.engine.timing import CallTimer, result_size
 
 INSTRUCTIONS = (
-    'You are the main agent. LinKeeMem only executes data tools; do reasoning, SQL generation, '
+    'You are the main agent. LinkeeMem only executes data tools; do reasoning, SQL generation, '
     'graph extraction and answer synthesis yourself. Begin an operation, then skill_list/skill_get '
     'using its operation_id. Read operations pin a published workspace by default. '
     'Write operations use live stores; workspace_prepare/publish creates a separate immutable snapshot. '
@@ -86,7 +86,7 @@ async def _execute(name, arguments, timer):
     with timer.phase('setup'):
         tools = definitions()
         if name not in tools:
-            raise ValueError('Unknown direct data tool. Use the direct LinKeeMem tool catalogue.')
+            raise ValueError('Unknown direct data tool. Use the direct LinkeeMem tool catalogue.')
         Draft202012Validator(tools[name]['inputSchema']).validate(arguments)
         args = dict(arguments)
         settings = load_settings(args.pop('profile', None))

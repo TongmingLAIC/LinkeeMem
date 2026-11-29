@@ -1,4 +1,4 @@
-# Start LinKeeMem HTTP. Logs go to stderr.
+# Start LinkeeMem HTTP. Logs go to stderr.
 $ErrorActionPreference = 'Stop'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = (Resolve-Path (Join-Path $ScriptDir '..')).Path
@@ -27,5 +27,5 @@ if ($Py) {
     exit $LASTEXITCODE
 }
 
-[Console]::Error.WriteLine('LinKeeMem: no Python interpreter found. Set LINKEE_PYTHON.')
+[Console]::Error.WriteLine('LinkeeMem: no Python interpreter found. Set LINKEE_PYTHON.')
 exit 1
