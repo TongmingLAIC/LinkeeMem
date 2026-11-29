@@ -386,7 +386,7 @@ class EvolutionStore:
         raw = {row["key"]: row["value"] for row in rows}
         return {
             "idleSeconds": int(raw.get("idleSeconds", "60")),
-            "accumulateRounds": int(raw.get("accumulateRounds", "3")),
+            "accumulateRounds": int(raw.get("accumulateRounds", "1")),
             "accumulateMaxChars": int(raw.get("accumulateMaxChars", "16000")),
             "intervalSeconds": int(raw.get("intervalSeconds", "15")),
             "enabled": raw.get("enabled", "1") != "0",

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_auth import RecordingLLM  # noqa: E402
-from test_linkeemem import IdleLLM, ReceiptPlane, build  # noqa: E402
+from test_linkeemem import FakePlane, IdleLLM, ReceiptPlane, ScriptedLLM, build  # noqa: E402
 from test_model_failures import DRAFT, DECISION, SUMMARY, FlakyLLM  # noqa: E402
 
 from linkeemem.auth import ROLE_SCOPES, AccessGate, AccessStore, AuthContext, current_access, current_auth  # noqa: E402
@@ -354,6 +354,59 @@ class NewLibraryTests(unittest.TestCase):
                     columns = [row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")]
                     self.assertEqual(columns.count("last_recalled_at"), 1)
         self.assertEqual(errors, [])
+
+
+class RoundThresholdTests(unittest.TestCase):
+    """One evolution_ingest is enough: real agents hand in a finished task in a single call."""
+
+    def make(self, tmp, llm, prime=None):
+        from linkeemem.evolution.config import Settings
+        from linkeemem.evolution.pipeline import EvolutionService
+        from linkeemem.evolution.store import EvolutionStore
+        from linkeemem.memory_port import SharedMemory
+        from linkeemem.server import Server
+
+        store = EvolutionStore(Path(tmp))
+        if prime:
+            store.update_dream_timing(prime)
+        # No accumulate_rounds given: the default is what is under test.
+        settings = Settings(data_dir=Path(tmp), llm_base_url="http://llm", llm_api_key="key", llm_model="m")
+        memory = SharedMemory(FakePlane(), "shared")
+        return Server(EvolutionService(store, memory, llm, settings), memory, memory.plane, "shared")
+
+    def test_the_background_settles_after_one_ingest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self.make(tmp, ScriptedLLM([SUMMARY, DECISION, DRAFT]))
+            try:
+                server.evolution.configure_dream({"idleSeconds": 0, "intervalSeconds": 5})
+                self.assertEqual(server.evolution.status()["dream"]["accumulateRounds"], 1)
+                queued = server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+                self.assertTrue(queued["dreaming"])
+                self.assertNotIn("note", queued)
+                outcome = server.evolution.dream_once()["sessions"][0]["outcome"]
+                self.assertEqual(outcome["outcome"], "experience")
+            finally:
+                server.evolution.close()
+
+    def test_the_agent_is_asked_for_a_model_after_one_ingest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self.make(tmp, IdleLLM())
+            try:
+                first = server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+                self.assertTrue(first["needsModel"])
+                self.assertEqual(first["step"], "summary")
+            finally:
+                server.evolution.close()
+
+    def test_a_value_a_deployment_stored_before_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = self.make(tmp, ScriptedLLM([]), prime={"accumulateRounds": "3"})
+            try:
+                self.assertEqual(server.evolution.status()["dream"]["accumulateRounds"], 3)
+                first = server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+                self.assertIn("攒满 3 轮", first["note"])
+            finally:
+                server.evolution.close()
 
 
 class TeamMixedTests(unittest.TestCase):

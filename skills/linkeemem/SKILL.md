@@ -103,7 +103,7 @@ description: 使用 LinKeeMem 个人版（linkeemem MCP）和企业版（linkeem
 2. 调用 `memory_rollup_commit`，把模型输出放进 `output`。
 3. 提交后的内容写入 `layer=team`，供当前库或工作空间内有团队召回权限的身份检索。个人原始记录仍保留。
 
-沉淀经验时，向目标连接提交与该域有关的对话。`evolution_ingest` 在同一个连接下用同一个 `sessionKey` 连续提交，每次调用算一轮，默认满 3 轮后开始生成，没攒够时返回里的 `note` 会说明还差几轮。企业版里 `sessionKey` 按成员各算各的，两位成员用同一个值互不影响；个人版里多个智能体共用一个库，各用自己的 `sessionKey`，不要撞名。生成的待评测经验写入同一工作空间或个人库，`kind` 为 `experience`，正文仍是 SKILL.md。评测通过后再考虑复用：
+沉淀经验时，向目标连接提交与该域有关的对话。`evolution_ingest` 在同一个连接下用同一个 `sessionKey` 连续提交，每次调用算一轮，默认提交一次就开始生成；服务把要攒的轮次调大了的话，没攒够时返回里的 `note` 会说明还差几轮。企业版里 `sessionKey` 按成员各算各的，两位成员用同一个值互不影响；个人版里多个智能体共用一个库，各用自己的 `sessionKey`，不要撞名。生成的待评测经验写入同一工作空间或个人库，`kind` 为 `experience`，正文仍是 SKILL.md。评测通过后再考虑复用：
 
 ```json
 {

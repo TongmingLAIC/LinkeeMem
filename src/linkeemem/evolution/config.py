@@ -14,7 +14,9 @@ class Settings:
     llm_base_url: str
     llm_api_key: str
     llm_model: str
-    accumulate_rounds: int = 3
+    # One evolution_ingest is enough: agents hand in a finished task in one call. A deployment that
+    # stored another value keeps it (dream_settings in evolution.sqlite).
+    accumulate_rounds: int = 1
     accumulate_max_chars: int = 16000
     history_threshold: int = 3
     capabilities: str = "both"
@@ -51,7 +53,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         llm_base_url=source.get("SKILL_EVOLUTION_LLM_BASE_URL", "").strip().rstrip("/"),
         llm_api_key=source.get("SKILL_EVOLUTION_LLM_API_KEY", "").strip(),
         llm_model=source.get("SKILL_EVOLUTION_LLM_MODEL", "").strip(),
-        accumulate_rounds=max(1, _int(source, "SKILL_EVOLUTION_ACCUMULATE_ROUNDS", 3)),
+        accumulate_rounds=max(1, _int(source, "SKILL_EVOLUTION_ACCUMULATE_ROUNDS", 1)),
         accumulate_max_chars=max(1, _int(source, "SKILL_EVOLUTION_ACCUMULATE_MAX_CHARS", 16000)),
         history_threshold=max(1, _int(source, "SKILL_EVOLUTION_HISTORY_THRESHOLD", 3)),
         capabilities=capabilities,
