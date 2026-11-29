@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "0.1.0"
 description = "Shared memory engine for multiple agent frameworks"
 requires-python = ">=3.11"
 readme = "README.md"
-keywords = ["MCP", "memory", "LinKeeMem"]
+license = "Apache-2.0"
+keywords = ["MCP", "memory", "LinkeeMem"]
 dependencies = [
     "anthropic>=0.40",
     "mcp==2.3.0",

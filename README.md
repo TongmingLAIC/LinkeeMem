@@ -1,133 +1,239 @@
-# LinKeeMem
+<p align="center">
+  <strong>LinkeeMem</strong>
+</p>
 
-一份共享记忆。WorkBuddy、OpenClaw、DSH、Codex 以及其他能拉起本地 MCP 的智能体，接的是同一个服务、同一份数据。
+<p align="center">The memory component of Linkee OS · A shared memory engine for multiple agents</p>
 
-这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体不用把背景再讲一遍。
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 快速上手
+<p align="center">
+  <a href="#overview">What is LinkeeMem</a> · <a href="#architecture">Architecture</a> · <a href="#memory">What the memory holds</a> · <a href="#quick-start">Quick start</a> · <a href="#connect">Connect an agent</a> · <a href="#recall">Recall</a> · <a href="#cloud">Cloud and teams</a> · <a href="#operations">Operations</a> · <a href="#contributing">Contributing</a> · <a href="#contributors">Contributors</a> · <a href="#licensing">License</a> · <a href="#acknowledgements">Acknowledgements</a> · <a href="#about">About us</a>
+</p>
 
-已装好 uv 时（没装见下方「安装 uv」），在项目目录执行：
+<a id="overview"></a>
+
+## What is LinkeeMem?
+
+**LinkeeMem is the core memory component of [Linkee OS](https://linkee.tlaic.ac.cn/): a shared memory that multiple agents read and write together, provided as an MCP service.** WorkBuddy, OpenClaw, DSH, Codex and other agents that can connect to MCP talk to the same service and the same data. Operating systems and Linkee-native applications such as [KeeCo](https://github.com/TongmingLAIC/KeeCo) connect in the same way, as MCP clients.
+
+The memory holds memory entries, documents, tables, a knowledge graph, and experiences distilled from tasks. An experience is still a SKILL.md and stays pending until it passes evaluation. Switching to another agent does not require explaining the background again.
+
+- **One memory, several entry points.** Local stdio and cloud HTTP expose the same data and the same memory tools; the few tools that read server paths exist only on local stdio (see [Cloud and teams](#cloud)). Agents on one machine share one project directory; agents of one team share one server.
+- **Works without a model.** Writing to and searching memory entries, documents, tables and the graph needs no model. Once a model is configured, the service turns conversations into experiences and extracts facts from newly written material while it is idle.
+- **From memory to experience.** The conversation of a multi-step task can settle into a reusable experience and, once evaluated, become a skill. This capability was contributed by ZTE; see [Acknowledgements](#acknowledgements).
+
+<a id="architecture"></a>
+
+## Architecture
+
+```text
+ agents  (WorkBuddy, OpenClaw, DSH, Codex, operating systems, Linkee-native apps)
+    |  MCP
+    +-- local stdio   scripts/run_mcp.ps1 (Windows) or scripts/run_mcp.sh (macOS, Linux)
+    +-- cloud HTTP    POST /mcp over HTTPS, bearer token, optional team tokens
+                            |
+                            v
+ tools             server.py - auth.py - memory_port.py
+                   memory, documents, tables, graph, experience and shortcut tools;
+                   roles, per-person visibility, one store shared by every agent
+                            |
+          +-----------------+---------------------+
+          v                 v                     v
+ experience          storage engine        background jobs
+ evolution/          engine/              evolution/pipeline.py
+ summary, decision,  memory - kb - db -   experiences from conversations,
+ experience,         graph - skills -     facts from new materials
+ shortcuts           ingest - hooks
+                            |
+                            v
+ data/               SQLite, Chroma and JSON files; one tree per profile
+```
+
+| Layer | Location | Responsibility |
+| --- | --- | --- |
+| Entry points | `scripts/run_mcp.*`, `scripts/run_http.*`, `http_transport.py`, `mcp_adapter.py` | Local stdio and cloud HTTP entry points, tokens, origins and sessions, MCP protocol adaptation |
+| Tools | `server.py`, `auth.py`, `memory_port.py`, `paths.py` | The tools exposed to agents, team tokens, role scopes and per-person visibility; in-process access to one store |
+| Experience | `evolution/` | Summary, decision, experience and shortcut generation; background settling while idle |
+| Storage engine | `engine/` | Storage and retrieval for memory entries, documents, tables, the graph and skills; workspace revision governance. Part of the implementation comes from DataMind |
+| Agent conventions | `skills/linkeemem/SKILL.md` | What a loaded agent does: search, save and settle experiences |
+
+Developer references (in Chinese): [Developer guide](docs/开发者同步说明.md) · [Operating system integration](docs/操作系统对接说明.md) · [Development and troubleshooting](docs/开发与排查.md) · [Documentation index](docs/README.md)
+
+<a id="memory"></a>
+
+## What the memory holds
+
+All five parts live in the same `data/memory` directory. The default profile is `shared`. With team tokens enabled, each team gets its own; replace `storage/shared/` in the table with `storage/<team id>/`.
+
+| Content | Write | Search | Location |
+| --- | --- | --- | --- |
+| Memory entries: facts, preferences, decisions, workflows, summaries | `memory_save`, `memory_save_batch` | `memory_recall` | `storage/shared/memory.db` |
+| Experiences: a SKILL.md with `status=pending` | Written after `evolution_ingest` or `evolution_run` | `memory_recall` with `kind` `experience` | Same file |
+| Documents | `kb_add_text`; `kb_add_file`, `kb_add_path` (local stdio only) | `kb_search` | `storage/shared/chroma` |
+| Tables | `db_import_records`, `db_import_path` | `db_list_tables`, `db_describe_table`, `db_query_sql` | `storage/shared/demo.db` |
+| Knowledge graph | `graph_upsert_triples`, `graph_replace_source` | `graph_search_entities`, then `graph_neighbors` or `graph_traverse` | `storage/shared/graph.json` |
+
+Tools are grouped by prefix:
+
+| Prefix | Purpose |
+| --- | --- |
+| `memory_*` | Memory entries and experiences: save, batch save, import conversations, read, recall, replace, forget, and roll several people's memories up into team memory |
+| `evolution_*`, `dream_*`, `shortcut_*` | Experience settling: submit a conversation, generate immediately, hand the prompt back to the agent's own model, check status; settling schedule; shortcuts |
+| `kb_*` | Write, search and manage documents |
+| `db_*` | Import, query and delete tables |
+| `graph_*` | Write, search and trace the knowledge graph |
+| `skill_*` | Search and manage knowledge-type skills |
+| `operation_*`, `workspace_*`, `build_*`, `raw_file_read` | Operation context; publishing, rolling back, retaining and cleaning up workspace revisions; builds; of these `raw_file_read`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`, `build_start` and `build_export` exist on local stdio only |
+
+A few conventions:
+
+- `kind` of `memory_save` can be `fact`, `preference`, `decision`, `workflow`, `summary`, `experience` or `skill`. To roll several people's records up into team memory, call `memory_rollup` and then `memory_rollup_commit`; the result is written with `layer=team`.
+- By default an experience is generated after the same task (the same `sessionKey`) has been handed to `evolution_ingest` once and the service has been idle for 60 seconds; each call counts as one round, and `dream_configure` can raise the number of rounds to accumulate (the change survives a restart). With background settling switched off, `evolution_ingest` only stores the raw turns and says so. Without a configured model, `evolution_ingest` returns `needsModel` and a `prompt`; the agent answers with its own model and hands the result back through `evolution_continue`. Call `evolution_run` to generate immediately; it settles the turns queued so far together with the new ones. Until it passes evaluation, an experience is not yet a skill that can be used directly.
+- Shortcuts are managed with `shortcut_list`, `shortcut_create`, `shortcut_update` and `shortcut_delete`, and stored separately in `data/evolution/evolution.sqlite`.
+- Model errors never block reading or writing memory; only experiences and facts are temporarily not generated. Timeouts, rate limits and server errors go back into the queue for up to 3 retries; `lastModelError` in `evolution_status` records the time and reason of the latest failure.
+
+<a id="quick-start"></a>
+
+## Quick start
+
+Python 3.11 or later is required; [uv](https://docs.astral.sh/uv/) is the recommended tool to manage it. The project does not need Node.js. With uv installed, run in the project directory:
 
 ```bash
 uv sync --locked
-cp .env.example .env          # Windows PowerShell：Copy-Item .env.example .env
+cp .env.example .env          # Windows PowerShell: Copy-Item .env.example .env
 uv run --locked python scripts/render_mcp_config.py
 ```
 
-然后把生成的 `integrations/mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置，把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录，重启智能体。不填模型和向量配置也能读写记忆。细节见下文。
+### Install uv
 
-目录：[共享方式](#共享方式) · [安装](#安装) · [接入](#接入) · [云端](#云端) · [记忆里有什么](#记忆里有什么) · [备份与重置](#备份与重置) · [交给别人](#交给别人) · [验证](#验证)
-
-## 共享方式
-
-默认 `LINKEE_PROFILE=shared`。智能体的名字只写在每条记忆的 `agent` 字段上，召回时不过滤。
-
-同一台机器上的多个智能体要共享，就必须启动同一个 LinKeeMem 项目目录。各装一份、各写各的 `data/`，彼此看不到。
-
-## 安装
-
-推荐用 uv 管理 Python 和依赖。项目通过 `.python-version` 使用 Python 3.12，虚拟环境位于项目内的 `.venv/`，`scripts/` 下的启动脚本会自动使用它。Windows、macOS、Linux 使用同一套代码。
-
-### 安装 uv
-
-首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装。已安装 uv 时可以跳过此步骤。
-
-WSL、Linux 或 macOS：
+WSL, Linux or macOS:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-uv --version
 ```
 
-Windows PowerShell：
+Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-uv --version
 ```
 
-安装后重新打开终端，让安装器配置的 PATH 生效。
+Open a new terminal afterwards so that the PATH configured by the installer takes effect.
 
-### 安装依赖
-
-进入自己克隆的项目目录，按锁文件安装（Bash 和 PowerShell 写法相同）：
+### Install dependencies
 
 ```bash
-cd /path/to/LinKeeMem
 uv sync --locked
 uv pip check
 ```
 
-请将示例路径替换为实际项目路径。uv 会自动准备 Python 3.12 和 `.venv/`，无需手动激活环境或另行执行 `pip install`。
+uv prepares the Python version named in `.python-version` and the project's own `.venv/`. Without uv, create a virtual environment with Python 3.11 or later and run `pip install -e .`. In that case replace `uv run --locked python ...` below with the `python` inside `.venv`.
 
-不用 uv 时，也可以用 Python 3.11 或更高版本自己建虚拟环境。Windows：
+### Configure
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python -m pip install -e .
-```
+Copy `.env.example` to `.env`. Both the HTTP and the stdio entry points load it at startup, regardless of the working directory. The real `.env` is ignored by Git; never commit secrets. Existing process environment variables take precedence over `.env`, including empty values; if the `env` block of an MCP configuration contains default or empty values with the same names, remove them so that `.env` applies. Restart the service after changing configuration.
 
-macOS 和 Linux：
-
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
-```
-
-下文的 `uv run --locked python ...` 在这种情况下换成 `.venv` 里的 `python`。
-
-### 配置
-
-将项目根目录的 `.env.example` 复制为 `.env`，填写部署配置。HTTP 和 stdio 入口启动时都会自动加载这个文件，不依赖启动工作目录。真实 `.env` 已被 Git 忽略，不要提交密钥。
-
-已有进程环境变量优先于 `.env`，包括空字符串。如果 MCP 配置的 `env` 中已有同名的默认值或空值，请移除这些项，让 `.env` 生效。修改配置后需要重启服务。
-
-经验生成模型的配置项：
+The model used to generate experiences:
 
 - `LINKEE_LLM_BASE_URL`
 - `LINKEE_LLM_API_KEY`
 - `LINKEE_LLM_MODEL`
 
-这三项留空时，记忆的读写仍然可用。经验生成把提示词交回当前智能体，由它自己的模型完成。三项都填上之后，服务在进程里自己请求模型，并在空闲后后台沉淀。
+When these are left empty, memory can still be read and written, and experience generation hands its prompt back to the calling agent. Once all three are set, the service requests the model itself and settles in the background while idle.
 
-在当前机器上生成 MCP 配置：
+For GLM models on `bigmodel.cn` the service turns thinking off by default; otherwise the model thinks first, the summary runs out of room and is cut off, and no experience is generated. To add other fields to the request, or to adapt another service that thinks by default, use `LINKEE_LLM_EXTRA_BODY` with a JSON object as its value.
+
+Generate the MCP configuration for this machine:
 
 ```bash
 uv run --locked python scripts/render_mcp_config.py
 ```
 
-生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`。macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。把 `mcp.json` 里的 `linkeemem` 段合并进智能体的 MCP 配置。模型三项可以留空。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。
+The generated `integrations/mcp.json` contains absolute paths of this machine. Windows starts `scripts/run_mcp.ps1` through `powershell.exe`; macOS and Linux start `scripts/run_mcp.sh` through `bash`. `integrations/mcp.windows.json`, `mcp.macos.json` and `mcp.linux.json` keep `__PROJECT_ROOT__` and show the shape of the command on each system. The data set is selected only by `LINKEE_PROFILE`, default `shared`. The generated configuration carries only the interpreter path and the encoding settings needed to start; the model, the profile and the rest still come from `.env`.
 
-### 启动
+### Start
 
-本地 stdio MCP 由 MCP 客户端按上面的配置启动，通过标准输入输出通信，不需要手动运行。在终端里手动执行时，进程会等待协议消息，不会打开网页：
+The local stdio MCP server is started by the MCP client according to the configuration above and communicates over standard input and output; it does not need to be run by hand. When started manually in a terminal, the process waits for protocol messages and opens no web page:
 
 ```bash
 uv run --locked python scripts/run_mcp.py
 ```
 
-HTTP 服务在项目目录直接启动：
+The HTTP server is started from the project directory:
 
 ```bash
 uv run --locked python scripts/run_http.py
 ```
 
-默认 MCP 地址为 `http://127.0.0.1:8765/mcp`，这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，具体认证配置见下方「云端」。按 `Ctrl+C` 停止服务。
+The default MCP address is `http://127.0.0.1:8765/mcp`. It is an MCP endpoint, not a web admin console. A token is generated on first start; see [Cloud and teams](#cloud) for authentication. Press `Ctrl+C` to stop the service.
 
-## 接入
+<a id="connect"></a>
 
-WorkBuddy：打开「连接器 → 自定义连接器 → 配置 MCP」，把 `linkeemem` 这段加进 `%USERPROFILE%\.workbuddy\mcp.json` 的 `mcpServers`。保存后完全退出并重启，在列表里点「信任」。编辑的是 `mcp.json`，不是 `.mcp.json`。
+## Connect an agent
 
-OpenClaw、DSH、Codex 使用各自的 MCP 配置，粘贴同一段。同一台机器上的智能体指向同一个启动脚本：Windows 是 `scripts/run_mcp.ps1`，macOS 和 Linux 是 `scripts/run_mcp.sh`。
+Merge the `linkeemem` section of `integrations/mcp.json` into the agent's MCP configuration, and place `skills/linkeemem/SKILL.md` in the agent's skills directory. With these conventions loaded, an agent searches before answering, saves what is worth keeping, and turns a finished multi-step task into a pending experience.
 
-再把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。智能体才会在回答前检索、遇到可保留内容时写入，并在多步骤任务结束后把过程收成待评测的经验。
+Document, table and graph tools need `operation_begin` first; pass the returned `operation_id` to the following calls and close it with `operation_close` when done. `SKILL.md` has the full convention.
 
-## 云端
+- **WorkBuddy**: open "Connectors → Custom connector → Configure MCP" and add the `linkeemem` section to the `mcpServers` of `%USERPROFILE%\.workbuddy\mcp.json`. Save, quit and restart completely, then click "Trust" in the list. The file is `mcp.json`, not `.mcp.json`.
+- **OpenClaw, DSH, Codex**: paste the same section into each one's own MCP configuration. Agents on the same machine point at the same start script.
 
-云端是同一个进程上的 HTTP 入口，工具和数据与本地 stdio 相同。服务器只跑一个进程，连上来的智能体共用这一份 `data/`，也共用内存里的经验生成轮次。
+Memory can be read and written without any model or embedding configuration. For vector recall see [Recall](#recall).
 
-在服务器上安装依赖后直接启动。未设置令牌时，首次启动会自动生成随机令牌，保存到项目的 `data/http/mcp_token`，后续启动复用。默认只监听本机，由反向代理提供 HTTPS：
+<a id="recall"></a>
+
+## Recall
+
+`memory_recall` has two routes, fused when an embedding model is configured:
+
+- **Keywords**: SQLite FTS5. Chinese is not split on spaces but into adjacent character pairs, so "王五什么时候去健身" finds "王五每周三下午去健身房". A memory counts as a match when at least 20% of the query terms appear in it (`LINKEE_RECALL_MIN_COVERAGE`, default 0.2).
+- **Vectors**: find content phrased differently, so "李四爱喝什么茶" finds "李四喜欢喝绿茶". A cosine similarity of 0.4 is required (`LINKEE_RECALL_MIN_SIMILARITY`, default 0.4; score distributions differ between models, adjust after switching).
+- **Fusion**: each route ranks its own results, and the two rankings are combined by reciprocal rank fusion (RRF). Without an embedding model, or when the embedding request fails or times out, only keywords are used, exactly as without vectors. When neither route matches, the result is an empty list; nothing is padded.
+
+A few conventions:
+
+- **Count**: at most `top_k` memories are returned (default 8, range 1 to 100). `hasMore: true` means more matches exist. `top_k` never fails the call: out-of-range values are brought to the boundary, non-numbers fall back to the default, and a correction is explained in the `note` of the result.
+- **Filters**: `person` and `layer` are applied in the database first; both routes search only the filtered memories. `person` takes effect together with `layer=member`.
+- **Per-person access**: with team tokens enabled, what each person may see (team memories, their own, and those shared with them) is also filtered in the database first. What others write later does not push a person's own memories out of the results.
+- **Time**: results carry two times, both UTC. `createdAt` is when the memory was written; `occurredAt` is when the event happened. `memory_save` takes `occurredAt` (ISO 8601; without a time zone it is read as UTC), and falls back to the write time when it is not given. When contents conflict, the one with the newer `occurredAt` wins. Answer "when" questions by `occurredAt`.
+- **Replace**: when `memory_save` is given the id of an older memory in `supersedes`, the new memory is written and the old one is marked replaced, no longer recalled but still readable with `memory_get`. Only an active memory of the same `person` and `layer` can be replaced; otherwise the call is refused and nothing is written.
+- **Deduplication**: under the same `person`, `kind`, `scope` and `layer`, identical content (ignoring case, whitespace and trailing punctuation) is not written again; the existing `id` is returned with `deduplicated: true`. When `occurredAt` is given explicitly, the time must match too, so the same sentence said on different days is kept once per day. Set `LINKEE_MEMORY_DEDUP=0` to turn this off.
+- **Import conversations**: `memory_import_conversation` writes an existing conversation turn by turn, one memory per turn, with the speaker prefixed and with `sessionKey` and `occurredAt`. Up to 100 turns per call; every turn is checked before anything is written, and one malformed turn means nothing is written. It does not trigger experience generation, and importing the same conversation again stores nothing extra.
+
+Document search `kb_search` uses vector or hybrid retrieval when an embedding model is configured, and falls back to keyword (BM25) retrieval automatically when there is none.
+
+### Configure an embedding model
+
+The vector route is off by default. Configure it in `.env` and restart the service:
+
+| Want | Configure | Characteristics |
+| --- | --- | --- |
+| No vectors (default) | Nothing | Keyword recall only, no extra cost |
+| Embedding service | `LINKEE__EMBEDDING__API_BASE`, `API_KEY`, `MODEL` | Many models to choose from, no local CPU load; the service must be reachable and usually needs a key |
+| Local model | `LINKEE__EMBEDDING__PROVIDER=local_onnx` and `LINKEE__EMBEDDING__MODEL=<model directory>` | Works offline without a key; the first call waits 1 to 3 seconds while the model loads, which then stays in memory |
+
+- **Embedding service**: any service compatible with the OpenAI `/v1/embeddings` interface, for example OpenAI, SiliconFlow, Zhipu, or a self-hosted TEI or Ollama. `LINKEE__EMBEDDING__API_BASE` is the service address, `LINKEE__EMBEDDING__API_KEY` the key and `LINKEE__EMBEDDING__MODEL` the model name; for Chinese, `BAAI/bge-m3` or `BAAI/bge-large-zh-v1.5` are good choices.
+- **Local model**: `LINKEE__EMBEDDING__MODEL` is a directory containing `model.onnx` (or `model_quantized.onnx`) and `tokenizer.json`, for example ONNX builds of BGE or MiniLM. The model must support Chinese. Keep the model directory outside the repository and do not commit it.
+
+Memory vectors use only these settings and never borrow the address or key of `LINKEE_LLM_*`.
+
+- A wrong setting does not break anything: the reason is logged (`memory_embedding_unavailable` or `memory_embedding_unknown_provider`) and recall stays keyword-based.
+- Writes are not held up: a memory is saved first and embedded afterwards. When embedding fails or exceeds `LINKEE_MEMORY_EMBED_TIMEOUT` seconds (default 5), the memory is still saved and still found by keywords; it only lacks a vector for now.
+- Backfill: when vectors are enabled for an existing store, the model changes, or the embedding service was down, run `uv run --locked python scripts/backfill_memory_vectors.py`. `--status` only reports how many memories still lack a vector.
+- Scale: vectors are compared one by one in the database; 10,000 memories take about 0.2 seconds, suited to up to a few tens of thousands.
+
+An existing store gains its columns, indexes and vector table automatically on first start; no manual migration is needed. When the SQLite build lacks FTS5, the keyword route falls back to comparing memories one by one with the same results, only slower as the store grows.
+
+<a id="cloud"></a>
+
+## Cloud and teams
+
+The cloud entry point is the same process exposing HTTP, with the same data and memory tools as local stdio. Connected agents share this one `data/` directory and the in-memory experience rounds. Recalls of different teams run in parallel; writes are serialised by SQLite WAL and by the operation session each tool opens.
+
+Install the dependencies on the server and start the service. When no token is set, a random token is generated on first start and saved to the project's `data/http/mcp_token`; later starts reuse it. By default the server listens on localhost only, and a reverse proxy provides HTTPS:
 
 ```bash
 export LINKEE_HTTP_HOST=127.0.0.1
@@ -138,11 +244,7 @@ export LINKEE_LLM_MODEL=
 bash scripts/run_http.sh
 ```
 
-启动日志会显示令牌文件路径，不打印令牌正文。读取文件内容后，将其填入客户端的 `Authorization: Bearer <令牌>`。可用 `LINKEE_MCP_TOKEN_FILE` 指定保存路径；显式设置 `LINKEE_MCP_TOKEN` 时优先使用环境变量（至少 16 个字符），不修改令牌文件。默认文件位于已被 Git 忽略的 `data/` 下。令牌文件损坏时启动会报错，不会自动更换已有令牌。
-
-Windows 上对应的入口是 `scripts/run_http.ps1`。监听地址打印在标准错误上，形式是 `http://127.0.0.1:8765/mcp`。
-
-Caddy 示例：
+The start-up log shows the path of the token file and never the token itself. Read the file and put its content into the client's `Authorization: Bearer <token>`. `LINKEE_MCP_TOKEN_FILE` chooses where the token is saved; an explicit `LINKEE_MCP_TOKEN` environment variable (at least 16 characters) takes precedence and leaves the token file untouched. On Windows the entry point is `scripts/run_http.ps1`. Caddy example:
 
 ```text
 mem.example.com {
@@ -150,140 +252,113 @@ mem.example.com {
 }
 ```
 
-如果浏览器会从别的站点调用，把该站点的 Origin 放进 `LINKEE_HTTP_ALLOWED_ORIGINS`，多个值用逗号分开。`localhost`、`127.0.0.1` 和 `::1` 默认允许。没有 Origin 的本地客户端不受这项限制。请求必须带 `Authorization: Bearer <令牌>`。
+If browsers call the service from other sites, add those origins to `LINKEE_HTTP_ALLOWED_ORIGINS`, separated by commas. `localhost`, `127.0.0.1` and `::1` are allowed by default; local clients that send no Origin are not affected. Agents that support remote MCP use the section in `integrations/mcp.remote.example.json`, with the server's HTTPS address and the token the server actually uses. Keep the token in each developer's own MCP configuration and out of the repository. An agent that only accepts a local start command can run a small forwarder that bridges stdio to this HTTPS address.
 
-支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，把令牌换成服务器实际使用的令牌。令牌使用服务端环境变量或令牌文件中的值，放在每个开发者自己的 MCP 配置里，不要写进仓库。
+This single token is the normal MCP access, for local stdio and cloud HTTP alike. **Team management is an enterprise add-on**: when memories must be isolated per person and per team, also set `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN`. From then on the cloud `/mcp` endpoint accepts only tokens issued by the admin platform, and `/admin` is reserved for that platform, so do not expose it on a public host name. Local stdio ignores both settings. The admin platform is the separate [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) repository; teams, members, token issuance and pending experiences are managed there, see its README.
 
-上面这一把令牌就是正常的 MCP 接入。本地 stdio 和云端 HTTP 都这样用，接入方读写同一份库，不经过管理平台。团队管理是企业增强：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。
+The cloud HTTP entry does not offer the tools that read server paths; calling one is rejected with a hint to import the text instead. These 15 tools are in the list on local stdio and absent on cloud HTTP: `kb_add_file`, `kb_add_path`, `kb_delete_file`, `raw_file_read`, `db_import_path`, `db_update_path`, `db_delete_path`, `build_start`, `build_export`, `graph_replace_source`, `graph_forget_source`, `graph_build_lineage`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`. Write file contents with the text tools instead, for example `kb_add_text`, `db_import_records`, `graph_upsert_triples`.
 
-管理平台是单独的 LinkeeMemAdmin 仓库。它启动后在自己的 `data/keys/public.pem` 生成公钥，把这个路径填进 `LINKEE_AUTH_PUBLIC_KEY_FILE`，再在它控制台的「记忆服务连接」页填这里的地址和 `LINKEE_ADMIN_TOKEN`。团队、成员、令牌签发和待评测经验都在管理平台上操作，详见它的 README。
+<a id="operations"></a>
 
-只接受本地启动命令的智能体，在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。记忆仍然只在服务器上。云端同样要把 `skills/linkeemem/SKILL.md` 放进智能体的技能目录。
+## Operations
 
-### 企业 HTTP 的 operation
-
-企业默认角色均可调用 `operation_begin` 和 `operation_close`，文档、表格和图谱工具仍要求显式传入 `operation_id`。先创建，再复用 ID 调用业务工具，结束后关闭：
-
-```text
-operation_begin(mode="read", pin_workspace=false)
-  → db_list_tables(operation_id=返回的ID)
-  → db_query_sql(sql="SELECT ...", operation_id=同一个ID)
-  → operation_close(operation_id=同一个ID)
-```
-
-读操作默认固定当前已发布快照；查询刚入库的实时数据时显式设置 `pin_workspace=false`。导入使用 `mode="write"`。`team_bot` 只能创建读操作，`ingestor` 只能创建写操作；业务工具仍单独检查当前令牌的权限。记忆读写已有内部操作管理，不需要客户端手动创建 operation。
-
-企业 operation 持久绑定 JWT 的 `ws`、`sub` 和 `client`，每次使用和关闭都检查归属，管理员也不能借用其他成员的 ID。同一身份重新签发令牌可以继续使用原操作。更新后重启企业服务并刷新客户端工具列表；旧版没有归属信息的 operation 不能用于企业访问，应重新创建。个人端原有显式调用保持兼容。
-
-未声明 `scopes` 的 JWT 在服务重启后使用新的角色默认范围；显式写入 `scopes` 的旧令牌若缺少这两个工具，需由签发方按需要重新签发，不能修改令牌正文。
-
-## 记忆里有什么
-
-五块都在同一份 `data/memory` 里，默认 profile 是 `shared`。开了团队令牌后，每个团队各用一份，下表的 `storage/shared/` 换成 `storage/<团队标识>/`：
-
-| 内容 | 写入 | 检索 | 位置 |
-| --- | --- | --- | --- |
-| 记忆条目：事实、偏好、决定、流程、摘要 | `memory_save` | `memory_recall` | `storage/shared/memory.db` |
-| 经验：技能形式的 SKILL.md，`status=pending` | `evolution_ingest` 或 `evolution_run` 生成后写入 | `memory_recall`，`kind` 为 `experience` | 同上 |
-| 文档 | `kb_add_text`、`kb_add_file`、`kb_add_path` | `kb_search` | `storage/shared/chroma` |
-| 表格 | `db_import_csv`、`db_import_records`、`db_import_path` | `db_list_tables`、`db_query_sql`、`db_query_nl` | `storage/shared/demo.db` |
-| 图谱 | `graph_upsert_triples`、`graph_add_triples_from_text` | `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse` | `storage/shared/graph.json` |
-
-没配模型时，服务不会在后台监听对话，智能体加载 `skills/linkeemem/SKILL.md` 后自己调用工具。配了模型后，同一个进程会在空闲后沉淀：对话凑满轮次就生成经验，新写入的文档、表格和图谱会抽出事实放进记忆条目。一次检索仍要按问题分别调用，`memory_recall` 只查记忆条目和已经生成的经验。
-
-`memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
-
-经验默认在同一 `sessionKey` 满 3 轮或 16000 字，并且空闲满 60 秒后生成。`dream_configure` 可以改 `idleSeconds`、`accumulateRounds`、`accumulateMaxChars`、`intervalSeconds` 和 `enabled`，改动写在 `data/evolution/evolution.sqlite`，重启后仍有效。首次启动时，空闲秒数和检查间隔也可以用 `LINKEE_DREAM_IDLE_SECONDS`、`LINKEE_DREAM_INTERVAL_SECONDS` 指定。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，智能体用自己的模型只输出 JSON，再调用 `evolution_continue`。要立刻生成就调用 `evolution_run`。评测通过前，经验留在记忆里，还不能当作可直接使用的技能。
-
-常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete`，写在 `data/evolution/evolution.sqlite`。`evolution_status` 查看 profile、经验是否写入同一份记忆、常用语数，以及模型是否已配置。
-
-模型出错时，记忆的读写不受影响，只是经验和事实暂时生成不了：
-
-- 单次模型请求最多等 `LINKEE_LLM_TIMEOUT` 秒（默认 60）。超时、断线和非 JSON 的响应都算模型出错，`evolution_run` 返回 `outcome: skip` 和原因，不会报错中断。
-- 后台沉淀遇到限流（429）、超时或服务端错误时，这段对话或材料放回队列，下一轮检查再试，最多 3 次，之后放弃。请求本身有误（如 400、401）不重试。
-- 进程在生成途中退出时，已领走的对话不会丢：30 分钟后自动放回队列，也不会再挡住这段对话的 `evolution_run`。
-- `evolution_status` 的 `lastModelError` 是最近一次失败的时间和原因，下一次成功后清空。
-
-### 新旧与去重
-
-- 时间：召回结果带两个时间，都是 UTC。`createdAt` 是写入时间；`occurredAt` 是事件发生的时间，`memory_save` 传 `occurredAt`（ISO 8601，不带时区按 UTC）时以它为准，不传时等于写入时间。内容矛盾时以 `occurredAt` 较新的为准。旧库启动时自动补上这一列，旧记录取写入时间。
-- 替换：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
-- 去重：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。不同的人说同一句话各自保留。显式传了 `occurredAt` 时，发生时间也要相同才算重复，同一句话在不同时间说过就各存一条。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
-- 导入历史对话：`memory_import_conversation` 把一段已有的对话按轮写入，每轮一条，内容前加说话人，带 `sessionKey` 和 `occurredAt`（整段给一个，或每轮各给一个）。一次最多 100 轮，约 10 秒；先检查全部轮次再写，有一轮格式不对就一条都不写。不触发经验生成。重复导入同一段不会多存。
-
-### 召回
-
-`memory_recall` 有两路，配了向量服务时两路合并：
-
-- 关键词：SQLite FTS5。中文不按空格切，按相邻两个字配对，“王五什么时候去健身”能找到“王五每周三下午去健身房”。查询里至少 20% 的词出现在一条记忆中才算命中（`LINKEE_RECALL_MIN_COVERAGE`，0 到 1，默认 0.2）。
-- 向量：配了向量服务后启用，能找到换了说法的内容，“李四爱喝什么茶”能找到“李四喜欢喝绿茶”。余弦相似度达到 0.4 才算命中（`LINKEE_RECALL_MIN_SIMILARITY`，默认 0.4；不同模型的分数分布不同，换模型后可按实际情况调）。
-- 合并：两路各自排序，再按排名做倒数排名融合（RRF），两路都排第一的记忆 `score` 为 1，只被一路找到的也能排上来。没配向量服务，或这一次向量请求失败、超时，就只用关键词，结果和不配一样。
-
-两路都没命中时返回空列表，不凑数。
-
-- 排序：先按相关度，相同时 `occurredAt` 较新的在前。`score` 在 0 到 1 之间，只用于同一次结果内比较。
-- 条数：最多返回 `top_k` 条（默认 8，范围 1 到 100），各 scope 一起排。还有更多匹配的记忆时返回 `hasMore: true`，可以换查询词或加过滤条件再查。`top_k` 不会让调用失败：超过 100 按 100 条，小于 1 按 1 条，数字字符串和小数读成整数，不是数字时用默认值。返回里的 `topK` 是实际使用的条数，调整过时另带 `note` 说明。
-- 过滤：`person`、`layer` 在库里先过滤，两路都只在过滤后的记忆里找，再取前 `top_k` 条。
-- 按人授权：打开团队令牌后，每个人能看的范围（团队记忆、本人的、被授权看的）同样在库里先过滤。别人新写的记忆不会把本人的挤出结果，`top_k` 数的也都是这个人能看到的。
-- 经验转正：评测通过的经验进入团队记忆后，所有人都能召回，按 `layer=team` 也能查到。
-
-#### 配置向量模型
-
-向量这一路默认关闭。三种选法，在 `.env` 里填（`.env.example` 里已有这几项，去掉注释即可；MCP 配置的 `env` 里有同名项时以它为准），改完重启服务：
-
-| 想要 | 怎么配 | 特点 |
-|---|---|---|
-| 不用向量（默认） | 什么都不填 | 只按关键词召回，没有额外开销 |
-| 用向量服务 | `LINKEE__EMBEDDING__API_BASE`、`API_KEY`、`MODEL` | 模型选择多，不占本机 CPU；要能访问服务，多数要密钥 |
-| 用本地模型 | `LINKEE__EMBEDDING__PROVIDER=local_onnx` 和 `LINKEE__EMBEDDING__MODEL=模型目录` | 不联网、不用密钥；首次调用要等 1 到 3 秒加载模型，之后常驻内存 |
-
-**向量服务**：任何兼容 OpenAI `/v1/embeddings` 接口的服务都可以，例如 OpenAI、硅基流动、智谱，或本地部署的 TEI、Ollama。
-
-- `LINKEE__EMBEDDING__API_BASE`：服务地址，例如 `https://api.siliconflow.cn/v1`。
-- `LINKEE__EMBEDDING__API_KEY`：密钥。本地服务不需要可以不填。
-- `LINKEE__EMBEDDING__MODEL`：模型名。中文建议 `BAAI/bge-m3` 或 `BAAI/bge-large-zh-v1.5`。
-
-**本地模型**：`LINKEE__EMBEDDING__MODEL` 填一个目录，里面放 `model.onnx`（或 `model_quantized.onnx`）和 `tokenizer.json`，例如从 Hugging Face 下载的 BGE、MiniLM 的 ONNX 版本。模型要支持中文，换了说法的中文句子才分得出来。用到的 onnxruntime 和 tokenizers 随 chromadb 一起安装，不用另外装。模型在服务进程里用 CPU 计算，知识库检索也用它。模型目录放在仓库之外，不要提交。
-
-记忆的向量只认这几项，不会借用 `LINKEE_LLM_*` 的地址和密钥。
-
-- 配错了不影响使用：目录不存在、缺文件或名字拼错时，日志里记一条原因（`memory_embedding_unavailable` 或 `memory_embedding_unknown_provider`），记忆照常按关键词召回，改好配置重启即可。
-- 确认有没有开：`uv run --locked python scripts/backfill_memory_vectors.py --status`，开了会显示模型名和已有向量的条数，没开会提示怎么配置。
-- 写入不被拖住：记忆先存下，再算向量。失败或超过 `LINKEE_MEMORY_EMBED_TIMEOUT` 秒（默认 5）时，这条记忆照样保存、照样能按关键词找到，只是暂时没有向量。召回时同样受这个时限约束。
-- 补向量：给已有的库启用向量、换了模型，或向量服务曾经中断过，运行 `uv run --locked python scripts/backfill_memory_vectors.py` 补上（同样读取 `.env`）。`--status` 只看还缺多少条。中途失败会停下并报错，再运行一次从断点继续。换模型后旧模型的向量不再参与比较，补完即被替换。
-- 规模：向量在库里逐条比对，1 万条记忆约 0.2 秒，适合几万条以内。
-
-旧库首次启动时自动补列、建索引、建向量表，不需要手动迁移。所用 SQLite 不带 FTS5 时，关键词一路退回逐条比对，结果相同，只是记忆多了会慢。
-
-## 备份与重置
-
-`scripts/data_admin.py` 处理记忆库（`LINKEE_DATA_ROOT`）和经验库（`SKILL_EVOLUTION_DATA_DIR`），不碰 `data/http` 下的令牌：
+`scripts/data_admin.py` handles the memory store (`LINKEE_DATA_ROOT`) and the experience store (`SKILL_EVOLUTION_DATA_DIR`) and leaves the tokens under `data/http` alone:
 
 ```bash
-uv run --locked python scripts/data_admin.py backup --label before-demo   # 备份到 data/backups/<时间>-before-demo
+uv run --locked python scripts/data_admin.py backup --label before-demo   # back up to data/backups/<time>-before-demo
 uv run --locked python scripts/data_admin.py list
-uv run --locked python scripts/data_admin.py restore data/backups/<目录> --yes
-uv run --locked python scripts/data_admin.py reset --yes                   # 清空
-uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # 清空后灌入初始数据
+uv run --locked python scripts/data_admin.py restore data/backups/<directory> --yes
+uv run --locked python scripts/data_admin.py reset --yes                   # empty the stores
+uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.json --yes   # empty, then load starting data
 ```
 
-- `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
-- `restore` 和 `reset` 前先停掉智能体或 HTTP 服务。`backup` 可以在服务运行时做，数据库用 SQLite 在线备份，不会拷到写了一半的状态。
-- 初始数据的格式见 `scripts/seed_example.json`：`memories` 逐条走 `memory_save`，`conversations` 走 `memory_import_conversation`，和智能体写入的数据一样建索引。
-- 备份目录默认是 `data/backups`，可用 `LINKEE_BACKUP_DIR` 改。
+- `restore` and `reset` back up the current data first, so `restore` can undo them; without `--yes` they do nothing.
+- Stop agents or the HTTP service before `restore` or `reset`. `backup` can run while the service is up; databases are copied with SQLite's online backup.
+- The default backup directory is `data/backups`; `LINKEE_BACKUP_DIR` changes it.
 
-## 交给别人
+When handing the project to someone else, package the whole directory without `.venv/`, `data/` and `.env`: `.env` holds model keys and tokens, `data/` holds the memories. The recipient follows [Quick start](#quick-start) on their own machine.
 
-把整个 `LinKeeMem` 目录打包。不要带 `.venv/`、`data/` 和 `.env`：`.env` 里有模型密钥和令牌，`data/` 里有记忆和 `data/http/mcp_token`。对方按上面的安装步骤在自己的机器上安装依赖，从 `.env.example` 复制出自己的 `.env`，再运行 `scripts/render_mcp_config.py`，把生成的配置接进自己的智能体。
+Load testing, diagnosing slowdowns and upgrading the MCP SDK are covered in [Development and troubleshooting](docs/开发与排查.md) (in Chinese).
 
-## 验证
+<a id="contributing"></a>
 
-```bash
-uv run --locked python -m unittest discover -s tests -v
-```
+## Contributing
 
-这组测试不访问模型。其中 `tests/test_recall_regression.py` 是一组固定的中文召回用例，改了召回逻辑后它失败，说明用户看到的结果变了。
+The project welcomes contributions to code, documentation, translation, testing and usage feedback.
 
-压测、排查变慢和升级 MCP SDK 见 [docs/开发与排查.md](docs/开发与排查.md)。
+- **Issues and proposals**: submit requirements, problem reports or improvement proposals through [GitHub Issues](https://github.com/TongmingLAIC/LinkeeMem/issues).
+- **Code and documentation**: follow [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Branch from the latest `master`, name the branch `<type>/<short-description>` with a type such as `feature/`, `fix/`, `docs/`, `test/` or `chore/`, and submit through a pull request. State what the change solves and how it was verified.
+- **Check before submitting**: run `uv run --locked python -m unittest discover -s tests -v`. These tests do not call any model. `tests/test_recall_regression.py` is a fixed set of Chinese recall cases; when it fails after a change to recall, the results users see have changed.
+- **Data and secrets**: keep real environment settings, keys, internal deployment notes and personal data out of Git. Public documentation contains general instructions and sanitised configuration examples only.
+- **Security reports**: use the private reporting process in [SECURITY.md](SECURITY.md), and never post keys or private data in a public issue or pull request.
 
-仓库内部分组件采用 Apache-2.0，许可证文件随目录提供。
+GitHub is the project's platform for contribution and review; [Gitee](https://gitee.com/tlaic/LinkeeMem) provides a mirror.
+
+<a id="contributors"></a>
+
+## Contributors
+
+<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+[![All Contributors](https://img.shields.io/badge/all_contributors-4-orange.svg?style=flat-square)](#contributors)
+<!-- ALL-CONTRIBUTORS-BADGE:END -->
+
+LinkeeMem follows the [All Contributors specification](https://allcontributors.org/en/project/specification/requirements/) to record and recognize contributions of all types and scales, and thanks everyone who has taken part in developing, testing and maintaining the project.
+
+Additions, nominations and attribution corrections can be submitted through a [contributor request](https://github.com/TongmingLAIC/LinkeeMem/issues). The process is described in the [contributing guide](CONTRIBUTING.md), with categories defined in the [contribution emoji key](https://allcontributors.org/en/project/specification/emoji-key/).
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500"><img src="https://avatars.githubusercontent.com/u/154773143?v=4&size=80" width="80px" height="80px" alt="near500"/><br /><sub><b>near500</b></sub></a><br /><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500" title="Code">💻</a> <a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500" title="Tests">⚠️</a> <a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500" title="Documentation">📖</a> <a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500" title="Tools">🔧</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb"><img src="https://avatars.githubusercontent.com/u/253627334?v=4&size=80" width="80px" height="80px" alt="tcmdxc430-rgb"/><br /><sub><b>tcmdxc430-rgb</b></sub></a><br /><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb" title="Code">💻</a> <a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb" title="Tests">⚠️</a> <a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb" title="Documentation">📖</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Cosica"><img src="https://avatars.githubusercontent.com/u/63365345?v=4&size=80" width="80px" height="80px" alt="Hanbo Zuo"/><br /><sub><b>Hanbo Zuo</b></sub></a><br /><a href="https://github.com/Cosica" title="Code">💻</a> <a href="https://github.com/Cosica" title="Tests">⚠️</a> <a href="https://github.com/Cosica" title="Documentation">📖</a> <a href="https://github.com/Cosica" title="Infrastructure (Hosting, Build-Tools, etc)">🚇</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=shengcheng%20qin"><img src="docs/assets/contributors/avatar.svg" width="80px" height="80px" alt="shengcheng qin"/><br /><sub><b>shengcheng qin</b></sub></a><br /><a href="https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=shengcheng%20qin" title="Code">💻</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
+### AI development collaboration
+
+LinkeeMem acknowledges the use of [Cursor](https://cursor.com/) and ZCode as the main assistants in development and documentation. Submitters and maintainers remain responsible for reviewing, validating and accepting the resulting changes.
+
+<a id="licensing"></a>
+
+## Open-source license and commercial licensing
+
+**Original code in LinkeeMem is licensed under Apache-2.0. Commercial use, modification and distribution, including closed-source distribution, are permitted.** This is subject to the conditions of the license: include a copy of the license, keep copyright, trademark and attribution notices, state changes made to files, and include the NOTICE file. Files or components carrying their own license retain those terms; the storage implementation under `src/linkeemem/engine/` that comes from DataMind is Apache-2.0 as well. The license does not grant permission to use the project's names and trademarks; write to lierlu@tlaic.ac.cn when such permission is needed.
+
+**Incorporated third-party code retains its own licenses and copyright.** LinkeeMem's open-source license does not replace those components' own terms; integration must still comply with the licenses governing the incorporated code and any combined work.
+
+See [LICENSE](LICENSE) for the full terms, the [licensing guide](LICENSING.md) for third-party boundaries, commercial inquiries and contributor rights, and [NOTICE](NOTICE) for third-party notices.
+
+<a id="acknowledgements"></a>
+
+## Acknowledgements
+
+The following projects and organisations provide important foundations for LinkeeMem. The project acknowledges their authors, maintainers and communities.
+
+| Component | Role in LinkeeMem | Integration notes |
+| --- | --- | --- |
+| [DataMind](https://github.com/OpenDCAI/DataMind) | Storage and retrieval for memory entries, documents, tables and the knowledge graph. | Code in `src/linkeemem/engine/`, Apache-2.0; see [NOTICE](NOTICE) |
+| [OS-Memory](https://github.com/TongmingLAIC/OS-Memory) | Event memory: groups timestamped records into events, has a model write titles, summaries, facts and long-term memories, searches by event, and browses a course of events by order number or time range. | The introduced capability lives on the experimental branch `feature/event-memory` and is not merged into `master` yet; Apache-2.0 |
+| ZTE | Turning memory into experience: summarises conversations, decides whether to settle them, and writes experience bodies and shortcuts. | Code in [`src/linkeemem/evolution/`](src/linkeemem/evolution/), not released as open source on its own and contributed directly to this project by ZTE |
+
+Third-party code retains its own licenses and copyright notices; see [NOTICE](NOTICE) and each component's license files.
+
+<a id="about"></a>
+
+## About us
+
+**[Tongming Lake Center](https://tlaic.ac.cn/)** (北京通明湖信息技术应用创新中心) is a nonprofit research institution working on shared infrastructure for agent frameworks and an open operating-system ecosystem.
+
+**[Linkee OS](https://linkee.tlaic.ac.cn/)** is an open-source agent operating-system framework led by the center, exploring infrastructure and software for collaboration among people, computing systems and connected things. As the memory component of Linkee OS, LinkeeMem provides shared memory for agents, collaborative workspaces and operating systems, so that the experience of individuals and teams can carry over and be reused.
+
+The project welcomes collaboration with researchers, developers, operating-system vendors and users on integration, evaluation and development. Project discussions and contributions take place on [GitHub](https://github.com/TongmingLAIC/LinkeeMem). Institutional and ecosystem information is available from [Tongming Lake Center](https://tlaic.ac.cn/) and the [Linkee OS ecosystem portal](https://linkee.tlaic.ac.cn/).

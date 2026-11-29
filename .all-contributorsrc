@@ -1,0 +1,101 @@
+{
+  "projectName": "LinkeeMem",
+  "projectOwner": "TongmingLAIC",
+  "repoType": "github",
+  "repoHost": "https://github.com",
+  "files": [
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "imageSize": 80,
+  "contributorsPerLine": 7,
+  "contributorsSortAlphabetically": false,
+  "linkToUsage": false,
+  "commit": false,
+  "commitConvention": "angular",
+  "commitType": "docs",
+  "skipCi": false,
+  "badgeTemplate": "[![All Contributors](https://img.shields.io/badge/all_contributors-<%= contributors.length %>-orange.svg?style=flat-square)](#contributors)",
+  "contributors": [
+    {
+      "login": "near500",
+      "name": "near500",
+      "avatar_url": "https://avatars.githubusercontent.com/u/154773143?v=4",
+      "profile": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500"
+        },
+        {
+          "type": "test",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500"
+        },
+        {
+          "type": "doc",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500"
+        },
+        {
+          "type": "tool",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=near500"
+        }
+      ]
+    },
+    {
+      "login": "tcmdxc430-rgb",
+      "name": "tcmdxc430-rgb",
+      "avatar_url": "https://avatars.githubusercontent.com/u/253627334?v=4",
+      "profile": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb"
+        },
+        {
+          "type": "test",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb"
+        },
+        {
+          "type": "doc",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=tcmdxc430-rgb"
+        }
+      ]
+    },
+    {
+      "login": "Cosica",
+      "name": "Hanbo Zuo",
+      "avatar_url": "https://avatars.githubusercontent.com/u/63365345?v=4",
+      "profile": "https://github.com/Cosica",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/Cosica"
+        },
+        {
+          "type": "test",
+          "url": "https://github.com/Cosica"
+        },
+        {
+          "type": "doc",
+          "url": "https://github.com/Cosica"
+        },
+        {
+          "type": "infra",
+          "url": "https://github.com/Cosica"
+        }
+      ]
+    },
+    {
+      "login": "shengcheng-qin",
+      "name": "shengcheng qin",
+      "avatar_url": "docs/assets/contributors/avatar.svg",
+      "profile": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=shengcheng%20qin",
+      "contributions": [
+        {
+          "type": "code",
+          "url": "https://github.com/TongmingLAIC/LinkeeMem/commits/master/?author=shengcheng%20qin"
+        }
+      ]
+    }
+  ]
+}
