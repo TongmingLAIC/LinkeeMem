@@ -13,8 +13,11 @@ from __future__ import annotations
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import uuid
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -272,6 +275,75 @@ class NewLibraryTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 store._conn()
         sleep.assert_not_called()
+
+    def test_one_schema_pass_at_a_time_per_library(self):
+        from linkeemem.engine.capabilities.memory.providers import sqlite_store
+
+        entered, release = threading.Event(), threading.Event()
+        seen: list[str] = []
+
+        def slow_pass(self):
+            seen.append(str(self._path.name))
+            entered.set()
+            release.wait(10)
+
+        def store(name):
+            item = object.__new__(sqlite_store.SQLiteMemoryStore)
+            item._path = Path(tmp) / name
+            return item
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sqlite_store, "_ready_libraries", set()), \
+                mock.patch.object(sqlite_store.SQLiteMemoryStore, "_init_schema_inner", slow_pass):
+            first = threading.Thread(target=store("a.db")._init_schema)
+            first.start()
+            self.assertTrue(entered.wait(5))
+            entered.clear()
+            # The same library while its first pass is still running: has to wait.
+            second = threading.Thread(target=store("a.db")._init_schema)
+            second.start()
+            # Another library is not held up by it.
+            other = threading.Thread(target=store("b.db")._init_schema)
+            other.start()
+            self.assertTrue(entered.wait(5))
+            second.join(0.3)
+            self.assertTrue(second.is_alive())
+            self.assertEqual(seen, ["a.db", "b.db"])
+            release.set()
+            for thread in (first, second, other):
+                thread.join(10)
+            self.assertEqual(seen, ["a.db", "b.db", "a.db"])
+            self.assertIn(str(Path(tmp) / "a.db"), sqlite_store._ready_libraries)
+            # Brought up to date in this process: later opens do not wait for the lock again.
+            entered.clear()
+            with mock.patch.object(sqlite_store, "FileLock", side_effect=AssertionError("no lock needed")):
+                store("a.db")._init_schema()
+            self.assertEqual(seen[-1], "a.db")
+
+    def test_many_threads_can_open_one_new_library_at_once(self):
+        # The schema pass adds columns after looking at what is there. Done twice at the same
+        # time, the second one failed with "duplicate column name".
+        from linkeemem.engine.capabilities.memory.providers import sqlite_store
+
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for _ in range(4):
+                path = Path(tmp) / f"fresh-{uuid.uuid4().hex}.db"
+
+                def open_store(path=path):
+                    try:
+                        sqlite_store.SQLiteMemoryStore(db_path=path)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"{type(exc).__name__}: {exc}")
+
+                threads = [threading.Thread(target=open_store) for _ in range(8)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(60)
+                with closing(sqlite3.connect(path)) as conn:
+                    columns = [row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")]
+                    self.assertEqual(columns.count("last_recalled_at"), 1)
+        self.assertEqual(errors, [])
 
 
 class TeamMixedTests(unittest.TestCase):

@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import numpy as np
+from filelock import FileLock
 
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
@@ -59,6 +61,19 @@ _log = get_logger("memory.sqlite")
 # is still setting up the same new library (see SQLiteMemoryStore._conn).
 WAL_RETRY_SECONDS = 0.05
 WAL_ATTEMPTS = 100
+# The schema pass looks at what is there and then adds columns and indexes. Two first calls on
+# one new library did that at the same time and the second failed with "duplicate column name".
+# So one pass at a time per library, across threads and across processes. Once this process has
+# brought a library up to date, later opens find everything in place and take no lock.
+SCHEMA_LOCK_TIMEOUT_S = 30.0
+_ready_libraries: set[str] = set()
+_schema_locks: dict[str, threading.Lock] = {}
+_schema_locks_guard = threading.Lock()
+
+
+def _schema_lock(path: Path) -> threading.Lock:
+    with _schema_locks_guard:
+        return _schema_locks.setdefault(str(path), threading.Lock())
 
 Scope = Literal["global", "profile", "session"]
 Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
@@ -239,7 +254,13 @@ class SQLiteMemoryStore:
     def _init_schema(self) -> None:
         started = time.perf_counter()
         try:
-            self._init_schema_inner()
+            key = str(self._path)
+            if key in _ready_libraries:
+                self._init_schema_inner()
+                return
+            with _schema_lock(self._path), FileLock(f"{self._path}.schema.lock", timeout=SCHEMA_LOCK_TIMEOUT_S):
+                self._init_schema_inner()
+            _ready_libraries.add(key)
         finally:
             # Every tool call opens a fresh store, so a schema pass that
             # touches many rows shows up as steady write slowdown.
