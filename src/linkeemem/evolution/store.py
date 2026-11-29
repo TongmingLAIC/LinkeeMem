@@ -704,8 +704,10 @@ class EvolutionStore:
 
     def dream_counts(self) -> dict[str, int]:
         with self._lock:
+            # A claimed session is still being settled. It stops counting when it is finished, so a
+            # reader waiting for zero is not told "done" the moment the background picks the work up.
             sessions = self._db.execute(
-                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0"
+                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0 OR inflight IS NOT NULL"
             ).fetchone()
             materials = self._db.execute(
                 "SELECT COUNT(*) AS n FROM dream_materials WHERE status = 'pending'"

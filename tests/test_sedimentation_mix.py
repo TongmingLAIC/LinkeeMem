@@ -158,6 +158,17 @@ class BackgroundMixedTests(unittest.TestCase):
         self.assertEqual(outcome["outcome"], "experience")
         self.assertEqual(self.llm.prompts[0].count("打开了设置页"), 3)
 
+    def test_a_session_being_settled_still_counts_as_pending(self):
+        # A real agent polling dream_status read "0" the moment the background claimed its conversation
+        # and reported the settling as done while the model was still writing.
+        self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        store = self.server.evolution.store
+        claimed = store.claim_due_sessions(now=now_ms(), idle_ms=0, rounds=1, chars=FAR_AHEAD_MS)
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 1)
+        store.finish_dream_session("s1", claimed[0]["updated_at"])
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 0)
+
     def test_a_prompt_left_for_the_agent_is_dropped_once_the_model_settles_that_key(self):
         store = self.server.evolution.store
         store.save_pending(session_key="s1", agent_id="shared", step="summary", prompt="旧对话的提示词", payload={"messages": []})
