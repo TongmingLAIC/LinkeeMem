@@ -171,6 +171,7 @@ class BackgroundMixedTests(unittest.TestCase):
         again = store.claim_due_sessions(now=now_ms(), idle_ms=FAR_AHEAD_MS, rounds=100, chars=FAR_AHEAD_MS)
         self.assertEqual([message["content"] for message in again[0]["messages"]], ["第1轮"])
 
+
 class AgentModeTests(unittest.TestCase):
     """No model on the server: the agent's own model answers, step by step."""
 
@@ -228,6 +229,15 @@ class AgentModeTests(unittest.TestCase):
         stored = {item["kind"]: item["metadata"]["person"] for item in self.plane.saved}
         self.assertEqual((stored["summary"], stored["experience"]), ("dsh", "dsh"))
 
+    def test_a_name_given_on_the_continuation_call_still_wins(self):
+        self.server.call_tool("evolution_run", {"sessionKey": "s2", "agentId": "dsh", "messages": turns("再部署一台")})
+        self.continue_("s2", AgentTurns.summary, agentId="claude-code")
+        self.continue_("s2", AgentTurns.decision, agentId="claude-code")
+        self.continue_("s2", AgentTurns.draft, agentId="claude-code")
+        latest = [item for item in self.plane.saved if item["kind"] == "experience"][-1]
+        self.assertEqual(latest["metadata"]["person"], "claude-code")
+
+
 class _LockedConnection:
     def __init__(self, failures: int, message: str = "database is locked"):
         self.failures = failures
@@ -262,6 +272,143 @@ class NewLibraryTests(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 store._conn()
         sleep.assert_not_called()
+
+
+class TeamMixedTests(unittest.TestCase):
+    def setUp(self):
+        current_auth.set(None)
+        current_access.set(None)
+        current_remote.set(False)
+        self.directory = tempfile.TemporaryDirectory()
+        self.access = AccessStore.open(Path(self.directory.name) / "policy.json")
+
+    def tearDown(self):
+        current_auth.set(None)
+        current_access.set(None)
+        current_remote.set(False)
+        self.directory.cleanup()
+
+    def _as(self, person, role="member", workspace="alpha"):
+        current_auth.set(AuthContext(workspace, person, role, f"{person}-cursor", ROLE_SCOPES[role], "test"))
+        current_access.set(self.access)
+
+    def call(self, name, arguments):
+        return self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})["result"]
+
+    def text(self, reply):
+        return reply["content"][0]["text"]
+
+    def test_two_members_with_one_session_key_keep_their_generations_apart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.server, plane = build(tmp, IdleLLM(), rounds=3, plane=ReceiptPlane())
+            try:
+                self._as("zhangsan")
+                self.call("evolution_run", {"sessionKey": "report", "messages": turns("张三的私有对话：门禁暗号是 7788")})
+                self._as("chenji")
+                probe = self.call("evolution_continue", {"sessionKey": "report", "output": "随便写的"})
+                self.assertTrue(probe.get("isError"))
+                self.assertIn("没有等待模型作答的生成", self.text(probe))
+                self.assertNotIn("7788", self.text(probe))
+                self.assertNotIn("prompt", probe.get("structuredContent") or {})
+                own = self.call("evolution_run", {"sessionKey": "report", "messages": turns("陈七的私有对话：周报还没交")})
+                self.assertIn("周报还没交", own["structuredContent"]["prompt"])
+                self.assertNotIn("7788", own["structuredContent"]["prompt"])
+                self._as("zhangsan")
+                for output in (AgentTurns.summary, AgentTurns.decision, AgentTurns.draft):
+                    last = self.call("evolution_continue", {"sessionKey": "report", "output": output})
+                self.assertEqual(last["structuredContent"]["outcome"], "experience")
+                self._as("chenji")
+                for output in (AgentTurns.summary, AgentTurns.decision, AgentTurns.draft):
+                    last = self.call("evolution_continue", {"sessionKey": "report", "output": output})
+                self.assertEqual(last["structuredContent"]["outcome"], "experience")
+                saved = [item for item in plane.saved if item["kind"] == "summary" and item["metadata"].get("role") == "user"]
+                self.assertEqual({(item["metadata"]["person"], "7788" in item["content"]) for item in saved}, {("zhangsan", True), ("chenji", False)})
+                written = [item["metadata"]["person"] for item in plane.saved if item["kind"] == "experience"]
+                self.assertEqual(written, ["zhangsan", "chenji"])
+            finally:
+                self.server.evolution.close()
+
+    def test_an_admin_or_a_granted_member_finishes_the_ingestors_generation_under_the_ingestors_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.server, plane = build(tmp, IdleLLM(), rounds=3, plane=ReceiptPlane())
+            try:
+                self._as("zhaoliu", role="ingestor")
+                for index in (1, 2, 3):
+                    queued = self.call("evolution_ingest", {"sessionKey": "pipe", "messages": turns(f"采集到的第{index}轮操作")})
+                self.assertEqual(queued["structuredContent"]["step"], "summary")
+                self.assertTrue(self.call("evolution_continue", {"sessionKey": "pipe", "output": AgentTurns.summary}).get("isError"))
+                self._as("chenji")
+                denied = self.call("evolution_continue", {"sessionKey": "pipe", "output": AgentTurns.summary, "person": "zhaoliu"})
+                self.assertTrue(denied.get("isError"))
+                self.assertIn("无权续跑 zhaoliu", self.text(denied))
+                self.access.grant("alpha", "chenji", "zhaoliu")
+                granted = self.call("evolution_continue", {"sessionKey": "pipe", "output": AgentTurns.summary, "person": "zhaoliu"})
+                self.assertFalse(granted.get("isError"))
+                self.assertEqual(granted["structuredContent"]["step"], "decision")
+                self._as("admin", role="admin")
+                experience = self.call("evolution_continue", {"sessionKey": "pipe", "output": AgentTurns.decision, "person": "zhaoliu"})
+                final = self.call("evolution_continue", {"sessionKey": "pipe", "output": AgentTurns.draft, "person": "zhaoliu"})
+                self.assertEqual(final["structuredContent"]["outcome"], "experience")
+                written = [item["metadata"]["person"] for item in plane.saved if item["kind"] == "experience"]
+                self.assertEqual(written, ["zhaoliu"])
+                self.assertIsNone(self.server.evolution.store.load_pending("alpha:zhaoliu:pipe"))
+            finally:
+                self.server.evolution.close()
+
+    def test_the_background_settles_two_members_with_one_key_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = RecordingLLM([SUMMARY, DECISION, DRAFT] * 2)
+            self.server, plane = build(tmp, llm, rounds=1)
+            try:
+                self.server.evolution.configure_dream({"idleSeconds": 0, "accumulateRounds": 1, "intervalSeconds": 5})
+                self._as("zhangsan")
+                self.call("evolution_ingest", {"sessionKey": "daily", "messages": turns("张三的私有任务：整理报销单据 CASE-Z")})
+                self._as("chenji")
+                self.call("evolution_ingest", {"sessionKey": "daily", "messages": turns("陈七的私有任务：起草续约函 CASE-C")})
+                current_auth.set(None)
+                current_access.set(None)
+                outcomes = self.server.evolution.dream_once()["sessions"]
+                self.assertEqual(len(outcomes), 2)
+                self.assertEqual(sorted(outcome["sessionKey"] for outcome in outcomes), ["alpha:chenji:daily", "alpha:zhangsan:daily"])
+                summaries = [prompt for prompt in llm.prompts if prompt.startswith("你是对话摘要助手")]
+                self.assertEqual(len(summaries), 2)
+                self.assertEqual(sorted("CASE-Z" in prompt for prompt in summaries), [False, True])
+                for prompt in summaries:
+                    self.assertNotEqual("CASE-Z" in prompt, "CASE-C" in prompt)
+                written = sorted(item["metadata"]["person"] for item in plane.saved if item["kind"] == "experience")
+                self.assertEqual(written, ["chenji", "zhangsan"])
+            finally:
+                self.server.evolution.close()
+
+    def test_remote_status_leaves_out_the_server_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.server, _plane = build(tmp)
+            try:
+                remote = current_remote.set(True)
+                try:
+                    self._as("zhangsan")
+                    body = self.call("evolution_status", {})["structuredContent"]
+                finally:
+                    current_remote.reset(remote)
+                self.assertNotIn("dataDir", body)
+                self.assertNotIn("product", body)
+                self.assertIn("modelMode", body)
+                local = self.server.call_tool("evolution_status", {})
+                self.assertTrue(local["dataDir"])
+                self.assertTrue(local["product"])
+            finally:
+                self.server.evolution.close()
+
+    def test_a_team_token_is_told_where_the_settling_timing_is_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.server, _plane = build(tmp)
+            try:
+                self._as("lisi", role="admin")
+                denied = self.call("dream_configure", {"enabled": False})
+                self.assertTrue(denied.get("isError"))
+                self.assertIn("平台管理接口", self.text(denied))
+            finally:
+                self.server.evolution.close()
 
 
 if __name__ == "__main__":
