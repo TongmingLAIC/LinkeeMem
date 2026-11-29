@@ -116,5 +116,28 @@ class _LockedConnection:
             raise sqlite3.OperationalError(self.message)
 
 
+class NewLibraryTests(unittest.TestCase):
+    def test_opening_waits_for_the_journal_mode_switch_while_another_connection_sets_the_library_up(self):
+        from linkeemem.engine.capabilities.memory.providers import sqlite_store
+
+        store = object.__new__(sqlite_store.SQLiteMemoryStore)
+        store._path = Path("unused.db")
+        connection = _LockedConnection(failures=2)
+        with mock.patch.object(sqlite_store.sqlite3, "connect", return_value=connection), mock.patch.object(sqlite_store.time, "sleep") as sleep:
+            self.assertIs(store._conn(), connection)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(connection.statements[0:3], ["PRAGMA journal_mode = WAL"] * 3)
+
+    def test_any_other_error_is_not_retried(self):
+        from linkeemem.engine.capabilities.memory.providers import sqlite_store
+
+        store = object.__new__(sqlite_store.SQLiteMemoryStore)
+        store._path = Path("unused.db")
+        with mock.patch.object(sqlite_store.sqlite3, "connect", return_value=_LockedConnection(5, "no such file")), mock.patch.object(sqlite_store.time, "sleep") as sleep:
+            with self.assertRaises(sqlite3.OperationalError):
+                store._conn()
+        sleep.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

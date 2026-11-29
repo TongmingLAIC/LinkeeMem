@@ -55,6 +55,11 @@ from linkeemem.engine.timing import report_event
 
 _log = get_logger("memory.sqlite")
 
+# How long opening a connection keeps trying the journal-mode switch while another connection
+# is still setting up the same new library (see SQLiteMemoryStore._conn).
+WAL_RETRY_SECONDS = 0.05
+WAL_ATTEMPTS = 100
+
 Scope = Literal["global", "profile", "session"]
 Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
 
@@ -217,7 +222,17 @@ class SQLiteMemoryStore:
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._path))
-        conn.execute("PRAGMA journal_mode = WAL")
+        # Switching the journal mode needs the file to itself, and unlike other writes SQLite does not
+        # make this statement wait: two first calls on a new library at once, one of them came back
+        # with "database is locked". Give it a moment; once the library is in WAL mode this returns at once.
+        for attempt in range(WAL_ATTEMPTS):
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or attempt == WAL_ATTEMPTS - 1:
+                    raise
+                time.sleep(WAL_RETRY_SECONDS)
         conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
