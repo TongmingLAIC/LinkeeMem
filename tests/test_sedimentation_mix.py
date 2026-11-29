@@ -148,6 +148,16 @@ class BackgroundMixedTests(unittest.TestCase):
         self.assertEqual(settled["outcome"]["outcome"], "experience")
         self.assertEqual(sorted(item["content"] for item in self.stored_turns()), ["第1轮", "第2轮", "第3轮"])
 
+    def test_the_same_turn_handed_in_again_outside_a_pass_still_counts_as_a_round(self):
+        # An identical event happening again is another occurrence, not a duplicate submission.
+        for _ in range(3):
+            self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("打开了设置页")})
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 1)
+        self.llm.script = [SUMMARY, DECISION, DRAFT]
+        outcome = self.server.evolution.dream_once()["sessions"][0]["outcome"]
+        self.assertEqual(outcome["outcome"], "experience")
+        self.assertEqual(self.llm.prompts[0].count("打开了设置页"), 3)
+
     def test_a_prompt_left_for_the_agent_is_dropped_once_the_model_settles_that_key(self):
         store = self.server.evolution.store
         store.save_pending(session_key="s1", agent_id="shared", step="summary", prompt="旧对话的提示词", payload={"messages": []})

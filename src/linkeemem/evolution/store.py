@@ -419,10 +419,13 @@ class EvolutionStore:
         caller: str = "",
         run_now: bool = False,
     ) -> dict[str, Any]:
-        """Queue turns for the background. Turns already queued or being settled count once.
+        """Queue turns for the background.
 
-        run_now marks the session to be settled as soon as the current pass ends, without
-        waiting for the round threshold or the idle time.
+        While the background is settling this conversation, the same turns handed in again (evolution_run
+        with what is already queued or being settled) add nothing and are not queued a second time.
+        Outside a pass every call is a round, as before: the same line sent again is another occurrence.
+        run_now marks the session to be settled as soon as the current pass ends, without waiting
+        for the round threshold or the idle time.
         """
         now = _now()
         actor = (workspace, person, role, visible_persons, caller)
@@ -432,14 +435,16 @@ class EvolutionStore:
                 (session_key,),
             ).fetchone()
             if row:
-                # The same turns handed in twice (ingest, then evolution_run with the whole conversation).
-                seen = {(item["role"], item["content"]) for item in json.loads(row["messages"])}
-                if row["inflight"]:
-                    seen.update((item["role"], item["content"]) for item in json.loads(row["inflight"])["messages"])
-                fresh = [item for item in messages if (item["role"], item["content"]) not in seen]
+                queued = json.loads(row["messages"])
+                settling = json.loads(row["inflight"])["messages"] if row["inflight"] else []
+                if settling:
+                    seen = {(item["role"], item["content"]) for item in [*queued, *settling]}
+                    fresh = [item for item in messages if (item["role"], item["content"]) not in seen]
+                else:
+                    fresh = list(messages)
                 if not fresh:
                     return {"rounds": int(row["rounds"]), "chars": int(row["chars"]), "added": 0, "updatedAt": int(row["updated_at"])}
-                stored = [*json.loads(row["messages"]), *fresh]
+                stored = [*queued, *fresh]
                 rounds = int(row["rounds"]) + 1
                 chars = int(row["chars"]) + sum(len(message["content"]) for message in fresh)
                 self._db.execute(
