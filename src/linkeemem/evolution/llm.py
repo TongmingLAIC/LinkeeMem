@@ -14,9 +14,9 @@ from urllib.parse import urlparse
 DEFAULT_TIMEOUT_S = 60.0
 # Rate limits, overload and gateway errors pass; a retry later may succeed.
 _TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
-# GLM 4.5 及以后的模型默认先思考再回答，思考的 token 也算在 max_tokens 里。
-# 摘要这一步只给 800 个 token，思考就用去了大半，正文被截断成半截 JSON，这一步随之失败。
-# 这些服务接受下面的字段，关掉思考后正文几百个 token 就够了。别的服务不一定认这个字段，所以只对已知的服务加。
+# 有的模型默认先思考再回答，思考的 token 也算在 max_tokens 里。摘要这一步只给 800 个 token，
+# 思考就用去了大半，正文被截断成半截 JSON，这一步随之失败。下面这些服务接受关闭思考的字段，
+# 关掉后正文几百个 token 就够了。别的服务不一定认这个字段，所以只对已知的服务加。
 THINKING_OFF_HOSTS = ("bigmodel.cn",)
 THINKING_OFF_BODY = {"thinking": {"type": "disabled"}}
 # 要补进每次模型请求的字段，一个 JSON 对象；用来覆盖上面的默认值，或适配别的服务。

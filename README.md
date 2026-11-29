@@ -146,7 +146,7 @@ The model used to generate experiences:
 
 When these are left empty, memory can still be read and written, and experience generation hands its prompt back to the calling agent. Once all three are set, the service requests the model itself and settles in the background while idle.
 
-For GLM models on `bigmodel.cn` the service turns thinking off by default; otherwise the model thinks first, the summary runs out of room and is cut off, and no experience is generated. To add other fields to the request, or to adapt another service that thinks by default, use `LINKEE_LLM_EXTRA_BODY` with a JSON object as its value.
+`LINKEE_LLM_EXTRA_BODY` adds the same fields to every model request; its value is a JSON object. Use it for anything your model service needs beyond the standard request. See `.env.example`.
 
 Generate the MCP configuration for this machine:
 
