@@ -21,6 +21,7 @@ from linkeemem.evolution.prompts import (
     summary_prompt,
 )
 from linkeemem.evolution.store import EvolutionStore, _now
+from linkeemem.memory_port import current_agent
 
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
 # close() waits this long for the background thread. The thread leaves at its next check;
@@ -106,6 +107,20 @@ def in_session_hits(raw: str, user_messages: list[str]) -> int:
         return 0
     probe = compact[:12]
     return sum(1 for message in user_messages if probe in "".join(message.split()))
+
+
+def _merged_turns(queued: list[dict[str, str]], messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Queued turns followed by the ones handed in now; a turn that is in both appears once."""
+    seen = {(item.get("role"), item.get("content")) for item in queued}
+    return [*queued, *(item for item in messages if (item.get("role"), item.get("content")) not in seen)]
+
+
+def _waiting_note(rounds: int, timing: dict[str, Any], verb: str) -> str:
+    """Why nothing started yet, and the way out: each evolution_ingest call counts as one round."""
+    return (
+        f"还没开始{verb}：同一个 sessionKey 每调用一次 evolution_ingest 算一轮，攒满 {timing['accumulateRounds']} 轮"
+        f"（现在 {rounds} 轮）后才开始。对话已经完整、想马上{verb}，改用 evolution_run。"
+    )
 
 
 @dataclass
@@ -344,6 +359,9 @@ class EvolutionService:
                         outcome["willRetry"] = store.retry_dream_session(session["session_key"])
                     else:
                         store.finish_dream_session(session["session_key"], session["updated_at"])
+                        # The background only runs with a model, so a prompt waiting for the agent under this
+                        # key was left before the server had one. That conversation is settled now.
+                        store.delete_pending(session["session_key"])
                     session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
                 for item in store.claim_materials():
                     result = self._dream_material(item)
@@ -483,11 +501,21 @@ class EvolutionService:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
         if self.llm.configured:
+            timing = self._default_store.dream_timing()
+            if not timing["enabled"]:
+                # Nothing will pick it up. Say so, instead of promising a settling that never comes.
+                return {
+                    "skipped": False,
+                    "persisted": persisted,
+                    "triggered": False,
+                    "dreaming": False,
+                    "reason": "后台沉淀已关闭，这段对话只保存了原始记录；要生成经验请调用 evolution_run",
+                    "outcome": None,
+                }
             session = self.store.append_dream_session(
                 session_key=session_key, agent_id=agent_id, messages=messages, **self._dream_actor(),
             )
-            timing = self._default_store.dream_timing()
-            return {
+            body = {
                 "skipped": False,
                 "persisted": persisted,
                 "triggered": False,
@@ -498,6 +526,9 @@ class EvolutionService:
                 "accumulateRounds": timing["accumulateRounds"],
                 "outcome": None,
             }
+            if session["rounds"] < timing["accumulateRounds"] and session["chars"] < timing["accumulateMaxChars"]:
+                body["note"] = _waiting_note(session["rounds"], timing, "沉淀")
+            return body
         timing = self._default_store.dream_timing()
         key = self._buffer_key(session_key)
         with self._session_lock:
@@ -513,11 +544,14 @@ class EvolutionService:
             else:
                 snapshot = []
         if not ready:
+            # Real agents hand in a finished task in one call and wait for a settling that needs two more.
+            # Say what is missing and what to call instead.
             return {
                 "skipped": False,
                 "persisted": persisted,
                 "triggered": False,
                 "rounds": rounds,
+                "note": _waiting_note(rounds, timing, "生成"),
                 "outcome": None,
             }
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=snapshot)
@@ -528,16 +562,34 @@ class EvolutionService:
         if reason:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
         persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
-        if self.llm.configured and self.store.take_pending_session(session_key) == "running":
-            return {
-                "skipped": False,
-                "persisted": persisted,
-                "triggered": False,
-                "dreaming": True,
-                "reason": "这段对话正在后台沉淀",
-                "outcome": None,
-            }
-        outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=messages)
+        queued: list[dict[str, str]] = []
+        if self.llm.configured:
+            claim = self.store.claim_for_run(session_key)
+            if claim["state"] == "running":
+                # The background is working on this conversation. The turns handed in now are kept
+                # for right after it, instead of staying raw records that nothing picks up.
+                session = self.store.append_dream_session(
+                    session_key=session_key, agent_id=agent_id, messages=messages, run_now=True, **self._dream_actor(),
+                )
+                return {
+                    "skipped": False,
+                    "persisted": persisted,
+                    "triggered": False,
+                    "dreaming": True,
+                    "reason": "这段对话正在后台沉淀"
+                    + ("，本次提交的轮次已排队，这一轮结束后接着沉淀" if session["added"] else ""),
+                    "rounds": session["rounds"],
+                    "chars": session["chars"],
+                    "outcome": None,
+                }
+            # Turns queued by earlier evolution_ingest calls belong to this conversation too:
+            # settle the whole of it, not only what was handed in now.
+            queued = claim["messages"]
+        outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=_merged_turns(queued, messages))
+        if self.llm.configured:
+            # A prompt waiting for the agent under this key was left before the server had a model.
+            # Playing it back now would write a second experience for an abandoned conversation.
+            self.store.delete_pending(session_key)
         with self._session_lock:
             self._sessions.pop(self._buffer_key(session_key), None)
         return self._triggered(persisted, outcome)
@@ -554,7 +606,7 @@ class EvolutionService:
             payload={"messages": messages},
         )
 
-    def continue_with_model(self, *, session_key: str, output: str) -> dict[str, Any]:
+    def continue_with_model(self, *, session_key: str, output: str, reuse_actor: bool = True) -> dict[str, Any]:
         pending = self.store.load_pending(session_key)
         if pending is None:
             raise ValueError("没有等待模型作答的生成")
@@ -568,6 +620,18 @@ class EvolutionService:
         step = pending["step"]
         payload = pending["payload"]
         agent_id = pending["agent_id"]
+        # Write under the name the conversation was submitted with (agentId, else the client name), so
+        # the experience lands with the turns evolution_run / evolution_ingest stored, not under the
+        # client name just because evolution_continue was called without agentId.
+        actor = str(payload.get("actor") or "") if reuse_actor else ""
+        reset = current_agent.set(actor) if actor else None
+        try:
+            return self._continue_step(session_key=session_key, agent_id=agent_id, step=step, parsed=parsed, payload=payload)
+        finally:
+            if reset is not None:
+                current_agent.reset(reset)
+
+    def _continue_step(self, *, session_key: str, agent_id: str, step: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         if step == "summary":
             return self._accept_summary(session_key=session_key, agent_id=agent_id, parsed=parsed, payload=payload)
         if step == "decision":
@@ -578,15 +642,20 @@ class EvolutionService:
             result = self._commit_shortcut_draft(parsed, session_key=session_key, agent_id=agent_id, payload=payload)
         else:
             raise ValueError(f"未知生成步骤 {step}")
+        if payload.get("preferences"):
+            result["preferences"] = payload["preferences"]
         if not result.get("needsModel"):
             self.store.delete_pending(session_key)
         return result
 
     def _accept_summary(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         summary_text = str(parsed.get("summary") or "").strip()
+        # The same preferences the background saves from a summary (execute): the agent's model
+        # listed them just the same.
+        preferences = self._save_session_preferences(parsed.get("preferences"), session_key=session_key)
         if not summary_text:
             self.store.delete_pending(session_key)
-            return {"outcome": "skip", "reason": "摘要为空"}
+            return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
         messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
         user_goal = str(parsed.get("userGoal") or "")[:200]
         users = user_contents(messages)
@@ -605,7 +674,7 @@ class EvolutionService:
             experiences=_format_experiences(hits),
             shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
         )
-        return self._ask_model(
+        request = self._ask_model(
             session_key=session_key,
             agent_id=agent_id,
             step="decision",
@@ -616,11 +685,16 @@ class EvolutionService:
                 "userGoal": user_goal,
                 "rawQuery": raw_query,
                 "memoryHits": _memory_input(hits),
+                "preferences": preferences,
             },
         )
+        if preferences:
+            request["preferences"] = preferences
+        return request
 
     def _accept_decision(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+        preferences = int(payload.get("preferences") or 0)
         result = self._apply(
             parsed,
             session_key=session_key,
@@ -630,7 +704,10 @@ class EvolutionService:
             user_goal=str(payload.get("userGoal") or ""),
             raw_query=str(payload.get("rawQuery") or ""),
             memory_hits=payload.get("memoryHits") if isinstance(payload.get("memoryHits"), list) else [],
+            preferences=preferences,
         )
+        if preferences:
+            result["preferences"] = preferences
         if not result.get("needsModel"):
             self.store.delete_pending(session_key)
         return result
@@ -644,7 +721,10 @@ class EvolutionService:
         prompt: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        self.store.save_pending(session_key=session_key, agent_id=agent_id, step=step, prompt=prompt, payload=payload)
+        self.store.save_pending(
+            session_key=session_key, agent_id=agent_id, step=step, prompt=prompt,
+            payload={**payload, "actor": current_agent.get() or ""},
+        )
         return self._model_request(step, session_key, prompt)
 
     def _model_request(self, step: str, session_key: str, prompt: str) -> dict[str, Any]:
@@ -727,6 +807,7 @@ class EvolutionService:
         user_goal: str,
         raw_query: str,
         memory_hits: list[dict[str, str]] | None = None,
+        preferences: int = 0,
     ) -> dict[str, Any]:
         kind = str(decision.get("decision") or "").lower()
         action = str(decision.get("action") or "").lower()
@@ -760,6 +841,7 @@ class EvolutionService:
             user_goal=user_goal,
             confidence=confidence,
             memory_hits=memory_hits or [],
+            preferences=preferences,
         )
 
     def _experience(
@@ -773,6 +855,7 @@ class EvolutionService:
         user_goal: str,
         confidence: float,
         memory_hits: list[dict[str, str]] | None = None,
+        preferences: int = 0,
     ) -> dict[str, Any]:
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:12000]
         title = str(decision.get("skillName") or user_goal or summary_text[:50])
@@ -805,6 +888,7 @@ class EvolutionService:
                     "confidence": confidence,
                     "targetId": str(decision.get("targetId") or ""),
                     "action": str(decision.get("action") or ""),
+                    "preferences": preferences,
                 },
             )
         try:

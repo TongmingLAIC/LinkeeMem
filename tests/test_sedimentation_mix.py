@@ -66,6 +66,77 @@ class BackgroundMixedTests(unittest.TestCase):
     def experiences(self) -> list[dict]:
         return [arguments["metadata"] for name, arguments in self.plane.calls if name == "lk_memory_save" and arguments.get("kind") == "experience"]
 
+    def test_ingest_does_not_promise_a_settling_while_the_background_is_off(self):
+        self.server.call_tool("dream_configure", {"enabled": False})
+        queued = self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        self.assertFalse(queued["dreaming"])
+        self.assertIn("后台沉淀已关闭", queued["reason"])
+        self.assertEqual(queued["persisted"], 1)
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 0)
+        self.llm.script = [SUMMARY, DECISION, DRAFT]
+        immediate = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        self.assertEqual(immediate["outcome"]["outcome"], "experience")
+        self.server.call_tool("dream_configure", {"enabled": True})
+        again = self.server.call_tool("evolution_ingest", {"sessionKey": "s2", "messages": turns("再部署一台")})
+        self.assertTrue(again["dreaming"])
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 1)
+
+    def test_ingest_says_what_is_missing_while_it_waits_for_more_rounds(self):
+        # Both real agents handed a finished task to evolution_ingest in one call and then waited.
+        waiting = self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        self.assertTrue(waiting["dreaming"])
+        self.assertEqual(waiting["rounds"], 1)
+        self.assertIn("攒满 3 轮", waiting["note"])
+        self.assertIn("现在 1 轮", waiting["note"])
+        self.assertIn("evolution_run", waiting["note"])
+        self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("再部署一台")})
+        ready = self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("再部署第二台")})
+        self.assertEqual(ready["rounds"], 3)
+        self.assertNotIn("note", ready)
+
+    def test_run_during_a_background_pass_keeps_the_new_turns_for_right_after(self):
+        for index in (1, 2, 3):
+            self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns(f"第{index}轮")})
+        store = self.server.evolution.store
+        claimed = store.claim_due_sessions(now=now_ms(), idle_ms=0, rounds=3, chars=1)
+        self.assertEqual(len(claimed), 1)
+        # The same turns again: nothing to add, and still no second generation.
+        same = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("第3轮")})
+        self.assertTrue(same["dreaming"])
+        self.assertEqual(same["reason"], "这段对话正在后台沉淀")
+        more = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("第4轮，任务收尾")})
+        self.assertTrue(more["dreaming"])
+        self.assertIn("已排队", more["reason"])
+        row = store._db.execute("SELECT rounds, run_now FROM dream_sessions WHERE session_key = 's1'").fetchone()
+        self.assertEqual(tuple(row), (1, 1))
+        # The pass that was running ends. The turns asked for with evolution_run do not wait for
+        # three more rounds or for the idle time.
+        store.finish_dream_session("s1", claimed[0]["updated_at"])
+        following = store.claim_due_sessions(now=now_ms(), idle_ms=FAR_AHEAD_MS, rounds=100, chars=FAR_AHEAD_MS)
+        self.assertEqual([message["content"] for message in following[0]["messages"]], ["第4轮，任务收尾"])
+        self.assertEqual(len(self.stored_turns()), 4)
+
+    def test_run_settles_the_turns_ingest_queued_together_with_the_new_ones(self):
+        self.llm = RecordingLLM([SUMMARY, DECISION, DRAFT])
+        self.server.evolution.llm = self.llm
+        for index in (1, 2):
+            self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns(f"第{index}轮：先看日志")})
+        result = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("第3轮：改配置后重跑")})
+        self.assertEqual(result["outcome"]["outcome"], "experience")
+        for text in ("第1轮：先看日志", "第2轮：先看日志", "第3轮：改配置后重跑"):
+            self.assertIn(text, self.llm.prompts[0])
+        self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 0)
+
+    def test_turns_ingested_during_a_pass_still_wait_for_the_round_threshold(self):
+        self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("第1轮")})
+        store = self.server.evolution.store
+        claimed = store.claim_due_sessions(now=now_ms(), idle_ms=0, rounds=1, chars=1)
+        self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("第2轮")})
+        store.finish_dream_session("s1", claimed[0]["updated_at"])
+        # One more round is not three: it waits, as any ingested turn does.
+        self.assertEqual(store.claim_due_sessions(now=now_ms(), idle_ms=0, rounds=3, chars=FAR_AHEAD_MS), [])
+        self.assertEqual(len(store.claim_due_sessions(now=now_ms(), idle_ms=0, rounds=1, chars=FAR_AHEAD_MS)), 1)
+
     def test_turns_handed_in_twice_are_stored_once(self):
         self.llm.script = [SUMMARY, DECISION, DRAFT]
         for index in (1, 2, 3):
@@ -73,6 +144,32 @@ class BackgroundMixedTests(unittest.TestCase):
         settled = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("第1轮", "第2轮", "第3轮")})
         self.assertEqual(settled["outcome"]["outcome"], "experience")
         self.assertEqual(sorted(item["content"] for item in self.stored_turns()), ["第1轮", "第2轮", "第3轮"])
+
+    def test_a_prompt_left_for_the_agent_is_dropped_once_the_model_settles_that_key(self):
+        store = self.server.evolution.store
+        store.save_pending(session_key="s1", agent_id="shared", step="summary", prompt="旧对话的提示词", payload={"messages": []})
+        self.llm.script = [SUMMARY, DECISION, DRAFT]
+        self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("新对话")})
+        self.assertIsNone(store.load_pending("s1"))
+
+    def test_the_background_drops_it_too(self):
+        store = self.server.evolution.store
+        self.server.call_tool("dream_configure", {"accumulateRounds": 1})
+        self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        store.save_pending(session_key="s1", agent_id="shared", step="decision", prompt="旧对话的提示词", payload={"messages": []})
+        self.llm.script = [SUMMARY, DECISION, DRAFT]
+        self.assertEqual(self.server.evolution.dream_once()["sessions"][0]["outcome"]["outcome"], "experience")
+        self.assertIsNone(store.load_pending("s1"))
+
+    def test_a_run_now_request_survives_a_failed_pass(self):
+        store = self.server.evolution.store
+        store.append_dream_session(session_key="s1", agent_id="shared", messages=turns("第1轮"), run_now=True)
+        first = store.claim_due_sessions(now=now_ms(), idle_ms=FAR_AHEAD_MS, rounds=100, chars=FAR_AHEAD_MS)
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0]["run_now"])
+        self.assertTrue(store.retry_dream_session("s1"))
+        again = store.claim_due_sessions(now=now_ms(), idle_ms=FAR_AHEAD_MS, rounds=100, chars=FAR_AHEAD_MS)
+        self.assertEqual([message["content"] for message in again[0]["messages"]], ["第1轮"])
 
 class AgentModeTests(unittest.TestCase):
     """No model on the server: the agent's own model answers, step by step."""
@@ -88,6 +185,26 @@ class AgentModeTests(unittest.TestCase):
     def continue_(self, key, output, **extra):
         return self.server.call_tool("evolution_continue", {"sessionKey": key, "output": output, **extra})
 
+    def test_ingest_says_what_is_missing_while_it_waits_for_more_rounds(self):
+        waiting = self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("帮我部署服务")})
+        self.assertFalse(waiting["triggered"])
+        self.assertIn("攒满 3 轮", waiting["note"])
+        self.assertIn("evolution_run", waiting["note"])
+
+    def test_preferences_from_the_summary_are_saved_the_way_the_background_saves_them(self):
+        summary = '{"summary":"部署服务","userGoal":"部署服务","preferences":["回答尽量简短"]}'
+        first = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("帮我部署服务，回答尽量简短")})
+        self.assertEqual(first["step"], "summary")
+        decision = self.continue_("s1", summary)
+        self.assertTrue(decision["needsModel"])
+        self.assertEqual(decision["preferences"], 1)
+        experience = self.continue_("s1", AgentTurns.decision)
+        final = self.continue_("s1", AgentTurns.draft)
+        self.assertEqual(final["outcome"], "experience")
+        self.assertEqual(final["preferences"], 1)
+        saved = [item for item in self.plane.saved if item["kind"] == "preference"]
+        self.assertEqual([(item["content"], item["metadata"]["person"]) for item in saved], [("回答尽量简短", "agent")])
+
     def test_the_turns_handed_in_twice_are_stored_once(self):
         rounds = [turns("第1轮"), turns("第2轮"), turns("第3轮")]
         for turn in rounds[:2]:
@@ -102,6 +219,14 @@ class AgentModeTests(unittest.TestCase):
         stored = [item for item in self.plane.saved if item["kind"] == "summary"]
         self.assertEqual(sorted(item["content"] for item in stored), ["第1轮", "第1轮", "第2轮", "第3轮"])
         self.assertEqual(sorted(item["metadata"]["sessionKey"] for item in stored), ["s1", "s1", "s1", "s2"])
+
+    def test_continuation_writes_under_the_name_the_conversation_was_submitted_with(self):
+        self.server.call_tool("evolution_run", {"sessionKey": "s1", "agentId": "dsh", "messages": turns("帮我部署服务")})
+        self.continue_("s1", AgentTurns.summary)
+        self.continue_("s1", AgentTurns.decision)
+        self.continue_("s1", AgentTurns.draft)
+        stored = {item["kind"]: item["metadata"]["person"] for item in self.plane.saved}
+        self.assertEqual((stored["summary"], stored["experience"]), ("dsh", "dsh"))
 
 class _LockedConnection:
     def __init__(self, failures: int, message: str = "database is locked"):
