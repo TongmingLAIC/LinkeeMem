@@ -885,12 +885,13 @@ def _recall_answer(profile: str, hits: list[dict[str, Any]], has_more: bool, top
 
 
 def _material_text(name: str, arguments: dict[str, Any]) -> str:
+    """这次调用新写进团队资料里的文字，交给后台沉淀去抽事实；没有可抽的就返回空串。
+
+    读本地文件的工具（kb_add_file、kb_add_path、db_import_path 这些）不在这里：手里只有文件路径，
+    既沉淀不出东西，又会把用户本机的路径发给模型。上传这件事记在台账里，不靠这里留痕。
+    """
     if name == "kb_add_text":
         return str(arguments.get("text") or "")
-    if name in {"kb_add_file", "kb_add_path", "db_import_csv", "db_import_path", "graph_add_path"}:
-        path = str(arguments.get("path") or "")
-        table = str(arguments.get("table") or "")
-        return f"{path} {table}".strip()
     if name == "db_import_records":
         records = arguments.get("records")
         preview = json.dumps(records, ensure_ascii=False) if isinstance(records, list) else ""
