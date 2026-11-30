@@ -88,6 +88,8 @@ class MCPRegressions(unittest.TestCase):
                 "LINKEE__EMBEDDING__MODEL": "unknown-regression-model",
                 "LINKEE__EMBEDDING__DIMENSION": "0",
                 "LINKEE__RETRIEVAL__STRATEGY": "simple",
+                # 这里只测回归；stdio 进程顺带开的本机页面在 test_local_console.py 里测。
+                "LINKEE_LOCAL_CONSOLE": "0",
             })
             params = StdioServerParameters(
                 command=sys.executable, args=[str(ROOT / "scripts/run_mcp.py")], cwd=root, env=env,

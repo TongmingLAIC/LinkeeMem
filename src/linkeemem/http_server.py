@@ -77,14 +77,26 @@ class Handler(BaseHTTPRequestHandler):
         print(f"LinkeeMem: {self.address_string()} {fmt % args}", file=sys.stderr)
 
 
+def open_server(transport: HttpTransport, host: str, port: int) -> LinKeeHTTPServer:
+    """建好监听，不进入服务循环。端口被占用时抛 OSError，由调用方决定怎么办。"""
+    httpd = LinKeeHTTPServer((host, port), Handler)
+    httpd.transport = transport
+    return httpd
+
+
+def page_url(host: str, port: int) -> str:
+    shown = "127.0.0.1" if host in {"0.0.0.0", ""} else f"[{host}]" if ":" in host else host
+    return f"http://{shown}:{port}/"
+
+
 def serve(transport: HttpTransport, host: str, port: int) -> None:
     try:
-        httpd = LinKeeHTTPServer((host, port), Handler)
+        httpd = open_server(transport, host, port)
     except OSError as exc:
         print(f"LinkeeMem: 无法监听 {host}:{port}：{exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    httpd.transport = transport
     print(f"LinkeeMem HTTP 正在监听 http://{host}:{port}/mcp", file=sys.stderr)
+    print(f"LinkeeMem: 内置页面 {page_url(host, port)}（打开后粘贴令牌）", file=sys.stderr)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

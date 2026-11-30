@@ -54,3 +54,9 @@ where = ["src"]
     "skills/*/*.yml",
     "skills/*/*.json",
 ]
+# 内置页面：三个静态文件，不需要构建。
+"linkeemem" = [
+    "console/*.html",
+    "console/*.js",
+    "console/*.css",
+]

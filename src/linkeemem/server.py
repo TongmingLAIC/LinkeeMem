@@ -904,14 +904,20 @@ def _material_text(name: str, arguments: dict[str, Any]) -> str:
 
 
 def main() -> None:
+    from linkeemem.local_console import start as start_local_console
     from linkeemem.mcp_adapter import create_server, run_stdio
 
     prepare_environment()
     server = build_app()
+    console = None
     try:
+        # stdout 留给 JSON-RPC，页面地址和令牌文件都打到 stderr。
+        console = start_local_console(server)
         run_stdio(create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool))
     finally:
         server.evolution.close()
+        if console is not None:
+            console.close()
 
 
 if __name__ == "__main__":
