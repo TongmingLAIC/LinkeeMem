@@ -505,9 +505,9 @@ class _ProtocolBridge:
     """在一条常驻事件循环里跑官方 SDK，让同步 HTTP 入口也能协商协议版本。"""
 
     def __init__(self, server: Server) -> None:
-        from linkeemem.mcp_adapter import create_server, streamable_http_app
+        from linkeemem.mcp_adapter import create_mcp_server, streamable_http_app
 
-        sdk = create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool)
+        sdk = create_mcp_server(server, instructions=INSTRUCTIONS)
         self._app = streamable_http_app(sdk, MAX_BODY, [])
         self._ready = threading.Event()
         self._error: BaseException | None = None

@@ -6,6 +6,7 @@ import json
 import math
 from typing import Any
 
+from linkeemem import identity
 from linkeemem.auth import (
     _profile_name,
     can_forget,
@@ -411,8 +412,9 @@ class Server:
                 result: Any = {
                     "protocolVersion": params.get("protocolVersion", "2025-06-18"),
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "linkeemem", "version": "0.1.0"},
-                    "instructions": INSTRUCTIONS,
+                    # 和正式入口一样，报出这个实例的名字和域的身份。
+                    "serverInfo": {"name": identity.server_name(), "version": "0.1.0"},
+                    "instructions": identity.instructions(INSTRUCTIONS),
                 }
             elif method == "ping":
                 result = {}
@@ -906,7 +908,7 @@ def _material_text(name: str, arguments: dict[str, Any]) -> str:
 
 def main() -> None:
     from linkeemem.local_console import start as start_local_console
-    from linkeemem.mcp_adapter import create_server, run_stdio
+    from linkeemem.mcp_adapter import create_mcp_server, run_stdio
 
     prepare_environment()
     server = build_app()
@@ -914,7 +916,7 @@ def main() -> None:
     try:
         # stdout 留给 JSON-RPC，页面地址和令牌文件都打到 stderr。
         console = start_local_console(server)
-        run_stdio(create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool))
+        run_stdio(create_mcp_server(server, instructions=INSTRUCTIONS))
     finally:
         server.evolution.close()
         if console is not None:
