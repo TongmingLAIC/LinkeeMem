@@ -196,6 +196,18 @@ Document, table and graph tools need `operation_begin` first; pass the returned 
 - **WorkBuddy**: open "Connectors → Custom connector → Configure MCP" and add the `linkeemem` section to the `mcpServers` of `%USERPROFILE%\.workbuddy\mcp.json`. Save, quit and restart completely, then click "Trust" in the list. The file is `mcp.json`, not `.mcp.json`.
 - **OpenClaw, DSH, Codex**: paste the same section into each one's own MCP configuration. Agents on the same machine point at the same start script.
 
+### Several memory domains in one agent
+
+One agent can connect to several LinkeeMem instances at once, for example a personal domain and an enterprise domain. Each instance holds its own memory, and the tool names are the same. Every instance therefore states its domain in the three places the model reads: the handshake instructions (what the domain is called and what it holds), a tag at the start of every tool description (for example "【个人域】"), and a `domain` field at the front of every tool result. The agent uses these to tell which set of tools reaches which memory.
+
+| Setting | Default | Where it shows |
+| --- | --- | --- |
+| `LINKEE_DOMAIN_NAME` | “个人域” without a team public key, “企业域” with one | The tag and the `domain` field |
+| `LINKEE_DOMAIN_DESCRIPTION` | “个人生活，例如健康、家人、爱好、个人偏好，以及和工作无关的个人安排” for a personal instance; “工作相关的内容，例如工作任务、日程和出差、会议、项目、客户、同事、团队决定和企业资料” for an enterprise instance | The handshake instructions: one sentence on what this domain holds, which is how the model decides where a piece of content belongs |
+| `LINKEE_SERVER_NAME` | `linkeemem` for a personal instance, `linkeemem-enterprise` for an enterprise instance | The server name reported in the handshake |
+
+The names a client gives the two connections stay the client's decision, and tool names do not change. When two instances run in the same mode (two personal libraries, say), give each its own `LINKEE_DOMAIN_NAME`. Only when several instances are connected does the handshake ask the model to route by ownership and to ask the user when unsure; an agent connected to a single instance works as before.
+
 Memory can be read and written without any model or embedding configuration. For vector recall see [Recall](#recall).
 
 <a id="recall"></a>
