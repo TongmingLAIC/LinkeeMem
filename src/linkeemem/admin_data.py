@@ -13,12 +13,16 @@ from linkeemem.engine.capabilities.memory.search_text import content_key, index_
 from linkeemem.paths import product_root
 
 
+def library_root() -> Path:
+    """所有库的根目录。每个库的索引在 storage/<库>/ 下，原始资料在 data/profiles/<库>/ 下。"""
+    root = os.environ.get("LINKEE_DATA_ROOT", "").strip()
+    return Path(root).expanduser() if root else product_root() / "data" / "memory"
+
+
 def memory_database(workspace: str) -> Path:
     if not _profile_name(workspace):
         raise ValueError("团队名不正确")
-    root = os.environ.get("LINKEE_DATA_ROOT", "").strip()
-    base = Path(root).expanduser() if root else product_root() / "data" / "memory"
-    return base / "storage" / workspace / "memory.db"
+    return library_root() / "storage" / workspace / "memory.db"
 
 
 def list_experiences(workspace: str) -> list[dict[str, Any]]:
@@ -138,6 +142,9 @@ def reject_experience(workspace: str, item_id: str) -> dict[str, Any]:
     return {"id": item_id, "status": "rejected", "recordStatus": "archived"}
 
 
+SORTS = {"created": "created_at DESC", "updated": "updated_at DESC", "recall": "recalls DESC, created_at DESC"}
+
+
 def list_memories(
     workspace: str,
     limit: int = 200,
@@ -147,8 +154,12 @@ def list_memories(
     person: str = "",
     layer: str = "",
     state: str = "active",
+    since: float | None = None,
+    until: float | None = None,
+    sort: str = "created",
 ) -> list[dict[str, Any]]:
-    """团队库里的记忆。state 取 active、archived 或 all。"""
+    """团队库里的记忆。state 取 active、archived 或 all；since、until 按创建时间（Unix 秒）筛；
+    sort 取 created、updated 或 recall，认不出的按 created。"""
     database = memory_database(workspace)
     if not database.exists():
         return []
@@ -170,22 +181,33 @@ def list_memories(
         if layer.strip():
             clauses.append(f"{_layer_expr(columns)} = ?")
             params.append(layer.strip())
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("created_at <= ?")
+            params.append(until)
         if query.strip():
             clauses.append("content LIKE ? ESCAPE '\\'")
             params.append("%" + _like(query.strip()) + "%")
         where = " AND ".join(clauses) if clauses else "1 = 1"
         recall_expr = "COALESCE(recall_count, 0)" if "recall_count" in columns else "0"
         last_expr = "last_recalled_at" if "last_recalled_at" in columns else "NULL"
+        updated_expr = "updated_at" if "updated_at" in columns else "created_at"
+        order = SORTS.get(sort, SORTS["created"])
+        if sort == "recall" and "recall_count" not in columns:
+            order = SORTS["created"]
         rows = connection.execute(
             f"""
             SELECT id, kind, content, metadata, created_at, status,
                    {_person_expr(columns)} AS person_name,
                    {_layer_expr(columns)} AS layer_name,
                    {recall_expr} AS recalls,
-                   {last_expr} AS last_recall
+                   {last_expr} AS last_recall,
+                   {updated_expr} AS updated
             FROM memory_v2
             WHERE {where}
-            ORDER BY created_at DESC
+            ORDER BY {order}
             LIMIT ?
             """,
             (*params, max(1, min(int(limit), 1000))),
@@ -193,7 +215,7 @@ def list_memories(
     finally:
         connection.close()
     items = []
-    for item_id, item_kind, content, raw_meta, created_at, row_status, person_name, layer_name, recalls, last_recall in rows:
+    for item_id, item_kind, content, raw_meta, created_at, row_status, person_name, layer_name, recalls, last_recall, updated in rows:
         metadata = _object(raw_meta)
         items.append(
             {
@@ -207,6 +229,8 @@ def list_memories(
                 "supersedes": str(metadata.get("supersedes") or ""),
                 "excerpt": str(content or "").replace("\n", " ")[:240],
                 "createdAt": created_at,
+                "occurredAt": str(metadata.get("occurredAt") or ""),
+                "updatedAt": updated,
                 "recallCount": int(recalls or 0),
                 "lastRecalledAt": last_recall,
             }
@@ -223,13 +247,18 @@ def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
         "layer": row["layer"],
         "person": str(metadata.get("person") or metadata.get("agent") or row["person"] or ""),
         "agent": str(metadata.get("agent") or ""),
+        "scope": row["scope"],
         "status": str(metadata.get("status") or ""),
         "recordStatus": row["status"],
         "supersedes": str(metadata.get("supersedes") or ""),
+        "replacedBy": row["replaced_by"],
         "content": row["content"],
         "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+        "occurredAt": str(metadata.get("occurredAt") or ""),
         "recallCount": row["recall_count"],
         "lastRecalledAt": row["last_recalled_at"],
+        "hasVector": row["has_vector"],
     }
 
 
@@ -284,17 +313,34 @@ def _load(workspace: str, item_id: str) -> dict[str, Any]:
         columns = _columns(connection)
         recall_expr = "COALESCE(recall_count, 0)" if "recall_count" in columns else "0"
         last_expr = "last_recalled_at" if "last_recalled_at" in columns else "NULL"
+        # 旧库和测试里手建的表可能没有这几列，缺的按空值取。
+        scope_expr = "scope" if "scope" in columns else "NULL"
+        updated_expr = "updated_at" if "updated_at" in columns else "created_at"
         row = connection.execute(
             f"""
             SELECT id, kind, status, content, metadata, created_at,
                    {_person_expr(columns)} AS person_name,
                    {_layer_expr(columns)} AS layer_name,
                    {recall_expr} AS recalls,
-                   {last_expr} AS last_recall
+                   {last_expr} AS last_recall,
+                   {scope_expr} AS scope_name,
+                   {updated_expr} AS updated
             FROM memory_v2 WHERE id = ?
             """,
             (item_id,),
         ).fetchone()
+        replaced_by = ""
+        if row is not None:
+            successor = connection.execute(
+                "SELECT id FROM memory_v2 WHERE status = 'active' AND json_extract(metadata, '$.supersedes') = ? LIMIT 1",
+                (row[0],),
+            ).fetchone()
+            replaced_by = str(successor[0]) if successor else ""
+        has_vector = bool(
+            row is not None
+            and _has_table(connection, "memory_vec")
+            and connection.execute("SELECT 1 FROM memory_vec WHERE id = ?", (row[0],)).fetchone()
+        )
     finally:
         connection.close()
     if not row:
@@ -310,6 +356,10 @@ def _load(workspace: str, item_id: str) -> dict[str, Any]:
         "layer": str(row[7] or "member"),
         "recall_count": int(row[8] or 0),
         "last_recalled_at": row[9],
+        "scope": str(row[10] or ""),
+        "updated_at": row[11],
+        "replaced_by": replaced_by,
+        "has_vector": has_vector,
     }
 
 

@@ -158,7 +158,7 @@ The generated `integrations/mcp.json` contains absolute paths of this machine. W
 
 ### Start
 
-The local stdio MCP server is started by the MCP client according to the configuration above and communicates over standard input and output; it does not need to be run by hand. When started manually in a terminal, the process waits for protocol messages and opens no web page:
+The local stdio MCP server is started by the MCP client according to the configuration above and communicates over standard input and output; it does not need to be run by hand. On start it also opens a built-in page that listens on this machine only, by default at `http://127.0.0.1:8766/`; the address is in the start-up log. When started manually in a terminal, the process waits for protocol messages:
 
 ```bash
 uv run --locked python scripts/run_mcp.py
@@ -170,7 +170,20 @@ The HTTP server is started from the project directory:
 uv run --locked python scripts/run_http.py
 ```
 
-The default MCP address is `http://127.0.0.1:8765/mcp`. It is an MCP endpoint, not a web admin console. A token is generated on first start; see [Cloud and teams](#cloud) for authentication. Press `Ctrl+C` to stop the service.
+The default MCP address is `http://127.0.0.1:8765/mcp`; that is the MCP endpoint. Opening `http://127.0.0.1:8765/` in a browser shows the built-in page. A token is generated on first start; see [Cloud and teams](#cloud) for authentication. Press `Ctrl+C` to stop the service.
+
+### Built-in page
+
+Both entries come with a page that needs no build step and shows what a library contains: memories by type, layer, person and time, plus shortcuts, the knowledge base, tables, the graph and skills. Paste the token once after opening it; the token stays in that tab only. In personal mode use the shared token; in team mode use the admin token and pick a library.
+
+| Entry | Page address |
+|---|---|
+| HTTP entry | `http://127.0.0.1:8765/` |
+| Local stdio | `http://127.0.0.1:8766/`, trying the next 10 ports when it is taken |
+
+When several agent clients each start a stdio process, they all open the same data, and only one process has to serve the page: the first one serves, the others reuse its address, and another process takes over when the one serving exits. The listener a stdio process opens offers only the page and the `/admin` endpoints (guarded by the shared token; editing, archiving, restoring and deleting from the page is what they are for), not `/mcp`. Set `LINKEE_LOCAL_CONSOLE=0` to turn it off and `LINKEE_LOCAL_CONSOLE_PORT` to change the first port.
+
+On the page you can edit, archive and restore memories; permanent deletion is offered in personal mode only. In team mode, change the sedimentation timing from the admin platform.
 
 <a id="connect"></a>
 
@@ -256,7 +269,9 @@ mem.example.com {
 
 If browsers call the service from other sites, add those origins to `LINKEE_HTTP_ALLOWED_ORIGINS`, separated by commas. `localhost`, `127.0.0.1` and `::1` are allowed by default; local clients that send no Origin are not affected. Agents that support remote MCP use the section in `integrations/mcp.remote.example.json`, with the server's HTTPS address and the token the server actually uses. Keep the token in each developer's own MCP configuration and out of the repository. An agent that only accepts a local start command can run a small forwarder that bridges stdio to this HTTPS address.
 
-This single token is the normal MCP access, for local stdio and cloud HTTP alike. **Team management is an enterprise add-on**: when memories must be isolated per person and per team, also set `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN`. From then on the cloud `/mcp` endpoint accepts only tokens issued by the admin platform, and `/admin` is reserved for that platform, so do not expose it on a public host name. Local stdio ignores both settings. The admin platform is the separate [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) repository; teams, members, token issuance and pending experiences are managed there, see its README.
+This single token is the normal MCP access, for local stdio and cloud HTTP alike. **Team management is an enterprise add-on**: when memories must be isolated per person and per team, also set `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN`. From then on the cloud `/mcp` endpoint accepts only tokens issued by the admin platform, and `/admin` accepts only the admin token, so do not expose it on a public host name. Local stdio ignores both settings. The admin platform is the separate [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) repository; teams, members, token issuance and pending experiences are managed there, see its README.
+
+`/admin` also carries a set of read-only summary endpoints, present in both modes and used by the built-in page and by the admin platform: `overview`, `memories`, `memory`, `shortcuts`, `kb`, `db`, `graph`, `skills`, `evolution`, `libraries` and `dream`. They read each library's files on disk directly, bypass the MCP tools and write nothing.
 
 The cloud HTTP entry does not offer the tools that read server paths; calling one is rejected with a hint to import the text instead. These 15 tools are in the list on local stdio and absent on cloud HTTP: `kb_add_file`, `kb_add_path`, `kb_delete_file`, `raw_file_read`, `db_import_path`, `db_update_path`, `db_delete_path`, `build_start`, `build_export`, `graph_replace_source`, `graph_forget_source`, `graph_build_lineage`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`. Write file contents with the text tools instead, for example `kb_add_text`, `db_import_records`, `graph_upsert_triples`.
 

@@ -1,6 +1,7 @@
-"""把同一套 MCP 工具暴露成 Streamable HTTP。"""
+"""把同一套 MCP 工具暴露成 Streamable HTTP，另外带上内置页面和只读的管理接口。"""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -27,6 +28,19 @@ _HEADER_NAMES = {
     "mcp-session-id": "Mcp-Session-Id",
     "www-authenticate": "WWW-Authenticate",
 }
+CONSOLE_DIR = Path(__file__).resolve().parent / "console"
+# 页面只有这四个地址，按名字取文件，不按路径拼。
+CONSOLE_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/console": ("index.html", "text/html; charset=utf-8"),
+    "/console/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/console/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+# 页面不带任何数据，脚本和样式都只从本站加载；数据由页面带着令牌去 /admin 取。
+CONSOLE_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 
 
 @dataclass
@@ -42,10 +56,16 @@ class HttpTransport:
     token: str
     allowed_origins: set[str] = field(default_factory=set)
     gate: AccessGate | None = None
-    _bridge: "_ProtocolBridge" = field(init=False, repr=False)
+    # stdio 进程顺带开的本机监听只给页面用，不提供 /mcp。
+    allow_mcp: bool = True
+    console_dir: Path = CONSOLE_DIR
+    _bridge: "_ProtocolBridge | None" = field(init=False, repr=False)
+    instance: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._bridge = _ProtocolBridge(self.server)
+        self.console_dir = Path(self.console_dir)
+        self._bridge = _ProtocolBridge(self.server) if self.allow_mcp else None
+        self.instance = instance_id(self.server.profile, self.gate is not None)
 
     def handle(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> HttpResponse:
         header_map = {str(key).lower(): value for key, value in headers.items()}
@@ -53,9 +73,13 @@ class HttpTransport:
         route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
-            return self._json(200, {"ok": True}, origin)
+            return self._json(200, {"ok": True, "instance": self.instance}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
+        if route == "/mcp" and not self.allow_mcp:
+            return self._json(404, {"error": "not found"}, origin)
+        if route in CONSOLE_FILES:
+            return self._console(method, route)
         if route != "/mcp":
             return self._json(404, {"error": "not found"}, origin)
         if origin and not self._origin_allowed(origin):
@@ -147,6 +171,8 @@ class HttpTransport:
         query: dict[str, list[str]] | None = None,
     ) -> HttpResponse:
         personal = self.gate is None
+        # 沉淀时机是整个进程的设置。个人模式下持有共享令牌的人本来就能通过 dream_configure 改它，
+        # 所以 /admin/dream 在个人模式也开着；团队模式下只有平台管理令牌能改。
         if personal and route in {
             "/admin/policy",
             "/admin/grants",
@@ -156,13 +182,22 @@ class HttpTransport:
             "/admin/experiences/approve",
             "/admin/experiences/update",
             "/admin/experiences/reject",
-            "/admin/dream",
         }:
             return self._json(404, {"error": "not found"}, origin)
         if not self._admin_ok(headers.get("authorization", "")):
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
+        from linkeemem import admin_views
+
+        if route in admin_views.ROUTES:
+            # 只读的汇总接口，两种模式都有。
+            if method != "GET":
+                return self._json(405, {"error": "method not allowed"}, origin)
+            try:
+                return self._json(200, admin_views.read(self.server, route, self._workspace(query), query, not personal), origin)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
         if route == "/admin/status" and method == "GET":
             return self._json(
                 200,
@@ -205,6 +240,9 @@ class HttpTransport:
                     person=_query_text(query, "person"),
                     layer=_query_text(query, "layer"),
                     state=_query_text(query, "state") or "active",
+                    since=_number(query, "since"),
+                    until=_number(query, "until"),
+                    sort=_query_text(query, "sort"),
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
@@ -377,6 +415,47 @@ class HttpTransport:
         extra["Content-Type"] = "application/json; charset=utf-8"
         return HttpResponse(status, extra, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
+    def _console(self, method: str, route: str) -> HttpResponse:
+        """内置页面。静态文件里没有数据，每次请求都重新读，改了文件不用重启。"""
+        if method != "GET":
+            return self._json(405, {"error": "method not allowed"}, "")
+        name, content_type = CONSOLE_FILES[route]
+        try:
+            body = (self.console_dir / name).read_bytes()
+        except OSError:
+            print(f"LinkeeMem: 内置页面的文件读不到：{self.console_dir / name}", file=sys.stderr)
+            return self._json(404, {"error": "console not found"}, "")
+        return HttpResponse(
+            200,
+            {
+                "Content-Type": content_type,
+                "Cache-Control": "no-cache",
+                "Content-Security-Policy": CONSOLE_POLICY,
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            },
+            body,
+        )
+
+
+def instance_id(profile: str, team_mode: bool) -> str:
+    """哪个进程在为哪一份数据提供页面。数据目录、库名、模式都相同的进程算同一个实例。
+
+    同一个数据目录会同时被几个进程打开（每个智能体客户端各起一个 stdio 进程），它们可以共用一个页面。
+    这里只放哈希，不把路径带到接口上。
+    """
+    root = os.environ.get("LINKEE_DATA_ROOT", "").strip()
+    material = json.dumps(
+        [
+            str(Path(root).expanduser().resolve()) if root else str(product_root() / "data" / "memory"),
+            profile,
+            os.environ.get("SKILL_EVOLUTION_DATA_DIR", "").strip(),
+            bool(team_mode),
+        ],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
 def media_type(value: str) -> str:
     return value.split(";", 1)[0].strip().lower()
 
@@ -387,6 +466,20 @@ def accept_types(value: str) -> set[str]:
 
 def _query_text(query: dict[str, list[str]] | None, key: str) -> str:
     return str((query or {}).get(key, [""])[0]).strip()
+
+
+def _number(query: dict[str, list[str]] | None, key: str) -> float | None:
+    """查询串里的一个数字；没传就是 None，传了但不是数字就报错。"""
+    raw = _query_text(query, key)
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} 要是数字") from exc
+    if value != value or value in {float("inf"), float("-inf")}:
+        raise ValueError(f"{key} 要是数字")
+    return value
 
 
 def _json_object(body: bytes) -> dict[str, Any] | None:

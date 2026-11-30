@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -13,9 +14,16 @@ from linkeemem.server import build_app
 
 
 class LinKeeHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # Windows 上 SO_REUSEADDR 不拦重复绑定：两个进程能同时"成功"监听同一个端口，请求被随意分给其中一个。
+    # 那里改用独占绑定，端口被占就直接报错。别的系统上 SO_REUSEADDR 只管 TIME_WAIT，照旧开着。
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
     transport: HttpTransport
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -26,6 +34,10 @@ class Handler(BaseHTTPRequestHandler):
         self._serve()
 
     def do_POST(self) -> None:
+        self._serve()
+
+    def do_PUT(self) -> None:
+        # 管理平台对齐授权和吊销记录用的是 PUT /admin/policy。以前没有这个方法，标准库会直接回 501。
         self._serve()
 
     def do_DELETE(self) -> None:
@@ -65,14 +77,26 @@ class Handler(BaseHTTPRequestHandler):
         print(f"LinkeeMem: {self.address_string()} {fmt % args}", file=sys.stderr)
 
 
+def open_server(transport: HttpTransport, host: str, port: int) -> LinKeeHTTPServer:
+    """建好监听，不进入服务循环。端口被占用时抛 OSError，由调用方决定怎么办。"""
+    httpd = LinKeeHTTPServer((host, port), Handler)
+    httpd.transport = transport
+    return httpd
+
+
+def page_url(host: str, port: int) -> str:
+    shown = "127.0.0.1" if host in {"0.0.0.0", ""} else f"[{host}]" if ":" in host else host
+    return f"http://{shown}:{port}/"
+
+
 def serve(transport: HttpTransport, host: str, port: int) -> None:
     try:
-        httpd = LinKeeHTTPServer((host, port), Handler)
+        httpd = open_server(transport, host, port)
     except OSError as exc:
         print(f"LinkeeMem: 无法监听 {host}:{port}：{exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    httpd.transport = transport
     print(f"LinkeeMem HTTP 正在监听 http://{host}:{port}/mcp", file=sys.stderr)
+    print(f"LinkeeMem: 内置页面 {page_url(host, port)}（打开后粘贴令牌）", file=sys.stderr)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
