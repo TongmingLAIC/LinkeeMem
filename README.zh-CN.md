@@ -158,7 +158,7 @@ uv run --locked python scripts/render_mcp_config.py
 
 ### 启动
 
-本地 stdio MCP 由 MCP 客户端按上面的配置启动，通过标准输入输出通信，不需要手动运行。在终端里手动执行时，进程会等待协议消息，不会打开网页：
+本地 stdio MCP 由 MCP 客户端按上面的配置启动，通过标准输入输出通信，不需要手动运行。进程启动后会顺带打开一个只监听本机的内置页面，默认在 `http://127.0.0.1:8766/`，地址写在启动日志里。在终端里手动执行时，进程会等待协议消息：
 
 ```bash
 uv run --locked python scripts/run_mcp.py
@@ -170,7 +170,20 @@ HTTP 服务在项目目录直接启动：
 uv run --locked python scripts/run_http.py
 ```
 
-默认 MCP 地址是 `http://127.0.0.1:8765/mcp`。这是 MCP 接口，不是网页管理界面。首次启动会自动生成令牌，认证方式见[云端与团队](#cloud)。按 `Ctrl+C` 停止服务。
+默认 MCP 地址是 `http://127.0.0.1:8765/mcp`，这是 MCP 接口。浏览器打开 `http://127.0.0.1:8765/` 是内置页面。首次启动会自动生成令牌，认证方式见[云端与团队](#cloud)。按 `Ctrl+C` 停止服务。
+
+### 内置页面
+
+两个入口都带一个不需要构建的页面，用来看一个库里都有什么：记忆按类型、层、成员和时间的分布，以及常用语、知识库、数据表、图谱和技能。打开后粘贴一次令牌，令牌只留在当前标签页里。个人模式填共享令牌；团队模式填管理令牌，再选库。
+
+| 入口 | 页面地址 |
+|---|---|
+| HTTP 入口 | `http://127.0.0.1:8765/` |
+| 本地 stdio | `http://127.0.0.1:8766/`，被占用时依次往后试 10 个端口 |
+
+几个智能体客户端各起一个 stdio 进程时，它们打开的是同一份数据，页面只需要一个进程来提供：第一个进程提供，其余的直接用它的地址；提供页面的进程退出后，别的进程会接管。stdio 进程开的监听只有页面和 `/admin` 接口（用共享令牌，页面上改正文、归档、恢复、删除靠的就是它），不提供 `/mcp`。设 `LINKEE_LOCAL_CONSOLE=0` 可以关掉，起始端口用 `LINKEE_LOCAL_CONSOLE_PORT` 改。
+
+页面上可以改正文、归档和恢复记忆，彻底删除只在个人模式提供。团队模式下的沉淀时机到管理平台修改。
 
 <a id="connect"></a>
 
@@ -256,7 +269,9 @@ mem.example.com {
 
 如果浏览器会从别的站点调用，把该站点的 Origin 放进 `LINKEE_HTTP_ALLOWED_ORIGINS`，多个值用逗号分开。`localhost`、`127.0.0.1` 和 `::1` 默认允许，没有 Origin 的本地客户端不受这项限制。支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，令牌换成服务器实际使用的令牌。令牌放在每个开发者自己的 MCP 配置里，不要写进仓库。只接受本地启动命令的智能体，可以在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。
 
-上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作，详见它的 README。
+上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只接受管理令牌，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作，详见它的 README。
+
+`/admin` 下还有一组只读的汇总接口，两种模式都有，内置页面和管理平台都用它们：`overview`、`memories`、`memory`、`shortcuts`、`kb`、`db`、`graph`、`skills`、`evolution`、`libraries` 和 `dream`。它们直接读各个库的落盘文件，不经过 MCP 工具，也不写任何东西。
 
 云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
 
