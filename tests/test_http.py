@@ -219,6 +219,41 @@ class HttpServerTests(unittest.TestCase):
                 httpd.server_close()
                 thread.join(timeout=5)
 
+    def test_socket_accepts_put(self):
+        # 管理平台对齐授权和吊销记录用的是 PUT /admin/policy。以前没有这个方法，标准库会直接回 501。
+        seen = []
+
+        class Recorder:
+            def handle(self, method, path, headers, body):
+                seen.append((method, path))
+                return HttpResponse(200, {"Content-Type": "application/json"}, b"{}")
+
+        httpd = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
+        httpd.transport = Recorder()
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+            connection.request("PUT", "/admin/policy", body=b"{}", headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            response.read()
+            connection.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(seen, [("PUT", "/admin/policy")])
+
+    def test_a_second_listener_cannot_share_the_port(self):
+        # Windows 上带 SO_REUSEADDR 时第二个进程能"成功"绑到同一个端口，请求被随意分给其中一个。
+        first = LinKeeHTTPServer(("127.0.0.1", 0), Handler)
+        try:
+            with self.assertRaises(OSError):
+                LinKeeHTTPServer(first.server_address, Handler)
+        finally:
+            first.server_close()
+
     def test_socket_keeps_the_query_string(self):
         seen = []
 
