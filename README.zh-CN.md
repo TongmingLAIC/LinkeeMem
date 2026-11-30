@@ -23,7 +23,7 @@
 这份记忆包括记忆条目、文档、表格、图谱，以及从任务里收出来的经验。经验正文仍是 SKILL.md，评测通过前以待评测状态存在。换一个智能体，不用把背景再讲一遍。
 
 - **一份记忆，多处接入。** 本地 stdio 和云端 HTTP 两种入口使用同一份数据和同一套记忆工具，读取服务器路径的少数工具只在本地 stdio 提供（见[云端与团队](#cloud)）。同一台机器上的智能体共用一个项目目录，同一个团队的智能体共用一台服务器。
-- **不配模型也能用。** 记忆条目、文档、表格、图谱的写入和检索都不需要模型。配上模型后，服务在空闲时把对话收成经验、从新写入的资料里抽出事实。
+- **不配模型也能用。** 记忆条目、文档、表格、图谱的写入和检索都不需要模型。配上模型后，服务在空闲时把对话收成经验、从新写入的资料里抽出事实。进这一步的是用正文和记录写入的资料；从本机文件上传的只留上传记录，见[云端与团队](#cloud)。
 - **记忆转化成经验。** 一段多步骤任务的对话可以沉淀为可复用的经验，评测通过后成为技能。这部分能力由中兴提供，见[致谢](#acknowledgements)。
 
 <a id="architecture"></a>
@@ -259,6 +259,8 @@ mem.example.com {
 上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只给管理平台调用，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作，详见它的 README。
 
 云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
+
+用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。
 
 <a id="operations"></a>
 

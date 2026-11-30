@@ -23,7 +23,7 @@
 The memory holds memory entries, documents, tables, a knowledge graph, and experiences distilled from tasks. An experience is still a SKILL.md and stays pending until it passes evaluation. Switching to another agent does not require explaining the background again.
 
 - **One memory, several entry points.** Local stdio and cloud HTTP expose the same data and the same memory tools; the few tools that read server paths exist only on local stdio (see [Cloud and teams](#cloud)). Agents on one machine share one project directory; agents of one team share one server.
-- **Works without a model.** Writing to and searching memory entries, documents, tables and the graph needs no model. Once a model is configured, the service turns conversations into experiences and extracts facts from newly written material while it is idle.
+- **Works without a model.** Writing to and searching memory entries, documents, tables and the graph needs no model. Once a model is configured, the service turns conversations into experiences and extracts facts from newly written material while it is idle. Only material written as text or records takes that step; files uploaded from your machine leave an upload record, see [Cloud and teams](#cloud).
 - **From memory to experience.** The conversation of a multi-step task can settle into a reusable experience and, once evaluated, become a skill. This capability was contributed by ZTE; see [Acknowledgements](#acknowledgements).
 
 <a id="architecture"></a>
@@ -259,6 +259,8 @@ If browsers call the service from other sites, add those origins to `LINKEE_HTTP
 This single token is the normal MCP access, for local stdio and cloud HTTP alike. **Team management is an enterprise add-on**: when memories must be isolated per person and per team, also set `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN`. From then on the cloud `/mcp` endpoint accepts only tokens issued by the admin platform, and `/admin` is reserved for that platform, so do not expose it on a public host name. Local stdio ignores both settings. The admin platform is the separate [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) repository; teams, members, token issuance and pending experiences are managed there, see its README.
 
 The cloud HTTP entry does not offer the tools that read server paths; calling one is rejected with a hint to import the text instead. These 15 tools are in the list on local stdio and absent on cloud HTTP: `kb_add_file`, `kb_add_path`, `kb_delete_file`, `raw_file_read`, `db_import_path`, `db_update_path`, `db_delete_path`, `build_start`, `build_export`, `graph_replace_source`, `graph_forget_source`, `graph_build_lineage`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`. Write file contents with the text tools instead, for example `kb_add_text`, `db_import_records`, `graph_upsert_triples`.
+
+When these tools upload a file from your machine, its absolute path stays in the upload records: the ledger, the receipts, the audit log, and the source file of every row and every indexed chunk, which is how updates and deletes find the file again. The path does not enter sedimentation, and `kb_search` results carry only the in-library relative path or the file name.
 
 <a id="operations"></a>
 
