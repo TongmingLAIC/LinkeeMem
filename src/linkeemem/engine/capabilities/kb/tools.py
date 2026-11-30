@@ -13,6 +13,7 @@ dispatches tool_use blocks to `registry.get(name).handler(**input)`.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from dataclasses import replace
 
@@ -22,6 +23,30 @@ from linkeemem.engine.core.logging import current_context, bind_context
 from linkeemem.engine.core.recovery import recovery_summary
 
 from .service import KBService
+
+
+def _shown(value: Any) -> Any:
+    """库外的文件在上传时没复制进库，索引里拿它的绝对路径当文档编号；交给智能体时只留文件名。"""
+    text = str(value or "")
+    return Path(text).name if Path(text).is_absolute() else value
+
+
+def _without_local_path(chunk: dict[str, Any]) -> dict[str, Any]:
+    """搜索结果交给智能体时不带本机路径。
+
+    source_file 只留在库里的索引上，更新和删除靠它认文件；这里不改库，只改交给出去的那一份。
+    """
+    shown = dict(chunk)
+    metadata = shown.get("metadata")
+    if isinstance(metadata, dict):
+        shown["metadata"] = {
+            key: _shown(value) if key == "source" else value
+            for key, value in metadata.items()
+            if key != "source_file"
+        }
+    if "source" in shown:
+        shown["source"] = _shown(shown["source"])
+    return shown
 
 
 def build_kb_tools(kb: KBService) -> list[ToolSpec]:
@@ -42,7 +67,7 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
         return {
             "query": query,
             "top_k": top_k,
-            "results": chunks,
+            "results": [_without_local_path(chunk) if isinstance(chunk, dict) else chunk for chunk in chunks],
             "count": len(chunks),
             "total_count": None,
             "truncated": len(chunks) >= top_k,
