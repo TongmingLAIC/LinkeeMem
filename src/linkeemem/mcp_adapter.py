@@ -70,6 +70,23 @@ def create_server(
     return Server(name, version=version, instructions=instructions, on_list_tools=list_tools, on_call_tool=invoke)
 
 
+def create_mcp_server(server: Any, *, instructions: str) -> Server:
+    """stdio 和 HTTP 两个入口共用：给这个实例带上域的身份，再交给官方 SDK。
+
+    工具名不动，客户端给工具加的前缀也就不变；变的是模型看得到的三处：握手说明、每个工具的描述、
+    每个工具的返回。同时接入个人域和企业域的智能体靠它们分辨哪一套工具通向哪一份记忆。
+    """
+    from linkeemem import identity
+
+    return create_server(
+        identity.server_name(),
+        "0.1.0",
+        identity.instructions(instructions),
+        lambda: identity.tagged_tools(server.tool_definitions()),
+        lambda name, arguments, caller="agent": identity.tagged_result(server.call_tool(name, arguments, caller)),
+    )
+
+
 def streamable_http_app(server: Server, max_body_size: int, routes: list[Route]) -> Starlette:
     return server.streamable_http_app(
         json_response=True,
