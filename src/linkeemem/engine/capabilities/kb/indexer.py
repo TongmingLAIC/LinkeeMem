@@ -299,8 +299,12 @@ def write_manifest_atomic(path: Path, manifest: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
-async def list_documents(data_dir: Path) -> list[dict[str, Any]]:
-    """Shallow listing of everything under the profile's data dir."""
+def document_listing(data_dir: Path) -> list[dict[str, Any]]:
+    """Shallow listing of everything under the profile's data dir.
+
+    Plain filesystem walk with nothing async in it; the admin views call this
+    directly so they do not need an event loop.
+    """
     data_dir = Path(data_dir)
     if not data_dir.is_dir():
         return []
@@ -323,3 +327,8 @@ async def list_documents(data_dir: Path) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+async def list_documents(data_dir: Path) -> list[dict[str, Any]]:
+    """Shallow listing of everything under the profile's data dir."""
+    return document_listing(data_dir)

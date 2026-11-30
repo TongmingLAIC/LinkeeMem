@@ -64,7 +64,11 @@ class HttpTransportTests(unittest.TestCase):
         with tempfile_server() as (transport, _plane):
             health = transport.handle("GET", "/health", {}, b"")
             self.assertEqual(health.status, 200)
-            self.assertEqual(decode(health), {"ok": True})
+            # 不带令牌也能看健康状态和实例编号；实例编号只是个哈希，看不出数据目录。
+            payload = decode(health)
+            self.assertEqual(payload["ok"], True)
+            self.assertEqual(payload["instance"], transport.instance)
+            self.assertRegex(payload["instance"], r"^[0-9a-f]{16}$")
             denied = post(transport, initialize("WorkBuddy"), token="wrong-token-0123456789")
             self.assertEqual(denied.status, 401)
             blocked = post(transport, initialize("WorkBuddy"), origin="https://evil.example")
@@ -212,7 +216,9 @@ class HttpServerTests(unittest.TestCase):
                 connection.request("GET", "/health")
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
-                self.assertEqual(json.loads(response.read()), {"ok": True})
+                payload = json.loads(response.read())
+                self.assertEqual(payload["ok"], True)
+                self.assertEqual(payload["instance"], transport.instance)
                 connection.close()
             finally:
                 httpd.shutdown()
