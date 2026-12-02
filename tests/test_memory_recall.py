@@ -241,5 +241,113 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(missing, 0)
 
 
+class RecallPersonFilterTests(unittest.TestCase):
+    """memory_recall 单独传 person（不传 layer）时必须过滤生效，不返回其他成员记录。"""
+
+    def _make_server(self, root: Path, profile: str = "shared"):
+        from linkeemem.evolution.config import Settings
+        from linkeemem.evolution.llm import ChatClient
+        from linkeemem.evolution.pipeline import EvolutionService
+        from linkeemem.evolution.store import EvolutionStore
+        from linkeemem.memory_port import EnginePlane, SharedMemory
+        from linkeemem.server import Server
+
+        plane = EnginePlane()
+        memory = SharedMemory(plane, profile)
+        settings = Settings(data_dir=root / "evolution", llm_base_url="", llm_api_key="", llm_model="")
+        evolution = EvolutionService(EvolutionStore(root / "evolution"), memory, ChatClient("", "", ""), settings)
+        return Server(evolution, memory, plane, profile)
+
+    def test_personal_mode_recall_filters_by_person_without_layer(self):
+        env_keys = ("LINKEE_DATA_ROOT", "SKILL_EVOLUTION_DATA_DIR", "LINKEE_PROFILE", "LINKEE_MEMORY_EMBEDDING_PROVIDER")
+        prev = {k: os.environ.get(k) for k in env_keys}
+        try:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                root = Path(tmp)
+                os.environ["LINKEE_DATA_ROOT"] = str(root / "memory")
+                os.environ["SKILL_EVOLUTION_DATA_DIR"] = str(root / "evolution")
+                os.environ["LINKEE_PROFILE"] = "shared"
+                os.environ["LINKEE_MEMORY_EMBEDDING_PROVIDER"] = "none"
+                server = self._make_server(root)
+                try:
+                    server.call_tool("memory_save", {"content": "周三下午三点项目评审", "person": "张三", "agent": "WorkBuddy"})
+                    server.call_tool("memory_save", {"content": "周三下午三点客户回访", "person": "李四", "agent": "KeeCo"})
+                    server.call_tool("memory_save", {"content": "周三下午三点团队例会", "person": "team", "layer": "team"})
+
+                    # 不传 layer，只传 person="张三"：绝不能返回李四或团队的记录
+                    only_zhang = server.call_tool("memory_recall", {"query": "周三下午三点", "person": "张三"})
+                    self.assertEqual([h["person"] for h in only_zhang["results"]], ["张三"])
+                    self.assertIn("项目评审", only_zhang["results"][0]["content"])
+
+                    # 传 agent 名到 person 不应误命中 person="张三" 的记录
+                    wrong_person = server.call_tool("memory_recall", {"query": "周三下午三点", "person": "WorkBuddy"})
+                    self.assertEqual(wrong_person["results"], [])
+
+                    # 同时传 layer="team" 和 person="team" 也按交集过滤
+                    only_team = server.call_tool("memory_recall", {"query": "周三下午三点", "layer": "team", "person": "team"})
+                    self.assertEqual(len(only_team["results"]), 1)
+                    self.assertEqual(only_team["results"][0]["layer"], "team")
+                finally:
+                    server.evolution.close()
+        finally:
+            for k, val in prev.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
+    def test_team_mode_recall_person_filter_respects_acl_without_layer(self):
+        from linkeemem.auth import AccessStore, AuthContext, ROLE_SCOPES, current_access, current_auth
+
+        env_keys = ("LINKEE_DATA_ROOT", "SKILL_EVOLUTION_DATA_DIR", "LINKEE_PROFILE", "LINKEE_MEMORY_EMBEDDING_PROVIDER")
+        prev = {k: os.environ.get(k) for k in env_keys}
+        try:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                root = Path(tmp)
+                os.environ["LINKEE_DATA_ROOT"] = str(root / "memory")
+                os.environ["SKILL_EVOLUTION_DATA_DIR"] = str(root / "evolution")
+                os.environ["LINKEE_PROFILE"] = "alpha"
+                os.environ["LINKEE_MEMORY_EMBEDDING_PROVIDER"] = "none"
+                store = AccessStore.open(root / "policy.json")
+                store.grant("alpha", "zhangsan", "lisi")
+                server = self._make_server(root, profile="alpha")
+
+                def as_user(person: str, role: str, tool: str, args: dict):
+                    auth = AuthContext("alpha", person, role, person, ROLE_SCOPES[role], f"jti-{person}")
+                    t_auth = current_auth.set(auth)
+                    t_acc = current_access.set(store)
+                    try:
+                        return server.call_tool(tool, args)
+                    finally:
+                        current_access.reset(t_acc)
+                        current_auth.reset(t_auth)
+
+                try:
+                    as_user("zhangsan", "member", "memory_save", {"content": "周四发布前张三准备清单"})
+                    as_user("lisi", "member", "memory_save", {"content": "周四发布前李四准备文档"})
+                    as_user("wangwu", "member", "memory_save", {"content": "周四发布前王五准备测试"})
+                    as_user("boss", "admin", "memory_save", {"content": "周四发布全员同步", "layer": "team", "person": "team"})
+
+                    # zhangsan 单独传 person="zhangsan"（不传 layer）：只看自己的，不混入已授权的 lisi 和 team
+                    mine = as_user("zhangsan", "member", "memory_recall", {"query": "周四发布", "person": "zhangsan"})
+                    self.assertEqual([h["person"] for h in mine["results"]], ["zhangsan"])
+
+                    # zhangsan 传未授权的 wangwu：返回空，绝不越权
+                    denied = as_user("zhangsan", "member", "memory_recall", {"query": "周四发布", "person": "wangwu"})
+                    self.assertEqual(denied["results"], [])
+
+                    # 管理员单独传 person="lisi"（不传 layer）：只看 lisi
+                    by_admin = as_user("boss", "admin", "memory_recall", {"query": "周四发布", "person": "lisi"})
+                    self.assertEqual([h["person"] for h in by_admin["results"]], ["lisi"])
+                finally:
+                    server.evolution.close()
+        finally:
+            for k, val in prev.items():
+                if val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = val
+
+
 if __name__ == "__main__":
     unittest.main()

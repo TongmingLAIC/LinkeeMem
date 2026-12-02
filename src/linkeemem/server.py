@@ -261,7 +261,10 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "description": "最多返回几条，1 到 100 之间的整数，默认 8。超出范围的会收到范围内，不是数字时用默认值，调用不会因此失败。返回里的 topK 是实际使用的条数，调整过时另带 note 说明。",
                 },
                 "layer": {"type": "string", "enum": ["member", "team"]},
-                "person": {"type": "string"},
+                "person": {
+                    "type": "string",
+                    "description": "可选。只召回该成员的记忆；可单独使用，也可与 layer 组合使用。团队模式下仍受当前令牌权限限制。",
+                },
                 "device": {"type": "string", "description": "可选。只召回来自该设备 ID 的记忆（个人模式兼容旧记录的来源名）。"},
                 "deviceType": {
                     "type": "string",
