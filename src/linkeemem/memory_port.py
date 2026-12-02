@@ -641,8 +641,8 @@ class SharedMemory:
             # Filter in the store so top_k counts only matching memories.
             if layer in LAYERS:
                 arguments["layer"] = layer
-                if layer == "member" and person.strip():
-                    arguments["person"] = person.strip()
+            if person.strip():
+                arguments["person"] = person.strip()
             if wanted_device:
                 arguments["device_id"] = wanted_device
             if wanted_type:
@@ -1020,10 +1020,10 @@ def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _filter_layer(hits: list[dict[str, Any]], *, layer: str | None, person: str) -> list[dict[str, Any]]:
-    if layer not in LAYERS:
-        return hits
-    selected = [hit for hit in hits if hit.get("layer") == layer]
+    selected = hits
+    if layer in LAYERS:
+        selected = [hit for hit in selected if hit.get("layer") == layer]
     who = person.strip()
-    if layer == "member" and who:
-        selected = [hit for hit in selected if hit.get("person") == who or hit.get("agent") == who]
+    if who:
+        selected = [hit for hit in selected if (hit.get("person") or hit.get("agent")) == who]
     return selected
