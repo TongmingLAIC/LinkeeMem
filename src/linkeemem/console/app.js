@@ -25,6 +25,10 @@
   const RANGES = [[0, "全部时间"], [7, "近 7 天"], [30, "近 30 天"], [90, "近 90 天"]];
   const SORTS = [["created", "最新写入"], ["updated", "最近更新"], ["recall", "召回最多"]];
   const LAYERS = [["", "全部"], ["team", "团队共享"], ["member", "个人"]];
+  const DEVICE_TYPES = {
+    phone: "手机", watch: "手表", pc: "电脑", tablet: "平板",
+    speaker: "音箱", car: "车机", server: "服务端", unknown: "设备",
+  };
   const PROVIDERS = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
   const SCOPES = { profile: "本库", global: "所有库", session: "会话" };
   const DREAM_FIELDS = [
@@ -41,7 +45,7 @@
     workspace: "",
     section: "overview",
     counts: null,
-    filters: { kind: "", layer: "", person: "", state: "active", range: 0, sort: "created", q: "", applied: "" },
+    filters: { kind: "", layer: "", person: "", device: "", state: "active", range: 0, sort: "created", q: "", applied: "" },
     open: "",
     editing: false,
     draft: "",
@@ -413,6 +417,16 @@
             h("div", { class: "panel-body" },
               h("div", { class: "chips" }, chip("待评测", experiences.pending, toMemories({ kind: "experience" })), chip("已通过", experiences.approved, toMemories({ kind: "experience" })), chip("已驳回", experiences.rejected, toMemories({ kind: "experience" }))),
               share("已建向量的有效记忆", memories.vectors.built, memories.vectors.total)))),
+        h("section", { class: "panel" }, panelHead("接入设备", "按最近活跃排序，点设备筛选它写入的记忆"),
+          (data.devices && data.devices.length)
+            ? h("ul", { class: "rows" }, data.devices.slice(0, 20).map((device) => h("li", { class: "is-link", onclick: toMemories({ device: device.id }) },
+              h("span", { class: "chips" },
+                tag(DEVICE_TYPES[device.type] || device.type || "设备", "tag-cyan"),
+                device.verified ? tag("令牌绑定", "tag-green") : null),
+              h("span", { text: device.name || device.id }),
+              h("span", { class: "grow meta", text: [device.owner ? `归属 ${device.owner}` : "", device.agents && device.agents.length ? device.agents.join(" / ") : ""].filter(Boolean).join(" · ") }),
+              h("span", { class: "meta", text: `${device.memoryCount || 0} 条 · 最近 ${relTime(device.lastSeenAt)}` }))))
+            : h("p", { class: "empty", text: "还没有记录到接入设备" })),
         h("section", { class: "panel" }, panelHead("其他维度", "这个库里除了记忆正文以外的东西"),
           h("div", { class: "panel-body" }, h("div", { class: "chips" },
             chip("常用语", counts.shortcuts, () => go("shortcuts")),
@@ -431,8 +445,8 @@
     const since = filters.range ? Math.floor(Date.now() / 1000) - filters.range * DAY : "";
     load(view, ticket, [
       api(library("/admin/memories", {
-        limit: LIMIT, kind: filters.kind, layer: filters.layer, person: filters.person, state: filters.state,
-        sort: filters.sort, q: filters.applied, since,
+        limit: LIMIT, kind: filters.kind, layer: filters.layer, person: filters.person, device: filters.device,
+        state: filters.state, sort: filters.sort, q: filters.applied, since,
       })),
       api(library("/admin/overview")),
     ], (list, overview) => {
@@ -444,6 +458,13 @@
       };
       const people = overview.memories.byPerson.map((person) => person.person);
       if (filters.person && !people.includes(filters.person)) people.unshift(filters.person);
+      const devices = (overview.devices || []).map((device) => [
+        device.id,
+        `${DEVICE_TYPES[device.type] || "设备"} · ${device.name || device.id}`,
+      ]);
+      if (filters.device && !devices.some(([id]) => id === filters.device)) {
+        devices.unshift([filters.device, filters.device]);
+      }
       const search = h("input", {
         type: "search", placeholder: "搜索正文", value: filters.q,
         oninput: (event) => { state.filters.q = event.target.value; },
@@ -461,6 +482,7 @@
             select([["", "全部类型"], ...KINDS], filters.kind, (kind) => set({ kind }), "类型"),
             select(LAYERS, filters.layer, (layer) => set({ layer }), "层"),
             select([["", "全部成员"], ...people.map((person) => [person, person])], filters.person, (person) => set({ person }), "成员"),
+            select([["", "全部设备"], ...devices], filters.device, (device) => set({ device }), "设备"),
             h("div", { class: "seg" }, [["active", "有效"], ["archived", "已归档"], ["all", "全部"]].map(([key, label]) => h("button", {
               type: "button", class: filters.state === key ? "is-on" : "", onclick: () => set({ state: key }), text: label,
             }))),
@@ -481,10 +503,17 @@
       h("span", { class: "meta", text: `${item.occurredAt ? `发生 ${fmtDay(item.occurredAt)} · ` : ""}写入 ${relTime(item.createdAt)}${item.recallCount ? ` · 召回 ${item.recallCount} 次` : ""}` }));
   }
 
+  function deviceLabel(device) {
+    if (!device || !device.id) return "";
+    const typeName = DEVICE_TYPES[device.type] || device.type || "设备";
+    return `${typeName} · ${device.name || device.id}`;
+  }
+
   function memoryTags(item) {
     return [
       kindTag(item.kind),
       layerTag(item.layer, item.layer === "member" ? item.person : ""),
+      item.device ? tag(deviceLabel(item.device), "tag-cyan") : null,
       item.kind === "experience" && REVIEW[item.status] ? tag(...REVIEW[item.status]) : null,
       item.recordStatus === "archived" ? tag("已归档", "tag-default") : null,
     ];
@@ -570,7 +599,10 @@
         ? h("textarea", { value: state.draft, rows: 12, oninput: (event) => { state.draft = event.target.value; } })
         : h("div", { class: "content-text", text: item.content }),
       h("dl", { class: "kv" },
-        kv("成员", item.person || "—"), kv("来源智能体", item.agent || "—"), kv("范围", SCOPES[item.scope] || item.scope || "—"),
+        kv("成员", item.person || "—"),
+        kv("来源设备", item.device ? `${deviceLabel(item.device)}${item.device.platform ? ` (${item.device.platform})` : ""}` : "—"),
+        kv("来源智能体", item.agent || "—"),
+        kv("范围", SCOPES[item.scope] || item.scope || "—"),
         kv("写入时间", fmtTime(item.createdAt)), kv("更新时间", fmtTime(item.updatedAt)), kv("发生时间", fmtIso(item.occurredAt)),
         kv("召回", `${item.recallCount || 0} 次，最近 ${item.lastRecalledAt ? relTime(item.lastRecalledAt) : "从未"}`)),
       item.supersedes || item.replacedBy

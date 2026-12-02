@@ -122,6 +122,8 @@ class MemoryService:
         include_archived: bool = False,
         person: str | None = None,
         layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
         include_team: bool = False,
         exact: bool = False,
@@ -135,6 +137,11 @@ class MemoryService:
         effective_session = (
             session_id if allowed is None or "session" in allowed else None
         )
+        extra_filters: dict[str, Any] = {}
+        if device_id:
+            extra_filters["device_id"] = device_id
+        if device_type:
+            extra_filters["device_type"] = device_type
         hits = await self.long_term.recall(
             query,
             profile=effective_profile,
@@ -148,6 +155,7 @@ class MemoryService:
             member_persons=member_persons,
             include_team=include_team,
             exact=exact,
+            **extra_filters,
         )
         return [h.model_dump() for h in hits]
 

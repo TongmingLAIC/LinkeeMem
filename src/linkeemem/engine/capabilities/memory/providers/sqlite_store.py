@@ -146,6 +146,18 @@ def _owner(meta: dict[str, Any]) -> tuple[str | None, str]:
     return person, layer
 
 
+def _device_columns(meta: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Device id and type stored as columns so recall and admin views can filter in SQL."""
+    raw = meta.get("device")
+    if isinstance(raw, dict):
+        did = str(raw.get("id") or "").strip() or None
+        dtype = str(raw.get("type") or "").strip() or None
+        return did, dtype
+    did = str(meta.get("deviceId") or meta.get("device_id") or "").strip() or None
+    dtype = str(meta.get("deviceType") or meta.get("device_type") or "").strip() or None
+    return did, dtype
+
+
 def _occurred(meta: dict[str, Any], default: float) -> float:
     """When the remembered event happened, from ``metadata.occurredAt``; the write time otherwise.
 
@@ -333,7 +345,7 @@ class SQLiteMemoryStore:
         and a newly created index is built from the existing rows.
         """
         columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
-        for column in ("person", "layer", "content_key", "terms"):
+        for column in ("person", "layer", "content_key", "terms", "device_id", "device_type"):
             if column not in columns:
                 conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
         if "occurred_at" not in columns:
@@ -342,6 +354,9 @@ class SQLiteMemoryStore:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
         if "last_recalled_at" not in columns:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN last_recalled_at REAL")
+        from linkeemem.device import ensure_devices_table
+
+        ensure_devices_table(conn)
         # The backfill scans below re-run on every store open (a fresh plane is
         # built per tool call), so they must stay cheap on large databases:
         # these partial indexes keep them O(log n) once every legacy row is
@@ -361,6 +376,10 @@ class SQLiteMemoryStore:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_owner "
             "ON memory_v2(profile, person, layer) WHERE status='active'"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_device "
+            "ON memory_v2(profile, device_id, device_type) WHERE status='active'"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_content_key "
@@ -496,6 +515,7 @@ class SQLiteMemoryStore:
         ts = time.time()
         meta_json = json.dumps(metadata or {}, ensure_ascii=False)
         person, layer = _owner(metadata or {})
+        device_id, device_type = _device_columns(metadata or {})
         occurred = _occurred(metadata or {}, ts)
 
         def _run() -> None:
@@ -503,8 +523,9 @@ class SQLiteMemoryStore:
                 conn.execute(
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)",
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
+                    "device_id, device_type"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -522,6 +543,8 @@ class SQLiteMemoryStore:
                         content_key(content),
                         index_terms(content),
                         occurred,
+                        device_id,
+                        device_type,
                     ),
                 )
 
@@ -580,6 +603,7 @@ class SQLiteMemoryStore:
         for item_id, (content, kind, metadata) in zip(item_ids, rows):
             meta_json = json.dumps(metadata or {}, ensure_ascii=False)
             person, layer = _owner(metadata or {})
+            device_id, device_type = _device_columns(metadata or {})
             payload.append(
                 (
                     item_id,
@@ -598,6 +622,8 @@ class SQLiteMemoryStore:
                     content_key(content),
                     index_terms(content),
                     _occurred(metadata or {}, ts),
+                    device_id,
+                    device_type,
                 )
             )
 
@@ -606,8 +632,9 @@ class SQLiteMemoryStore:
                 conn.executemany(
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?)",
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
+                    "device_id, device_type"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
                     payload,
                 )
 
@@ -705,6 +732,8 @@ class SQLiteMemoryStore:
         per_scope: dict[str, int] | None = None,
         person: str | None = None,
         layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
         include_team: bool = False,
         exact: bool = False,
@@ -752,6 +781,15 @@ class SQLiteMemoryStore:
         if layer:
             clauses.append("m.layer=?")
             bind.append(layer)
+        if device_id:
+            # 兼容历史旧数据：老库里没有 device_id 时曾把设备/客户端名写在 agent 或 person 上。
+            clauses.append(
+                "(m.device_id=? OR (m.device_id IS NULL AND (json_extract(m.metadata,'$.agent')=? OR m.person=?)))"
+            )
+            bind.extend([device_id, device_id, device_id])
+        if device_type:
+            clauses.append("m.device_type=?")
+            bind.append(device_type)
         visible: list[str] = []
         if include_team:
             visible.append("m.layer='team'")

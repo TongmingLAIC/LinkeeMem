@@ -120,6 +120,82 @@ def _seed(path: Path) -> dict[str, int]:
     return counts
 
 
+def migrate_devices(profile: str, owner: str, *, dry_run: bool = False) -> dict[str, object]:
+    """将个人库里历史上把 agent/设备名写成 person 的旧记录归并到统一归属人，并回填 device_id。"""
+    clean_owner = owner.strip()[:80]
+    if not clean_owner:
+        raise ValueError("owner 不能为空")
+    prepare_environment()
+    from linkeemem.device import DeviceContext, ensure_devices_table, touch_device
+
+    db_path = _locations()["memory"] / "storage" / profile / "memory.db"
+    if not db_path.exists():
+        return {"profile": profile, "owner": clean_owner, "dryRun": dry_run, "matched": 0, "migrated": 0, "devices": []}
+
+    matched_rows: list[tuple[str, dict[str, object], str]] = []
+    with closing(sqlite3.connect(db_path)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
+        if not dry_run:
+            for col in ("device_id", "device_type"):
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {col} TEXT")
+                    cols.add(col)
+            ensure_devices_table(conn)
+        dev_expr = "COALESCE(device_id, '')" if "device_id" in cols else "''"
+        rows = conn.execute(
+            f"SELECT id, metadata, COALESCE(person, ''), COALESCE(layer, 'member'), {dev_expr} FROM memory_v2"
+        ).fetchall()
+        for item_id, raw_meta, col_person, col_layer, col_device in rows:
+            if col_device or col_layer != "member":
+                continue
+            try:
+                meta = json.loads(raw_meta or "{}")
+            except json.JSONDecodeError:
+                meta = {}
+            if not isinstance(meta, dict):
+                continue
+            if isinstance(meta.get("device"), dict) and meta["device"].get("id"):
+                continue
+            agent = str(meta.get("agent") or "").strip()
+            person = str(meta.get("person") or col_person or "").strip()
+            if not agent or person != agent or person == clean_owner:
+                continue
+            matched_rows.append((str(item_id), meta, agent))
+
+        seen_devices: set[str] = set()
+        if not dry_run and matched_rows:
+            for item_id, meta, agent in matched_rows:
+                meta["person"] = clean_owner
+                meta["device"] = {"id": agent, "type": "unknown", "name": agent}
+                seen_devices.add(agent)
+                conn.execute(
+                    "UPDATE memory_v2 SET person = ?, device_id = ?, device_type = ?, metadata = ? WHERE id = ?",
+                    (clean_owner, agent, "unknown", json.dumps(meta, ensure_ascii=False), item_id),
+                )
+            conn.commit()
+        else:
+            seen_devices = {agent for _, _, agent in matched_rows}
+
+    if not dry_run:
+        for agent in sorted(seen_devices):
+            touch_device(
+                profile,
+                DeviceContext(id=agent, type="unknown", name=agent, source="migrate"),
+                owner_person=clean_owner,
+                agent=agent,
+                team_mode=False,
+            )
+
+    return {
+        "profile": profile,
+        "owner": clean_owner,
+        "dryRun": dry_run,
+        "matched": len(matched_rows),
+        "migrated": 0 if dry_run else len(matched_rows),
+        "devices": sorted(seen_devices),
+    }
+
+
 def _confirm(args: argparse.Namespace, action: str) -> None:
     if not args.yes:
         raise SystemExit(f"{action}会覆盖当前数据（会先自动备份）。确认后加 --yes 再运行。")
@@ -137,6 +213,10 @@ def main() -> int:
     reset_parser = sub.add_parser("reset", help="清空当前数据，可选灌入初始数据")
     reset_parser.add_argument("--seed", type=Path, default=None, help="初始数据 JSON，格式见 scripts/seed_example.json")
     reset_parser.add_argument("--yes", action="store_true")
+    migrate_parser = sub.add_parser("migrate-devices", help="将历史个人库中用设备/智能体名当 person 的旧记录归并到本人")
+    migrate_parser.add_argument("--profile", default="shared", help="库名，默认 shared")
+    migrate_parser.add_argument("--owner", required=True, help="归并后的统一归属人名称")
+    migrate_parser.add_argument("--dry-run", action="store_true", help="只统计预览，不写入修改")
     args = parser.parse_args()
 
     if args.command == "backup":
@@ -161,6 +241,8 @@ def main() -> int:
         _replace(None)
         seeded = _seed(args.seed) if args.seed is not None else {}
         print(json.dumps({"reset": True, "previous": str(saved), "seeded": seeded}, ensure_ascii=False))
+    elif args.command == "migrate-devices":
+        print(json.dumps(migrate_devices(args.profile, args.owner, dry_run=args.dry_run), ensure_ascii=False))
     return 0
 
 

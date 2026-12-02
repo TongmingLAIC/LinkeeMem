@@ -14,6 +14,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from linkeemem.auth import current_access, current_auth
+from linkeemem.device import current_client_info, current_request_headers, current_stdio_auto_device
 
 
 def create_server(
@@ -28,13 +29,15 @@ def create_server(
     limiter = anyio.CapacityLimiter(32)
 
     async def list_tools(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
-        auth, access, remote = _attached(_ctx)
+        auth, access, remote, headers = _attached(_ctx)
         auth_token = current_auth.set(auth)
         access_token = current_access.set(access)
         remote_token = _mark_remote(remote)
+        headers_token = current_request_headers.set(headers)
         try:
             tools = [types.Tool.model_validate(tool) for tool in tool_definitions()]
         finally:
+            current_request_headers.reset(headers_token)
             _reset_remote(remote_token)
             current_auth.reset(auth_token)
             current_access.reset(access_token)
@@ -44,15 +47,20 @@ def create_server(
         client = ctx.session.client_params
         info = client.client_info if client is not None else None
         caller = (info.name.strip() if info is not None and info.name else "") or "agent"
-        auth, access, remote = _attached(ctx)
+        client_info_dict = _client_info_dict(info)
+        auth, access, remote, headers = _attached(ctx)
 
         def run() -> dict[str, Any]:
             auth_token = current_auth.set(auth)
             access_token = current_access.set(access)
             remote_token = _mark_remote(remote)
+            headers_token = current_request_headers.set(headers)
+            info_token = current_client_info.set(client_info_dict)
             try:
                 return call_tool(params.name, params.arguments or {}, caller)
             finally:
+                current_client_info.reset(info_token)
+                current_request_headers.reset(headers_token)
                 _reset_remote(remote_token)
                 current_auth.reset(auth_token)
                 current_access.reset(access_token)
@@ -100,18 +108,51 @@ def streamable_http_app(server: Server, max_body_size: int, routes: list[Route])
 
 def run_stdio(server: Server) -> None:
     async def serve() -> None:
-        async with stdio_server() as (reader, writer):
-            await server.run(reader, writer, server.create_initialization_options())
+        token = current_stdio_auto_device.set(True)
+        try:
+            async with stdio_server() as (reader, writer):
+                await server.run(reader, writer, server.create_initialization_options())
+        finally:
+            current_stdio_auto_device.reset(token)
 
     anyio.run(serve)
 
 
-def _attached(ctx: ServerRequestContext) -> tuple[Any, Any, bool]:
+def _client_info_dict(info: Any) -> dict[str, Any] | None:
+    if info is None:
+        return None
+    if isinstance(info, dict):
+        return dict(info)
+    dumper = getattr(info, "model_dump", None)
+    if callable(dumper):
+        try:
+            dumped = dumper(exclude_none=True)
+            if isinstance(dumped, dict):
+                return dumped
+        except Exception:
+            pass
+    name = getattr(info, "name", None)
+    version = getattr(info, "version", None)
+    result: dict[str, Any] = {}
+    if name:
+        result["name"] = str(name)
+    if version:
+        result["version"] = str(version)
+    return result or None
+
+
+def _attached(ctx: ServerRequestContext) -> tuple[Any, Any, bool, dict[str, str] | None]:
     request = ctx.request
     scope = getattr(request, "scope", None)
     if not isinstance(scope, dict):
-        return None, None, False
-    return scope.get("linkee.auth"), scope.get("linkee.access"), bool(scope.get("linkee.remote"))
+        return None, None, False, None
+    headers = scope.get("linkee.headers")
+    return (
+        scope.get("linkee.auth"),
+        scope.get("linkee.access"),
+        bool(scope.get("linkee.remote")),
+        headers if isinstance(headers, dict) else None,
+    )
 
 
 def _mark_remote(remote: bool):
