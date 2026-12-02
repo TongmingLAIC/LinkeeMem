@@ -174,11 +174,11 @@ class ViewTests(unittest.TestCase):
             self.assertEqual(memories["recalled"], {"never": 4, "calls": 3})
             self.assertEqual(memories["vectors"], {"built": 1, "total": 6})
             self.assertEqual(overview["experiences"], {"pending": 1, "approved": 1, "rejected": 0})
-            self.assertEqual(overview["counts"], {"shortcuts": 1, "kbDocuments": 2, "kbChunks": 3, "tables": 2, "graphNodes": 3, "graphEdges": 2, "skills": 6})
+            self.assertEqual(overview["counts"], {"devices": 0, "shortcuts": 1, "kbDocuments": 2, "kbChunks": 3, "tables": 2, "graphNodes": 3, "graphEdges": 2, "skills": 6})
             # 启动库是 shared，造数据的库叫 alpha；没有数据的库全是 0，也不会凭空建出文件来。
             empty = get(transport, "/admin/overview?workspace=empty")[1]
             self.assertEqual(empty["memories"]["total"], 0)
-            self.assertEqual(empty["counts"], {"shortcuts": 1, "kbDocuments": 0, "kbChunks": 0, "tables": 0, "graphNodes": 0, "graphEdges": 0, "skills": 5})
+            self.assertEqual(empty["counts"], {"devices": 0, "shortcuts": 1, "kbDocuments": 0, "kbChunks": 0, "tables": 0, "graphNodes": 0, "graphEdges": 0, "skills": 5})
             self.assertFalse((Path(os.environ["LINKEE_DATA_ROOT"]) / "storage" / "empty").exists())
 
     def test_views_need_the_token_and_a_valid_library(self):

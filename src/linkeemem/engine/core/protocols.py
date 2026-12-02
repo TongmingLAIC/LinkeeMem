@@ -407,6 +407,8 @@ class MemoryStore(Protocol):
         include_archived: bool = False,
         person: str | None = None,
         layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
         exact: bool = False,
     ) -> list[MemoryItem]: ...
 

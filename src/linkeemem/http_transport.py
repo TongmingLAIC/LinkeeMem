@@ -239,6 +239,8 @@ class HttpTransport:
                     kind=_query_text(query, "kind"),
                     person=_query_text(query, "person"),
                     layer=_query_text(query, "layer"),
+                    device=_query_text(query, "device"),
+                    device_type=_query_text(query, "device_type"),
                     state=_query_text(query, "state") or "active",
                     since=_number(query, "since"),
                     until=_number(query, "until"),
@@ -404,7 +406,8 @@ class HttpTransport:
             headers["Access-Control-Allow-Origin"] = origin
             headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             headers["Access-Control-Allow-Headers"] = (
-                "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version"
+                "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, "
+                "X-Linkee-Device-Id, X-Linkee-Device-Type, X-Linkee-Device-Name, X-Linkee-Device-Platform, X-Linkee-Agent"
             )
             headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id"
             headers["Vary"] = "Origin"
@@ -594,7 +597,8 @@ class _ProtocolBridge:
             "raw_path": b"/mcp",
             "query_string": b"",
             "headers": [
-                (str(key).lower().encode("latin-1"), str(value).encode("latin-1")) for key, value in headers.items()
+                (str(key).lower().encode("latin-1", "replace"), str(value).encode("latin-1", "replace"))
+                for key, value in headers.items()
             ],
             "client": ("127.0.0.1", 0),
             "server": ("127.0.0.1", 80),
@@ -602,6 +606,7 @@ class _ProtocolBridge:
             "linkee.auth": auth,
             "linkee.access": access,
             "linkee.remote": True,
+            "linkee.headers": dict(headers),
         }
         await self._app(scope, receive, send)
         return status, response_headers, b"".join(chunks)

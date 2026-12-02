@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol
 
 # normalize_content is shared with the store, so its exact-match key and the dedup check agree.
+from linkeemem.device import DeviceContext, current_device, default_personal_owner, normalize_device_type
 from linkeemem.engine.capabilities.memory.search_text import normalize_content
 from linkeemem.evolution.memory import user_contents
 
@@ -160,17 +161,25 @@ class SharedMemory:
         if layer not in LAYERS:
             raise ValueError(f"不支持的 layer：{layer}")
         agent = current_agent.get()
-        who = person.strip()[:80] or current_person.get() or agent
+        device = current_device.get()
+        who, inferred_owner = _resolve_owner(person, device, agent)
+        allow_legacy = inferred_owner and layer == "member" and _personal_mode()
         old_id = supersedes.strip()
         extra = dict(metadata or {})
         occurred = event_time(occurred_at or extra.pop("occurredAt", ""))
+        compat_notes: list[str] = []
 
         def write(operation_id: str) -> dict[str, Any]:
             if old_id:
-                self._check_replaceable(operation_id, old_id, person=who, layer=layer)
+                note = self._check_replaceable(
+                    operation_id, old_id, person=who, layer=layer, allow_legacy_personal=allow_legacy
+                )
+                if note:
+                    compat_notes.append(note)
             duplicate = self._find_duplicate(
                 operation_id, content, kind=kind, scope=scope, session_id=session_id,
                 person=who, layer=layer, exclude=old_id, occurred=occurred,
+                allow_legacy_personal=allow_legacy,
             ) if dedup_enabled() else ""
             if duplicate:
                 if old_id:
@@ -183,6 +192,8 @@ class SharedMemory:
                 "person": who,
                 "layer": layer,
             }
+            if device is not None:
+                record["device"] = device.to_metadata()
             if old_id:
                 record["supersedes"] = old_id
             if occurred:
@@ -215,12 +226,16 @@ class SharedMemory:
             "person": who,
             "layer": layer,
         }
+        if device is not None:
+            body["device"] = device.to_public()
         if saved.get("deduplicated"):
             body["deduplicated"] = True
         if old_id:
             body["superseded"] = old_id
         if occurred:
             body["occurredAt"] = occurred
+        if compat_notes:
+            body["note"] = "；".join(compat_notes)
         return body
 
     def save_records(
@@ -254,7 +269,8 @@ class SharedMemory:
         if len(items) > MAX_BATCH_ITEMS:
             raise ValueError(f"一次最多写入 {MAX_BATCH_ITEMS} 条，请分批调用")
         agent = current_agent.get()
-        who = person.strip()[:80] or current_person.get() or agent
+        device = current_device.get()
+        who, _ = _resolve_owner(person, device, agent)
         occurred = event_time(occurred_at)
 
         def write(operation_id: str) -> dict[str, Any]:
@@ -274,6 +290,8 @@ class SharedMemory:
                     "person": who,
                     "layer": layer,
                 }
+                if device is not None:
+                    record["device"] = device.to_metadata()
                 if occurred:
                     record["occurredAt"] = occurred
                 payload.append({"content": content, "kind": item_kind, "metadata": record})
@@ -293,7 +311,7 @@ class SharedMemory:
             return {"ids": ids}
 
         result = self._session("write", session_id or "batch", write)
-        return {
+        body: dict[str, Any] = {
             "ids": result["ids"],
             "count": len(result["ids"]),
             "scope": scope,
@@ -301,6 +319,9 @@ class SharedMemory:
             "person": who,
             "layer": layer,
         }
+        if device is not None:
+            body["device"] = device.to_public()
+        return body
 
     def save_conversation(
         self,
@@ -327,7 +348,9 @@ class SharedMemory:
             raise ValueError(f"一次最多导入 {MAX_IMPORT_TURNS} 轮，请分批调用")
         default_time = event_time(occurred_at)
         agent = current_agent.get()
-        who = person.strip()[:80] or current_person.get() or agent
+        device = current_device.get()
+        who, inferred_owner = _resolve_owner(person, device, agent)
+        allow_legacy = inferred_owner and layer == "member" and _personal_mode()
         key = session_key.strip() or "imported"
         turns: list[tuple[str, dict[str, Any], str]] = []
         for index, message in enumerate(messages):
@@ -347,6 +370,8 @@ class SharedMemory:
                 "sessionKey": key,
                 "turn": index,
             }
+            if device is not None:
+                metadata["device"] = device.to_metadata()
             if speaker:
                 metadata["speaker"] = speaker
             if when:
@@ -362,6 +387,7 @@ class SharedMemory:
                 duplicate = self._find_duplicate(
                     operation_id, content, kind="summary", scope="profile", session_id="",
                     person=who, layer=layer, exclude="", occurred=when,
+                    allow_legacy_personal=allow_legacy,
                 ) if dedup_enabled() else ""
                 if duplicate:
                     duplicates += 1
@@ -382,7 +408,7 @@ class SharedMemory:
             return {"ids": ids, "deduplicated": duplicates}
 
         result = self._session("write", key, write)
-        return {
+        body: dict[str, Any] = {
             "sessionKey": key,
             "profile": self.profile,
             "person": who,
@@ -391,6 +417,9 @@ class SharedMemory:
             "deduplicated": result["deduplicated"],
             "ids": result["ids"],
         }
+        if device is not None:
+            body["device"] = device.to_public()
+        return body
 
     def _archive(self, operation_id: str, item_id: str) -> None:
         # Soft delete: the record leaves recall but stays readable via memory_get.
@@ -401,7 +430,7 @@ class SharedMemory:
 
     def _find_duplicate(
         self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
-        person: str, layer: str, exclude: str, occurred: str = "",
+        person: str, layer: str, exclude: str, occurred: str = "", allow_legacy_personal: bool = False,
     ) -> str:
         """Return the id of an active memory with the same content, person, kind, scope and layer.
 
@@ -413,52 +442,69 @@ class SharedMemory:
         found = self._exact_match(
             operation_id, content, kind=kind, scope=scope, session_id=session_id,
             person=person, layer=layer, exclude=exclude, occurred=occurred,
+            allow_legacy_personal=allow_legacy_personal,
         )
         return str(found["id"]) if found else ""
 
     def _exact_match(
         self, operation_id: str, content: str, *, kind: str, scope: str, session_id: str,
-        person: str, layer: str, exclude: str, occurred: str = "",
+        person: str, layer: str, exclude: str, occurred: str = "", allow_legacy_personal: bool = False,
     ) -> dict[str, Any] | None:
         """The active memory _find_duplicate names, or None."""
         target = normalize_content(content)
         if not target:
             return None
-        arguments: dict[str, Any] = {
-            "operation_id": operation_id,
-            "profile": self.profile,
-            # Exact lookup by normalized content in the store, independent of
-            # ranking and of how many similar memories exist.
-            "query": content,
-            "exact": True,
-            # The same line can be stored for several event times; look past them.
-            "top_k": 20,
-            "kinds": [kind],
-            "scope_filter": [scope],
-            "person": person,
-            "layer": layer,
-        }
-        if scope == "session":
-            arguments["session_id"] = session_id or "shared"
-        payload = self.plane.call("lk_memory_recall", arguments)
-        results = payload.get("results") if isinstance(payload, dict) else None
-        for item in results if isinstance(results, list) else []:
+
+        def query_once(filter_person: str | None) -> list[Any]:
+            arguments: dict[str, Any] = {
+                "operation_id": operation_id,
+                "profile": self.profile,
+                # Exact lookup by normalized content in the store, independent of
+                # ranking and of how many similar memories exist.
+                "query": content,
+                "exact": True,
+                # The same line can be stored for several event times; look past them.
+                "top_k": 20,
+                "kinds": [kind],
+                "scope_filter": [scope],
+                "layer": layer,
+            }
+            if filter_person:
+                arguments["person"] = filter_person
+            if scope == "session":
+                arguments["session_id"] = session_id or "shared"
+            payload = self.plane.call("lk_memory_recall", arguments)
+            results = payload.get("results") if isinstance(payload, dict) else None
+            return results if isinstance(results, list) else []
+
+        def matches(item: Any, *, legacy_ok: bool) -> bool:
             if not isinstance(item, dict) or str(item.get("id") or "") in ("", exclude):
-                continue
+                return False
             metadata = _meta(item)
-            if (
+            owner = str(metadata.get("person") or metadata.get("agent") or "")
+            same_owner = owner == person or (legacy_ok and _is_legacy_personal_record(item))
+            return (
                 item.get("status", "active") == "active"
                 and str(item.get("kind") or "") == kind
                 and str(item.get("scope") or scope) == scope
-                and str(metadata.get("person") or metadata.get("agent") or "") == person
+                and same_owner
                 and str(metadata.get("layer") or "member") == layer
                 and str(metadata.get("occurredAt") or "") == occurred
                 and normalize_content(str(item.get("content") or "")) == target
-            ):
+            )
+
+        for item in query_once(person):
+            if matches(item, legacy_ok=False):
                 return item
+        if allow_legacy_personal:
+            for item in query_once(None):
+                if matches(item, legacy_ok=True):
+                    return item
         return None
 
-    def _check_replaceable(self, operation_id: str, old_id: str, *, person: str, layer: str) -> None:
+    def _check_replaceable(
+        self, operation_id: str, old_id: str, *, person: str, layer: str, allow_legacy_personal: bool = False
+    ) -> str:
         """Only an active memory of the same person and layer in this profile may be replaced.
 
         The library is shared by every agent, so a wrong or foreign id must not
@@ -475,18 +521,24 @@ class SharedMemory:
         if item.get("profile") not in (None, self.profile):
             raise ValueError("supersedes 指向的记忆不在当前共享库里")
         metadata = _meta(item)
-        owner = str(metadata.get("person") or metadata.get("agent") or "")
-        if owner != person:
-            raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
         if str(metadata.get("layer") or "member") != layer:
             raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
+        owner = str(metadata.get("person") or metadata.get("agent") or "")
+        if owner != person:
+            if allow_legacy_personal and _is_legacy_personal_record(item):
+                return f"已兼容替换历史记录（原记录按旧规则记在 {owner} 名下，新记录归属 {person}）"
+            raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
+        return ""
 
     def save_user_turns(self, *, agent_id: str, session_key: str, messages: list[dict[str, str]]) -> int:
         del agent_id
         contents = user_contents(messages)
         if not contents:
             return 0
-        who = current_person.get() or current_agent.get()
+        agent = current_agent.get()
+        device = current_device.get()
+        who, inferred_owner = _resolve_owner("", device, agent)
+        allow_legacy = inferred_owner and _personal_mode()
 
         def write(operation_id: str) -> int:
             written = 0
@@ -496,9 +548,20 @@ class SharedMemory:
                 found = self._exact_match(
                     operation_id, content, kind="summary", scope="profile", session_id="",
                     person=who, layer="member", exclude="", occurred="",
+                    allow_legacy_personal=allow_legacy,
                 )
                 if found and str(_meta(found).get("sessionKey") or "") == session_key:
                     continue
+                meta: dict[str, Any] = {
+                    "source": "linkeemem",
+                    "agent": agent,
+                    "person": who,
+                    "layer": "member",
+                    "sessionKey": session_key,
+                    "role": "user",
+                }
+                if device is not None:
+                    meta["device"] = device.to_metadata()
                 _require_saved_id(self.plane.call(
                     "lk_memory_save",
                     {
@@ -507,14 +570,7 @@ class SharedMemory:
                         "content": content,
                         "scope": "profile",
                         "kind": "summary",
-                        "metadata": {
-                            "source": "linkeemem",
-                            "agent": current_agent.get(),
-                            "person": who,
-                            "layer": "member",
-                            "sessionKey": session_key,
-                            "role": "user",
-                        },
+                        "metadata": meta,
                     },
                 ))
                 written += 1
@@ -564,10 +620,14 @@ class SharedMemory:
         scope_filter: list[str] | None = None,
         layer: str | None = None,
         person: str = "",
+        device: str = "",
+        device_type: str = "",
         member_persons: list[str] | None = None,
         include_team: bool = False,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
+        wanted_device = device.strip()
+        wanted_type = normalize_device_type(device_type) if device_type.strip() else ""
 
         def read(operation_id: str) -> tuple[list[dict[str, Any]], bool | None]:
             arguments: dict[str, Any] = {
@@ -583,6 +643,10 @@ class SharedMemory:
                 arguments["layer"] = layer
                 if layer == "member" and person.strip():
                     arguments["person"] = person.strip()
+            if wanted_device:
+                arguments["device_id"] = wanted_device
+            if wanted_type:
+                arguments["device_type"] = wanted_type
             # What the reader may see, likewise applied in the store: newer
             # memories of other people must not push the reader's own out.
             if member_persons is not None:
@@ -597,7 +661,12 @@ class SharedMemory:
             return [_public_hit(item) for item in results if isinstance(item, dict)], reported if isinstance(reported, bool) else None
 
         found, reported = self._session("read", "linkee-recall", read)
-        hits = _newest_first(_filter_layer(found, layer=layer, person=person))
+        filtered = _filter_device(
+            _filter_layer(found, layer=layer, person=person),
+            device=wanted_device,
+            device_type=wanted_type,
+        )
+        hits = _newest_first(filtered)
         if reported is not None:
             return RecallPage(hits, reported)
         # A store that does not report it may hand back every match; keep only what was asked for.
@@ -861,7 +930,7 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         recall_count = int(item.get("recall_count") or 0)
     except (TypeError, ValueError):
         recall_count = 0
-    return {
+    result: dict[str, Any] = {
         "id": str(item.get("id") or ""),
         "content": hit["snippet"],
         "score": hit["score"],
@@ -877,6 +946,65 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "recallCount": recall_count,
         "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
     }
+    raw_device = metadata.get("device")
+    if isinstance(raw_device, dict) and str(raw_device.get("id") or "").strip():
+        dev = {
+            "id": str(raw_device.get("id") or ""),
+            "type": str(raw_device.get("type") or "unknown"),
+            "name": str(raw_device.get("name") or raw_device.get("id") or ""),
+        }
+        if str(raw_device.get("platform") or "").strip():
+            dev["platform"] = str(raw_device["platform"])
+        result["device"] = dev
+    return result
+
+
+def _personal_mode() -> bool:
+    from linkeemem.auth import current_auth
+
+    return current_auth.get() is None
+
+
+def _resolve_owner(person: str, device: DeviceContext | None, agent: str) -> tuple[str, bool]:
+    explicit = person.strip()[:80]
+    if explicit:
+        return explicit, False
+    bound = current_person.get().strip()[:80]
+    if bound:
+        return bound, False
+    default_owner = default_personal_owner(has_device=device is not None)
+    if default_owner:
+        return default_owner, True
+    return agent, False
+
+
+def _is_legacy_personal_record(item: dict[str, Any]) -> bool:
+    """历史个人模式下未传 person 时，旧代码把 agent/设备名填成了 person。"""
+    metadata = _meta(item)
+    if isinstance(metadata.get("device"), dict) and metadata["device"].get("id"):
+        return False
+    owner = str(metadata.get("person") or metadata.get("agent") or "").strip()
+    agent_name = str(metadata.get("agent") or "").strip()
+    return bool(owner) and owner == agent_name
+
+
+def _filter_device(hits: list[dict[str, Any]], *, device: str, device_type: str) -> list[dict[str, Any]]:
+    selected = hits
+    if device:
+        def _match_device(hit: dict[str, Any]) -> bool:
+            dev = hit.get("device")
+            if isinstance(dev, dict) and dev.get("id"):
+                return str(dev.get("id") or "") == device
+            # 历史旧数据兼容
+            return str(hit.get("agent") or "") == device or str(hit.get("person") or "") == device
+
+        selected = [hit for hit in selected if _match_device(hit)]
+    if device_type:
+        selected = [
+            hit for hit in selected
+            if isinstance(hit.get("device"), dict) and str(hit["device"].get("type") or "") == device_type
+        ]
+    return selected
 
 
 def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:

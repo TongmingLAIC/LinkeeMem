@@ -23,6 +23,7 @@ from linkeemem.paths import SHARED_AGENT
 KINDS = ("fact", "preference", "decision", "workflow", "summary", "experience", "skill")
 ROUTES = (
     "/admin/overview",
+    "/admin/devices",
     "/admin/shortcuts",
     "/admin/kb",
     "/admin/db",
@@ -43,6 +44,8 @@ def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | 
     memory_database(workspace)
     if route == "/admin/overview":
         return overview(server, workspace, team_mode)
+    if route == "/admin/devices":
+        return devices(workspace, _text(query, "device_type"))
     if route == "/admin/shortcuts":
         return shortcuts(server, workspace, team_mode)
     if route == "/admin/kb":
@@ -71,17 +74,28 @@ def libraries(server: Any) -> dict[str, Any]:
     return {"items": sorted(name for name in found if _profile_name(name)), "current": server.profile}
 
 
+def devices(workspace: str, device_type: str = "") -> dict[str, Any]:
+    """已接入的设备档案列表（按最近活跃时间倒序）。"""
+    from linkeemem.device import list_devices
+
+    items = list_devices(workspace, device_type=device_type, team_mode=False)
+    return {"workspace": workspace, "items": items}
+
+
 def overview(server: Any, workspace: str, team_mode: bool) -> dict[str, Any]:
     """一个库的全貌：记忆按类型、层、成员、时间的分布，加上其他几个维度的数量。"""
     stats = memory_stats(workspace)
     library_kb = kb(workspace)
     library_db = db(workspace)
     library_graph = graph(workspace, "", "")
+    library_devices = devices(workspace)["items"]
     return {
         "workspace": workspace,
         "memories": {key: value for key, value in stats.items() if key != "experiences"},
         "experiences": stats["experiences"],
+        "devices": library_devices[:50],
         "counts": {
+            "devices": len(library_devices),
             "shortcuts": len(shortcuts(server, workspace, team_mode)["items"]),
             "kbDocuments": library_kb["documentCount"],
             "kbChunks": library_kb["chunks"],

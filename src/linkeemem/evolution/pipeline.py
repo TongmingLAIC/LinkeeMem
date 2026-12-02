@@ -383,12 +383,22 @@ class EvolutionService:
 
     def _dream_actor(self) -> dict[str, str]:
         from linkeemem.auth import current_access, current_auth
+        from linkeemem.device import current_device
         from linkeemem.memory_port import current_agent
 
         caller = current_agent.get() or ""
+        dev = current_device.get()
+        device_json = dev.to_json() if dev is not None else ""
         auth = current_auth.get()
         if auth is None:
-            return {"workspace": "", "person": "", "role": "", "visible_persons": "", "caller": caller}
+            return {
+                "workspace": "",
+                "person": "",
+                "role": "",
+                "visible_persons": "",
+                "caller": caller,
+                "device_json": device_json,
+            }
         people = [auth.person]
         if auth.role == "member":
             store = current_access.get()
@@ -403,10 +413,12 @@ class EvolutionService:
             "role": auth.role,
             "visible_persons": visible,
             "caller": caller,
+            "device_json": device_json,
         }
 
     def _as_dream_actor(self, session: dict[str, Any], action):
         """后台线程按入队时的团队、人和可见范围执行，避免写进默认库或读到同事的私有记忆。"""
+        from linkeemem.device import DeviceContext, current_device
         from linkeemem.memory_port import current_agent, current_person, current_profile, current_recall_scope
 
         tokens = []
@@ -419,6 +431,9 @@ class EvolutionService:
         caller = str(session.get("caller") or "")
         if caller:
             tokens.append((current_agent, current_agent.set(caller)))
+        dev = DeviceContext.from_json(str(session.get("device_json") or ""))
+        if dev is not None:
+            tokens.append((current_device, current_device.set(dev)))
         scope = _dream_scope(str(session.get("role") or ""), person, str(session.get("visible_persons") or ""))
         if scope is not None:
             tokens.append((current_recall_scope, current_recall_scope.set(scope)))

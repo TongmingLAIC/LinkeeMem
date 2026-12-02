@@ -38,6 +38,7 @@ MEMBER_SCOPES = frozenset(
         "memory_recall",
         "memory_get",
         "memory_forget",
+        "device_list",
         "kb_search",
         "kb_add_text",
         "kb_add_file",
@@ -67,6 +68,7 @@ MEMBER_SCOPES = frozenset(
 TEAM_BOT_SCOPES = frozenset(
     {
         "memory_recall",
+        "device_list",
         "kb_search",
         "db_list_tables",
         "db_query_sql",
@@ -114,6 +116,7 @@ class AuthContext:
     client: str
     scopes: frozenset[str]
     jti: str
+    device: Any = None
 
     def allows(self, tool: str) -> bool:
         if self.role != "admin" and tool in ADMIN_TOOLS:
@@ -275,7 +278,16 @@ class AccessGate:
             raise AuthError("令牌角色不正确")
         client = str(claims.get("client") or person).strip()[:80] or person
         scopes = _scopes(claims.get("scopes"), role)
-        return AuthContext(workspace, person, role, client, scopes, jti)
+        device = None
+        raw_device = claims.get("device")
+        if isinstance(raw_device, dict):
+            from linkeemem.device import DeviceContext
+
+            defaulted = dict(raw_device)
+            if role == "team_bot" and not defaulted.get("layer"):
+                defaulted["layer"] = "team"
+            device = DeviceContext.from_mapping(defaulted, verified=True, source="jwt")
+        return AuthContext(workspace, person, role, client, scopes, jti, device=device)
 
     def admin_ok(self, header: str) -> bool:
         scheme, _, rest = header.strip().partition(" ")

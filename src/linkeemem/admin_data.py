@@ -153,6 +153,8 @@ def list_memories(
     kind: str = "",
     person: str = "",
     layer: str = "",
+    device: str = "",
+    device_type: str = "",
     state: str = "active",
     since: float | None = None,
     until: float | None = None,
@@ -181,6 +183,29 @@ def list_memories(
         if layer.strip():
             clauses.append(f"{_layer_expr(columns)} = ?")
             params.append(layer.strip())
+        if device.strip():
+            wanted_device = device.strip()
+            if "device_id" in columns:
+                clauses.append(
+                    "(device_id = ? OR (device_id IS NULL AND (COALESCE(json_extract(metadata, '$.agent'), '') = ? OR "
+                    f"{_person_expr(columns)} = ?)))"
+                )
+                params.extend([wanted_device, wanted_device, wanted_device])
+            else:
+                clauses.append(
+                    "(COALESCE(json_extract(metadata, '$.device.id'), '') = ? OR "
+                    "COALESCE(json_extract(metadata, '$.agent'), '') = ?)"
+                )
+                params.extend([wanted_device, wanted_device])
+        if device_type.strip():
+            from linkeemem.device import normalize_device_type
+
+            wanted_type = normalize_device_type(device_type)
+            if "device_type" in columns:
+                clauses.append("device_type = ?")
+            else:
+                clauses.append("COALESCE(json_extract(metadata, '$.device.type'), '') = ?")
+            params.append(wanted_type)
         if since is not None:
             clauses.append("created_at >= ?")
             params.append(since)
@@ -217,31 +242,33 @@ def list_memories(
     items = []
     for item_id, item_kind, content, raw_meta, created_at, row_status, person_name, layer_name, recalls, last_recall, updated in rows:
         metadata = _object(raw_meta)
-        items.append(
-            {
-                "id": item_id,
-                "kind": str(item_kind or "fact"),
-                "layer": str(layer_name or "member"),
-                "person": str(person_name or ""),
-                "agent": str(metadata.get("agent") or ""),
-                "status": str(metadata.get("status") or ""),
-                "recordStatus": str(row_status or "active"),
-                "supersedes": str(metadata.get("supersedes") or ""),
-                "excerpt": str(content or "").replace("\n", " ")[:240],
-                "createdAt": created_at,
-                "occurredAt": str(metadata.get("occurredAt") or ""),
-                "updatedAt": updated,
-                "recallCount": int(recalls or 0),
-                "lastRecalledAt": last_recall,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": item_id,
+            "kind": str(item_kind or "fact"),
+            "layer": str(layer_name or "member"),
+            "person": str(person_name or ""),
+            "agent": str(metadata.get("agent") or ""),
+            "status": str(metadata.get("status") or ""),
+            "recordStatus": str(row_status or "active"),
+            "supersedes": str(metadata.get("supersedes") or ""),
+            "excerpt": str(content or "").replace("\n", " ")[:240],
+            "createdAt": created_at,
+            "occurredAt": str(metadata.get("occurredAt") or ""),
+            "updatedAt": updated,
+            "recallCount": int(recalls or 0),
+            "lastRecalledAt": last_recall,
+        }
+        dev = _device_info(metadata)
+        if dev is not None:
+            entry["device"] = dev
+        items.append(entry)
     return items
 
 
 def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
     row = _load(workspace, item_id)
     metadata = row["metadata"]
-    return {
+    body: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
         "layer": row["layer"],
@@ -260,6 +287,24 @@ def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
         "lastRecalledAt": row["last_recalled_at"],
         "hasVector": row["has_vector"],
     }
+    dev = _device_info(metadata)
+    if dev is not None:
+        body["device"] = dev
+    return body
+
+
+def _device_info(metadata: dict[str, Any]) -> dict[str, Any] | None:
+    raw = metadata.get("device")
+    if not isinstance(raw, dict) or not str(raw.get("id") or "").strip():
+        return None
+    dev: dict[str, Any] = {
+        "id": str(raw.get("id") or ""),
+        "type": str(raw.get("type") or "unknown"),
+        "name": str(raw.get("name") or raw.get("id") or ""),
+    }
+    if str(raw.get("platform") or "").strip():
+        dev["platform"] = str(raw["platform"])
+    return dev
 
 
 def update_memory(workspace: str, item_id: str, content: str) -> dict[str, Any]:

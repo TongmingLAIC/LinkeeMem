@@ -113,6 +113,7 @@ class EvolutionStore:
             "role": "TEXT NOT NULL DEFAULT ''",
             "visible_persons": "TEXT NOT NULL DEFAULT ''",
             "caller": "TEXT NOT NULL DEFAULT ''",
+            "device_json": "TEXT NOT NULL DEFAULT ''",
             # evolution_run 赶上后台正在沉淀同一条会话时，这次提交的轮次先排队，并在当前这一轮结束后
             # 不等凑轮次、不等空闲，紧接着沉淀。
             "run_now": "INTEGER NOT NULL DEFAULT 0",
@@ -417,6 +418,7 @@ class EvolutionStore:
         role: str = "",
         visible_persons: str = "",
         caller: str = "",
+        device_json: str = "",
         run_now: bool = False,
     ) -> dict[str, Any]:
         """Queue turns for the background.
@@ -428,7 +430,7 @@ class EvolutionStore:
         for the round threshold or the idle time.
         """
         now = _now()
-        actor = (workspace, person, role, visible_persons, caller)
+        actor = (workspace, person, role, visible_persons, caller, device_json)
         with self._lock:
             row = self._db.execute(
                 "SELECT messages, rounds, chars, inflight, run_now, updated_at FROM dream_sessions WHERE session_key = ?",
@@ -451,7 +453,7 @@ class EvolutionStore:
                     """
                     UPDATE dream_sessions
                     SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending',
-                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?, run_now = ?
+                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?, device_json = ?, run_now = ?
                     WHERE session_key = ?
                     """,
                     (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor,
@@ -466,9 +468,9 @@ class EvolutionStore:
                     """
                     INSERT INTO dream_sessions (
                       session_key, agent_id, messages, rounds, chars, updated_at, status,
-                      workspace, person, role, visible_persons, caller, run_now
+                      workspace, person, role, visible_persons, caller, device_json, run_now
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, 1 if run_now else 0),
                 )
@@ -481,7 +483,7 @@ class EvolutionStore:
             rows = self._db.execute(
                 """
                 SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts,
-                       workspace, person, role, visible_persons, caller, run_now
+                       workspace, person, role, visible_persons, caller, device_json, run_now
                 FROM dream_sessions
                 WHERE status = 'pending' AND inflight IS NULL
                   AND (run_now = 1 OR ((? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)))
@@ -520,6 +522,7 @@ class EvolutionStore:
                         "role": str(row["role"] or ""),
                         "visible_persons": str(row["visible_persons"] or ""),
                         "caller": str(row["caller"] or ""),
+                        "device_json": str(row["device_json"] or ""),
                         "run_now": run_now,
                     }
                 )
