@@ -105,7 +105,10 @@ class HttpTransport:
                 headers_out["Allow"] = "POST, DELETE, OPTIONS"
                 return self._json(405, {"error": "standalone SSE is not supported"}, origin, headers_out)
             if method == "DELETE":
-                return self._forward(method, header_map, body, origin)
+                # 结束会话：SDK 是无状态的，没有会话可删；这里只清掉握手记录并确认。
+                # 客户端之后带着旧会话编号再来也不会被拒绝，只是握手名要重新报。
+                self._forget_handshake(header_map, active)
+                return HttpResponse(200, self._cors(origin), b"")
             return self._json(405, {"error": "method not allowed"}, origin)
         finally:
             current_auth.reset(auth_token)
@@ -114,18 +117,18 @@ class HttpTransport:
     def _post(self, headers: dict[str, str], body: bytes, origin: str) -> HttpResponse:
         if media_type(headers.get("content-type", "")) != "application/json":
             return self._json(415, {"error": "content type must be application/json"}, origin)
-        accepted = accept_types(headers.get("accept", ""))
-        if "*/*" in accepted:
-            accepted.update({"application/json", "text/event-stream"})
-        if not accepted.intersection({"application/json", "text/event-stream"}):
-            return self._json(406, {"error": "accept must include application/json or text/event-stream"}, origin)
-        if "content-length" not in headers:
-            return self._json(411, {"error": "content length required"}, origin)
-        try:
-            length = int(headers["content-length"])
-        except ValueError:
-            return self._json(400, {"error": "invalid content length"}, origin)
-        if length < 0 or length > MAX_BODY or len(body) > MAX_BODY:
+        # 本服务只回 JSON。没带 Accept 的客户端按能收 JSON 处理，不再因为少了这个头就拒绝。
+        if headers.get("accept", "").strip():
+            accepted = accept_types(headers["accept"])
+            if "*/*" in accepted or "application/*" in accepted:
+                accepted.add("application/json")
+            if "application/json" not in accepted:
+                return self._json(406, {"error": "accept must include application/json"}, origin)
+        else:
+            headers = {**headers, "accept": "application/json"}
+        # 请求体由外层 HTTP 服务读完后整体交进来，长度以实际读到的为准；
+        # 分块传输（Transfer-Encoding: chunked）的请求没有 Content-Length，同样能收。
+        if len(body) > MAX_BODY:
             return self._json(413, {"error": "body too large"}, origin)
         return self._forward("POST", headers, body, origin)
 
@@ -149,6 +152,16 @@ class HttpTransport:
                 continue
             extra[_HEADER_NAMES.get(key.lower(), key)] = value
         return HttpResponse(status, extra, payload)
+
+    def _forget_handshake(self, headers: dict[str, str], auth: AuthContext | None) -> None:
+        from linkeemem.mcp_adapter import SESSION_HEADER
+
+        bridge = self._bridge
+        if bridge is None:
+            return
+        session_id = str(headers.get(SESSION_HEADER) or "").strip()
+        if session_id:
+            bridge._handshakes.forget(session_id, str(getattr(auth, "jti", "") or ""))
 
     def _authenticate(self, header: str) -> AuthContext | None | bool:
         scheme, _, rest = header.strip().partition(" ")
@@ -508,10 +521,15 @@ class _ProtocolBridge:
     """在一条常驻事件循环里跑官方 SDK，让同步 HTTP 入口也能协商协议版本。"""
 
     def __init__(self, server: Server) -> None:
-        from linkeemem.mcp_adapter import create_mcp_server, streamable_http_app
+        import uuid
 
-        sdk = create_mcp_server(server, instructions=INSTRUCTIONS)
+        from linkeemem.mcp_adapter import HandshakeRegistry, create_mcp_server, streamable_http_app
+
+        # 每个传输实例各记各的握手，测试里多个实例并存时互不串扰。
+        self._handshakes = HandshakeRegistry()
+        sdk = create_mcp_server(server, instructions=INSTRUCTIONS, handshakes=self._handshakes)
         self._app = streamable_http_app(sdk, MAX_BODY, [])
+        self._new_session_id = lambda: uuid.uuid4().hex
         self._ready = threading.Event()
         self._error: BaseException | None = None
         self._portal: Any = None
@@ -558,9 +576,14 @@ class _ProtocolBridge:
         auth: AuthContext | None,
         access: Any,
     ) -> tuple[int, list[tuple[str, str]], bytes]:
+        from linkeemem.mcp_adapter import SESSION_HEADER, parse_client_info
+
         status = 500
         response_headers: list[tuple[str, str]] = []
         chunks: list[bytes] = []
+        credential = str(getattr(auth, "jti", "") or "")
+        session_id = str(headers.get(SESSION_HEADER) or headers.get("Mcp-Session-Id") or "").strip()
+        client_info = parse_client_info(body) if method == "POST" else None
 
         delivered = False
 
@@ -609,6 +632,12 @@ class _ProtocolBridge:
             "linkee.headers": dict(headers),
         }
         await self._app(scope, receive, send)
+        if status < 400 and client_info is not None:
+            # SDK 是无状态的，不下发会话编号；这里补一个，并记下这次握手报上来的客户端信息。
+            issued = session_id or self._new_session_id()
+            self._handshakes.remember(issued, client_info, credential)
+            if not session_id:
+                response_headers.append((_HEADER_NAMES[SESSION_HEADER], issued))
         return status, response_headers, b"".join(chunks)
 
 
