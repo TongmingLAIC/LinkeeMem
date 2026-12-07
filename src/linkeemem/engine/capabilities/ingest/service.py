@@ -53,6 +53,8 @@ from linkeemem.engine.core.protocols import GraphEvidence, GraphTriple, TextMode
 
 from .formats import DOCUMENT_EXTS, TABLE_EXTS, extract_document, extract_tabular
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("ingest")
 
 _WORKSPACE_SURFACE_EXTS: dict[str, tuple[str, ...]] = {
@@ -187,6 +189,7 @@ class IngestService:
         # Re-run resolve on the original to surface the original error.
         return _resolve_safe_path(raw_path, self._allowed_roots)
 
+    @timed("workspace.inspect")
     async def workspace_inspect(
         self,
         *,
@@ -264,6 +267,7 @@ class IngestService:
             "files": files,
         }
 
+    @timed("graph.lineage")
     async def graph_build_lineage(
         self,
         *,
@@ -455,6 +459,7 @@ class IngestService:
             return self._profile_dir.parents[2] / "storage" / self._profile_dir.name
         return self._profile_dir.parent / "storage" / self._profile_dir.name
 
+    @timed("file.read")
     async def raw_file_read(
         self, *, path: str, offset: int = 0, max_chars: int = 20000,
     ) -> dict[str, Any]:
@@ -481,6 +486,7 @@ class IngestService:
                 "total_chars": len(content), "truncated": end < len(content),
                 "warnings": warnings}
 
+    @timed("build.status")
     async def build_status(self, *, build_id: str) -> dict[str, Any]:
         state_path = self._build_dir(build_id) / "state.json"
         if not state_path.is_file():
@@ -492,6 +498,7 @@ class IngestService:
             result["verification"] = await self.build_verify(build_id=build_id)
         return result
 
+    @timed("build.start")
     async def build_start(self, *, path: str) -> dict[str, Any]:
         """Start a build run and record the immutable source inventory."""
         resolved = _resolve_safe_path(path, self._allowed_roots)
@@ -512,6 +519,7 @@ class IngestService:
         )
         return {"build_id": build_id, "status": "BUILDING", "workspace": str(resolved)}
 
+    @timed("build.freeze")
     async def build_freeze(self, *, build_id: str) -> dict[str, Any]:
         """Freeze current profile artifacts and record their content hashes."""
         run_dir = self._build_dir(build_id)
@@ -558,6 +566,7 @@ class IngestService:
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"build_id": build_id, "status": "FROZEN", "artifacts": len(artifacts), "freeze_lock": manifest["freeze_lock"]}
 
+    @timed("build.verify")
     async def build_verify(self, *, build_id: str) -> dict[str, Any]:
         """Verify that a frozen build's LinkeeMem artifacts have not changed."""
         run_dir = self._build_dir(build_id)
@@ -584,6 +593,7 @@ class IngestService:
             "freeze_lock": manifest.get("freeze_lock"),
         }
 
+    @timed("build.export")
     async def build_export(self, *, build_id: str, output_path: str) -> dict[str, Any]:
         """Export a verified frozen build without copying raw source files."""
         verification = await self.build_verify(build_id=build_id)
@@ -614,6 +624,7 @@ class IngestService:
             previous_version=previous_version,
         )
 
+    @timed("kb.import_text")
     async def kb_add_text(
         self,
         *,
@@ -688,6 +699,7 @@ class IngestService:
             "persisted": persist,
         }
 
+    @timed("kb.import_file")
     async def kb_add_file(self, *, path: str, copy_to_profile: bool = True) -> dict[str, Any]:
         """Ingest/Update a single text file into the KB.
 
@@ -834,6 +846,7 @@ class IngestService:
             "note": changes.get("note", ""),
         }
 
+    @timed("kb.import_path")
     async def kb_add_path(
         self,
         *,
@@ -883,6 +896,7 @@ class IngestService:
             "skipped_count": len(skipped),
         }
 
+    @timed("kb.index_write")
     async def _upsert_chunks(
         self,
         chunks: list[Chunk],
@@ -945,6 +959,7 @@ class IngestService:
             "note": "file updated" if stale_ids else "file ingested",
         }
 
+    @timed("kb.delete")
     async def kb_delete_file(self, *, path: str):
         """Delete a file from the workspace and remove its chunks from the KB.
 
@@ -1105,6 +1120,7 @@ class IngestService:
             "delete_parsed_chunks": delete_parsed_chunks
         }
 
+    @timed("kb.update_workspace")
     async def kb_update_workspace(
         self,
     ) -> dict[str, Any]:
@@ -1158,6 +1174,7 @@ class IngestService:
         }
 
     # ------------------------------------------------------------- DB
+    @timed("db.read_csv")
     def _read_from_csv(self, resolved: Path, delimiter: str = ","):
         text = resolved.read_text(encoding="utf-8", errors="replace")
         reader = csv.reader(io.StringIO(text), delimiter=delimiter)
@@ -1212,6 +1229,7 @@ class IngestService:
 
         return safe_cols, rows
 
+    @timed("db.import_rows")
     async def _ingest_rows(
         self,
         *,
@@ -1284,6 +1302,7 @@ class IngestService:
             "commit_hash": commit_hash
         }
 
+    @timed("db.import_csv")
     async def db_import_csv(
         self,
         *,
@@ -1330,6 +1349,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.prepare_records")
     def _read_from_records(self, records: list[dict[str, Any]], source_file: str = None):
         original_cols: list[str] = []
         for row in records:
@@ -1384,6 +1404,7 @@ class IngestService:
 
         return safe_cols, rows
 
+    @timed("db.import_records")
     async def db_import_records(
         self,
         *,
@@ -1427,6 +1448,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.import_file")
     async def db_import_path(
         self,
         *,
@@ -1495,6 +1517,7 @@ class IngestService:
 
         return candidate_tables
 
+    @timed("db.update_csv")
     async def db_update_csv(
         self,
         *,
@@ -1544,6 +1567,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.update_records")
     async def db_update_records(
         self,
         *,
@@ -1624,6 +1648,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.update_file")
     async def db_update_path(
         self,
         *,
@@ -1689,6 +1714,7 @@ class IngestService:
             "tables_processed": len(results)
         }
 
+    @timed("db.delete_source")
     async def db_delete_path(
         self,
         *,
@@ -1775,6 +1801,7 @@ class IngestService:
             "status": "deleted and committed" if commit_hash else "deleted",
         }
 
+    @timed("workspace.import")
     async def surface_ingest_path(
         self,
         *,
@@ -1816,6 +1843,7 @@ class IngestService:
 
     # ------------------------------------------------------------- Graph
 
+    @timed("graph.extract")
     async def _extract_graph_triples(
         self, *, text: str, max_triples: int, source: str | None,
         source_version: str | None = None, locator: dict[str, Any] | None = None,
@@ -1858,6 +1886,7 @@ class IngestService:
             triples.append(triple)
         return triples
 
+    @timed("graph.persist")
     async def _commit_graph_source(self, source: str | None, triples: list[GraphTriple]) -> None:
         reconcile = getattr(self._graph.store, "reconcile_source_triples", None)
         if source and callable(reconcile):
@@ -1870,6 +1899,7 @@ class IngestService:
             if hasattr(result, "__await__"):
                 await result
 
+    @timed("graph.import_text")
     async def graph_add_triples_from_text(
         self, *, text: str, max_triples: int = 30, source: str | None = None,
         relation_types: list[str] | None = None,
@@ -1890,6 +1920,7 @@ class IngestService:
         return {"triples_added": len(triples), "source": source,
                 "samples": [t.model_dump(mode="json") for t in triples[:8]]}
 
+    @timed("graph.import_file")
     async def graph_add_path(
         self, *, path: str, recursive: bool = True, max_triples_per_file: int = 30,
         relation_types: list[str] | None = None,

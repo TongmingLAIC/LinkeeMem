@@ -21,6 +21,8 @@ from linkeemem.engine.core.registry import retriever_registry
 from linkeemem.engine.core.recovery import recover_read
 from linkeemem.engine.capabilities.kb.filters import matches_metadata, validate_metadata_filter
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("retriever.hybrid")
 
 
@@ -81,6 +83,7 @@ class HybridRetriever:
         self._metas: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
 
+    @timed("kb.keyword_index")
     async def _ensure_lexical(self) -> None:
         if self._bm25 is not None:
             return
@@ -99,6 +102,7 @@ class HybridRetriever:
             self._bm25 = BM25Okapi(tokenised)
             _log.info("bm25_built", extra={"docs": len(self._ids)})
 
+    @timed("kb.keyword_snapshot")
     async def _ensure_lexical_at_version(
         self, version: int | None = None,
     ) -> tuple[BM25Okapi, list[str], list[str], list[dict[str, Any]]]:
@@ -146,16 +150,20 @@ class HybridRetriever:
         k_inner = top_k * self._cm
         stage = "kb.embedding"
 
+        @timed("kb.vector_search")
         async def vector_search():
             nonlocal stage
             stage = "kb.embedding"
-            vec = await self._embed.embed_query(query)
+            with span('kb.embedding'):
+                vec = await self._embed.embed_query(query)
             stage = "kb.vector_query"
             kwargs = {"top_k": k_inner, "where": filters}
             if version is not None:
                 kwargs["version"] = version
-            return await self._store.query(vec, **kwargs)
+            with span('kb.vector_query'):
+                return await self._store.query(vec, **kwargs)
 
+        @timed("kb.keyword_search")
         def rank_lexical():
             if bm25 is not None and ids:
                 query_tokens = _tokenize(query)

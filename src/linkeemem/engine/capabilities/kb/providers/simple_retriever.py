@@ -4,6 +4,8 @@ This is the baseline every other strategy should beat. Keep it minimal.
 """
 from __future__ import annotations
 
+from linkeemem.request_trace import span
+
 from typing import Any
 
 from linkeemem.engine.core.logging import get_logger
@@ -35,8 +37,10 @@ class SimpleRetriever:
         filters: dict[str, Any] | None = None,
     ) -> list[RetrievedChunk]:
         validate_metadata_filter(filters)
-        vec = await self._embed.embed_query(query)
-        chunks = await self._store.query(vec, top_k=top_k, where=filters)
+        with span('kb.embedding'):
+            vec = await self._embed.embed_query(query)
+        with span('kb.vector_query'):
+            chunks = await self._store.query(vec, top_k=top_k, where=filters)
         _log.info(
             "retrieved",
             extra={"query_len": len(query), "top_k": top_k, "hits": len(chunks)},
@@ -52,8 +56,10 @@ class SimpleRetriever:
         version: int = None
     ) -> list[RetrievedChunk]:
         validate_metadata_filter(filters)
-        vec = await self._embed.embed_query(query)
-        chunks = await self._store.query(vec, top_k=top_k, where=filters, version=version)
+        with span('kb.embedding'):
+            vec = await self._embed.embed_query(query)
+        with span('kb.vector_query'):
+            chunks = await self._store.query(vec, top_k=top_k, where=filters, version=version)
         _log.info(
             "retrieved",
             extra={"query_len": len(query), "top_k": top_k, "hits": len(chunks)},

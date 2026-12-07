@@ -23,6 +23,8 @@ from linkeemem.evolution.prompts import (
 from linkeemem.evolution.store import EvolutionStore, _now
 from linkeemem.memory_port import current_agent
 
+from linkeemem.request_trace import timed, span
+
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
 # close() waits this long for the background thread. The thread leaves at its next check;
 # one still waiting on the model is left to finish and finds the stores closed.
@@ -48,6 +50,7 @@ def text_of(content: Any) -> str:
     return "\n".join(parts)
 
 
+@timed("evolution.normalize")
 def normalize_messages(raw: Any) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         return []
@@ -69,6 +72,7 @@ def normalize_messages(raw: Any) -> list[dict[str, str]]:
     return messages
 
 
+@timed("evolution.check_skip")
 def skip_reason(messages: list[dict[str, str]]) -> str | None:
     for message in messages:
         if message["role"] == "user" and any(marker in message["content"] for marker in HEARTBEAT_MARKERS):
@@ -86,6 +90,7 @@ def _transient(exc: BaseException) -> bool:
     return bool(getattr(exc, "transient", False))
 
 
+@timed("model.parse")
 def extract_json(text: str) -> dict[str, Any]:
     raw = text.strip()
     if raw.startswith("```"):
@@ -456,6 +461,7 @@ class EvolutionService:
             except Exception:
                 continue
 
+    @timed("evolution.model")
     def _model_json(self, prompt: str, max_tokens: int = 1500) -> dict[str, Any]:
         """问模型一步并取出 JSON。模型答了但内容用不了时，也记进 lastModelError，状态里才看得出为什么跳过。"""
         try:
@@ -510,6 +516,7 @@ class EvolutionService:
                 current_profile.reset(profile_token)
         return {"id": item["id"], "source": source, "saved": saved}
 
+    @timed("evolution.ingest")
     def ingest(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         reason = skip_reason(messages)
         if reason:
@@ -572,6 +579,7 @@ class EvolutionService:
         outcome = self._generate(session_key=session_key, agent_id=agent_id, messages=snapshot)
         return self._triggered(persisted, outcome)
 
+    @timed("evolution.run")
     def run_now(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         reason = skip_reason(messages)
         if reason:
@@ -609,6 +617,7 @@ class EvolutionService:
             self._sessions.pop(self._buffer_key(session_key), None)
         return self._triggered(persisted, outcome)
 
+    @timed("evolution.generate")
     def _generate(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         if self.llm.configured:
             return self.execute(session_key=session_key, agent_id=agent_id, messages=messages)
@@ -621,6 +630,7 @@ class EvolutionService:
             payload={"messages": messages},
         )
 
+    @timed("evolution.continue")
     def continue_with_model(self, *, session_key: str, output: str, reuse_actor: bool = True) -> dict[str, Any]:
         pending = self.store.load_pending(session_key)
         if pending is None:
@@ -663,6 +673,7 @@ class EvolutionService:
             self.store.delete_pending(session_key)
         return result
 
+    @timed("evolution.accept_summary")
     def _accept_summary(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         summary_text = str(parsed.get("summary") or "").strip()
         # The same preferences the background saves from a summary (execute): the agent's model
@@ -707,6 +718,7 @@ class EvolutionService:
             request["preferences"] = preferences
         return request
 
+    @timed("evolution.accept_decision")
     def _accept_decision(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
         preferences = int(payload.get("preferences") or 0)
@@ -811,6 +823,7 @@ class EvolutionService:
             outcome["preferences"] = preferences
         return outcome
 
+    @timed("evolution.apply")
     def _apply(
         self,
         decision: dict[str, Any],
@@ -1070,6 +1083,7 @@ class EvolutionService:
             confidence=confidence,
         )
 
+    @timed("evolution.commit_experience")
     def _commit_experience(self, draft: dict[str, Any], *, session_key: str, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         content = str(draft.get("skillMd") or "").strip()
         if not content:
@@ -1145,6 +1159,7 @@ class EvolutionService:
             confidence=confidence,
         )
 
+    @timed("evolution.write_shortcut")
     def _write_shortcut(
         self,
         *,

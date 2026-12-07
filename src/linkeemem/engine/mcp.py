@@ -71,6 +71,13 @@ def load_settings(profile=None):
 
 
 async def execute(name, arguments):
+    from linkeemem.request_trace import span
+
+    with span(name, "internal_tool"):
+        return await _timed_execute(name, arguments)
+
+
+async def _timed_execute(name, arguments):
     timer = CallTimer(name.removeprefix('lk_'))
     error = None
     try:
@@ -145,6 +152,11 @@ async def _execute(name, arguments, timer):
     token = args.pop('operation_id')
     with timer.phase('operation'):
         ctx, revision, mode = operations.load(token, renew=name != 'lk_operation_close')
+    from linkeemem.request_trace import current_trace
+
+    trace = current_trace.get()
+    if trace is not None:
+        ctx.trace_id = trace.trace_id
     timer.note(mode=mode)
     bound_session = os.environ.get('LINKEE_SESSION_ID')
     if bound_session and ctx.session_id != bound_session:

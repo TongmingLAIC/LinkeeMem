@@ -22,6 +22,7 @@ from linkeemem.paths import SHARED_AGENT
 
 KINDS = ("fact", "preference", "decision", "workflow", "summary", "experience", "skill")
 ROUTES = (
+    "/admin/requests",
     "/admin/overview",
     "/admin/devices",
     "/admin/shortcuts",
@@ -42,6 +43,10 @@ MAX_NEIGHBORS = 60
 def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | None, team_mode: bool) -> dict[str, Any]:
     """按路由取一个维度的只读汇总。workspace 会先过一遍名字校验，不合法时抛 ValueError。"""
     memory_database(workspace)
+    if route == "/admin/requests":
+        from linkeemem.request_trace import query as request_query
+
+        return request_query(workspace, query)
     if route == "/admin/overview":
         return overview(server, workspace, team_mode)
     if route == "/admin/devices":

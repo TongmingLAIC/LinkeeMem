@@ -55,6 +55,8 @@ from linkeemem.engine.capabilities.memory.search_text import (
 )
 from linkeemem.engine.timing import report_event
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("memory.sqlite")
 
 # How long opening a connection keeps trying the journal-mode switch while another connection
@@ -247,6 +249,7 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- schema
 
+    @timed("db.connect")
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._path))
         # Switching the journal mode needs the file to itself, and unlike other writes SQLite does not
@@ -263,6 +266,7 @@ class SQLiteMemoryStore:
         conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
+    @timed("db.schema")
     def _init_schema(self) -> None:
         started = time.perf_counter()
         try:
@@ -496,6 +500,7 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- save
 
+    @timed("memory.store_save")
     async def save(
         self,
         content: str,
@@ -518,6 +523,7 @@ class SQLiteMemoryStore:
         device_id, device_type = _device_columns(metadata or {})
         occurred = _occurred(metadata or {}, ts)
 
+        @timed("db.write_transaction")
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
                 conn.execute(
@@ -552,6 +558,7 @@ class SQLiteMemoryStore:
         await self._add_vector(item_id, content)
         return item_id
 
+    @timed("memory.vector_write")
     async def _add_vector(self, item_id: str, content: str) -> bool:
         """Embed one saved memory; on failure or timeout keep it keyword-only for a later backfill."""
         if self._embedding is None or not content.strip():
@@ -564,6 +571,7 @@ class SQLiteMemoryStore:
         await asyncio.to_thread(self._put_vectors, [(item_id, vectors[0])])
         return True
 
+    @timed("db.vector_write")
     def _put_vectors(self, pairs: list[tuple[str, list[float]]]) -> None:
         now = time.time()
         with closing(self._conn()) as conn, conn:
@@ -576,6 +584,7 @@ class SQLiteMemoryStore:
                 ],
             )
 
+    @timed("memory.store_save_batch")
     async def save_many(
         self,
         rows: Sequence[tuple[str, Kind, dict[str, Any] | None]],
@@ -627,6 +636,7 @@ class SQLiteMemoryStore:
                 )
             )
 
+        @timed("db.write_transaction")
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
                 conn.executemany(
@@ -642,6 +652,7 @@ class SQLiteMemoryStore:
         await self._add_vectors(list(zip(item_ids, [row[0] for row in rows])))
         return item_ids
 
+    @timed("memory.vector_batch")
     async def _add_vectors(self, items: list[tuple[str, str]]) -> bool:
         """Embed saved memories in one call; on failure keep them keyword-only for a later backfill."""
         embeddable = [(item_id, content) for item_id, content in items if content.strip()]
@@ -718,6 +729,7 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- recall
 
+    @timed("memory.store_recall")
     async def recall(
         self,
         query: str,
@@ -837,6 +849,7 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- get
 
+    @timed("memory.store_get")
     async def get(self, item_id: str) -> MemoryItem | None:
         """Return one item by id, active or archived, or None if it does not exist."""
 
@@ -855,9 +868,11 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- forget
 
+    @timed("memory.store_forget")
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         ts = time.time()
 
+        @timed("db.write_transaction")
         def _run() -> bool:
             with closing(self._conn()) as conn, conn:
                 if hard:
@@ -918,10 +933,12 @@ class SQLiteMemoryStore:
 
     # ----------------------------------------------------------- internals
 
+    @timed("db.query")
     def _rows(self, sql: str, bind: list[Any]) -> list[tuple]:
         with closing(self._conn()) as conn, conn:
             return conn.execute(sql, bind).fetchall()
 
+    @timed("memory.recall_counter")
     def _note_recalled(self, item_ids: list[str]) -> None:
         if not item_ids:
             return
@@ -937,6 +954,7 @@ class SQLiteMemoryStore:
                     (now, item_id),
                 )
 
+    @timed("memory.exact_search")
     def _exact(self, where: str, bind: list[Any], key: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         rows = self._rows(
             f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} AND m.content_key=? "
@@ -945,6 +963,7 @@ class SQLiteMemoryStore:
         )
         return [(1.0, _row_to_item(row, score=1.0, match_source="exact")) for row in rows]
 
+    @timed("memory.vector_search")
     async def _by_vector(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         """Memories whose vector is close enough to the query's; empty when vectors are off or failing."""
         if self._embedding is None:
@@ -956,6 +975,7 @@ class SQLiteMemoryStore:
             return []
         return await asyncio.to_thread(self._nearest, where, bind, qvec, max(top_k * 5, 50))
 
+    @timed("memory.vector_rank")
     def _nearest(self, where: str, bind: list[Any], qvec: list[float], limit: int) -> list[tuple[float, MemoryItem]]:
         query = np.asarray(qvec, dtype=np.float32)
         norm = float(np.linalg.norm(query))
@@ -982,6 +1002,7 @@ class SQLiteMemoryStore:
             for i in order
         ]
 
+    @timed("memory.keyword_search")
     def _by_keywords(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
         """BM25 over the FTS5 index, keeping rows that cover enough of the query.
 

@@ -33,6 +33,8 @@ from .indexer import (
     write_manifest_atomic,
 )
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("kb.service")
 
 
@@ -85,6 +87,7 @@ class KBService:
 
     # ------------------------------------------------------------ behaviour
 
+    @timed("kb.compatibility")
     async def ensure_compatible(
         self, query: str = "embedding dimension check", *, allow_corpus_change: bool = False,
     ) -> None:
@@ -108,6 +111,7 @@ class KBService:
                     f"configured={dimension!r}; run explicit reindex"
                 )
 
+    @timed("kb.search")
     async def search(
         self,
         query: str,
@@ -123,6 +127,7 @@ class KBService:
     async def count(self) -> int:
         return await self.vector_store.count()
 
+    @timed("kb.fallback")
     async def enable_keyword_fallback(self, reason: str = "") -> bool:
         """Switch a live vector KB to a persistent keyword-only copy.
 
@@ -196,6 +201,7 @@ class KBService:
         _log.warning("kb_keyword_fallback", extra={"reason": reason or "embedding unavailable"})
         return True
 
+    @timed("kb.reindex")
     async def reindex(self) -> dict[str, Any]:
         staging_factory = getattr(self.vector_store, "create_staging_store", None)
         staging = staging_factory() if callable(staging_factory) else None
@@ -318,9 +324,11 @@ class KBService:
         if callable(close):
             await close()
 
+    @timed("kb.list_documents")
     async def list_documents(self) -> list[dict[str, Any]]:
         return await list_documents(self.data_dir)
 
+    @timed("kb.search_snapshot")
     async def search_at_version(
         self,
         query: str,
@@ -354,6 +362,7 @@ class KBService:
 
         return await self.vector_store.list_versions()
 
+    @timed("kb.rollback")
     async def rollback(self, version: int) -> dict[str, Any]:
         """Restore the KB to the data of `version`, as a NEW commit.
 

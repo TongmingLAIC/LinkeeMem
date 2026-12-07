@@ -163,6 +163,24 @@ input[type="number"] { width: 96px; }
 .graph svg text { font: 12px var(--sans); fill: var(--ink); }
 .graph svg .is-label { fill: var(--faint); font-size: 11px; }
 
+.request-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px; }
+.request-table, .request-detail { overflow-x: auto; }
+.request-source-row.is-expanded > td { background: #edf2fa; }
+.request-detail-row > td { padding: 0 0 12px; }
+.request-detail { padding: 16px; background: #fff; border: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+.request-detail h2 { margin-top: 0; }
+.trace-toggle { display: flex; align-items: center; gap: 6px; margin: 12px 0; }
+.trace-toggle input { width: auto; }
+.request-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.request-pagination .btn { justify-content: center; }
+.page-gap { padding: 0 4px; color: var(--faint); }
+.page-jump { display: inline-flex; align-items: center; gap: 8px; }
+.page-jump input { width: 72px; height: 32px; }
+.trace-name { padding-left: calc(var(--depth) * 14px); white-space: nowrap; }
+.trace-name small { display: block; color: var(--faint); }
+.trace-track { position: relative; min-width: 150px; height: 14px; background: #edf2fa; border-radius: 4px; }
+.trace-bar { display: block; position: absolute; left: var(--offset); width: max(2px, var(--width)); height: 100%; background: var(--primary); border-radius: 4px; }
+
 @media (max-width: 960px) {
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split, .graph { grid-template-columns: minmax(0, 1fr); }

@@ -136,15 +136,27 @@ def create_server(
                 current_auth.reset(auth_token)
                 current_access.reset(access_token)
 
+        from linkeemem.paths import shared_profile
+        from linkeemem.request_trace import request, span
+
+        profile = auth.workspace if auth is not None else str((params.arguments or {}).get("profile") or shared_profile())
         try:
-            value = await anyio.to_thread.run_sync(run, limiter=limiter)
-            text = json.dumps(value, ensure_ascii=False, default=str)
+            with request(params.name, profile, caller, person=auth.person if auth else "", transport="http" if remote else "stdio"):
+                with span("queue"):
+                    await limiter.acquire()
+                try:
+                    value = await anyio.to_thread.run_sync(run)
+                    with span("response"):
+                        text = json.dumps(value, ensure_ascii=False, default=str)
+                        result = types.CallToolResult(content=[types.TextContent(text=text)], structured_content=value)
+                finally:
+                    limiter.release()
         except Exception as exc:
             return types.CallToolResult(
                 is_error=True,
                 content=[types.TextContent(text=f"{type(exc).__name__}: {exc}")],
             )
-        return types.CallToolResult(content=[types.TextContent(text=text)], structured_content=value)
+        return result
 
     return Server(name, version=version, instructions=instructions, on_list_tools=list_tools, on_call_tool=invoke)
 

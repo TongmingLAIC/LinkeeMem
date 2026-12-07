@@ -1,6 +1,8 @@
 """Shortcuts live here. Generated experiences are written into shared memory."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import json
 import re
 import sqlite3
@@ -8,7 +10,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+from linkeemem.request_trace import timed, span
 
 
 def _now() -> int:
@@ -130,17 +134,27 @@ class EvolutionStore:
             if name not in present:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with span("evolution.lock_wait"):
+            self._lock.acquire()
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def close(self) -> None:
         # Take the lock like every other method. The dream thread may be in the middle
         # of a statement on this connection, and a connection closed underneath a
         # running statement is a native crash, not an exception. Closing twice is harmless.
-        with self._lock:
+        with self._locked():
             self._db.close()
 
+    @timed("evolution.pending_write")
     def save_pending(self, *, session_key: str, agent_id: str, step: str, prompt: str, payload: dict[str, Any]) -> None:
         now = _now()
         encoded = json.dumps(payload, ensure_ascii=False)
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 INSERT INTO pending_generations (session_key, agent_id, step, prompt, payload, updated_at)
@@ -156,8 +170,9 @@ class EvolutionStore:
             )
             self._db.commit()
 
+    @timed("evolution.pending_read")
     def load_pending(self, session_key: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT session_key, agent_id, step, prompt, payload FROM pending_generations WHERE session_key = ?",
                 (session_key,),
@@ -172,8 +187,9 @@ class EvolutionStore:
             "payload": json.loads(row["payload"]),
         }
 
+    @timed("evolution.pending_delete")
     def delete_pending(self, session_key: str) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute("DELETE FROM pending_generations WHERE session_key = ?", (session_key,))
             self._db.commit()
 
@@ -184,12 +200,12 @@ class EvolutionStore:
         return self._count("shortcuts")
 
     def _count(self, table: str) -> int:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE status = 'active'").fetchone()
         return int(row["n"])
 
     def list_skills(self, agent_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute(
                 """
                 SELECT id, name, description FROM skills
@@ -201,13 +217,14 @@ class EvolutionStore:
         return [dict(row) for row in rows]
 
     def get_skill_by_name(self, agent_id: str, name: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT * FROM skills WHERE agent_id = ? AND name = ? AND status = 'active'",
                 (agent_id, name),
             ).fetchone()
         return dict(row) if row else None
 
+    @timed("skill.persist")
     def save_skill(
         self,
         *,
@@ -225,7 +242,7 @@ class EvolutionStore:
         existing = self.get_skill_by_name(agent_id, skill_name)
         skill_id = existing["id"] if existing else uuid.uuid4().hex
         action = "update" if existing else "create"
-        with self._lock:
+        with self._locked():
             if existing:
                 self._db.execute(
                     """
@@ -282,8 +299,9 @@ class EvolutionStore:
         if not wrote and directory.exists():
             return
 
+    @timed("shortcut.list")
     def list_shortcuts(self, agent_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute(
                 """
                 SELECT id, description, scene_summary, tags, agent_id, status, created_at, updated_at
@@ -296,15 +314,16 @@ class EvolutionStore:
         return [dict(row) for row in rows]
 
     def shortcut_owner(self, shortcut_id: str) -> str | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT agent_id FROM shortcuts WHERE id = ? AND status = 'active'",
                 (shortcut_id,),
             ).fetchone()
         return str(row["agent_id"]) if row else None
 
+    @timed("shortcut.lookup")
     def find_shortcut(self, agent_id: str, description: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 """
                 SELECT * FROM shortcuts
@@ -314,6 +333,7 @@ class EvolutionStore:
             ).fetchone()
         return dict(row) if row else None
 
+    @timed("shortcut.create")
     def create_shortcut(
         self,
         *,
@@ -329,7 +349,7 @@ class EvolutionStore:
             return {"id": existing["id"], "description": existing["description"], "created": False}
         now = _now()
         shortcut_id = uuid.uuid4().hex
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 INSERT INTO shortcuts (
@@ -350,6 +370,7 @@ class EvolutionStore:
             self._db.commit()
         return {"id": shortcut_id, "description": text, "created": True}
 
+    @timed("shortcut.update")
     def update_shortcut(self, shortcut_id: str, *, description: str | None = None, scene_summary: str | None = None) -> bool:
         fields: list[str] = []
         values: list[Any] = []
@@ -364,7 +385,7 @@ class EvolutionStore:
         fields.append("updated_at = ?")
         values.append(_now())
         values.append(shortcut_id)
-        with self._lock:
+        with self._locked():
             cursor = self._db.execute(
                 f"UPDATE shortcuts SET {', '.join(fields)} WHERE id = ? AND status = 'active'",
                 values,
@@ -373,7 +394,7 @@ class EvolutionStore:
         return cursor.rowcount > 0
 
     def ensure_dream_timing(self, defaults: dict[str, str]) -> None:
-        with self._lock:
+        with self._locked():
             for key, value in defaults.items():
                 self._db.execute(
                     "INSERT OR IGNORE INTO dream_settings (key, value) VALUES (?, ?)",
@@ -381,8 +402,9 @@ class EvolutionStore:
                 )
             self._db.commit()
 
+    @timed("evolution.config_read")
     def dream_timing(self) -> dict[str, Any]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute("SELECT key, value FROM dream_settings").fetchall()
         raw = {row["key"]: row["value"] for row in rows}
         return {
@@ -394,8 +416,9 @@ class EvolutionStore:
             "lastRunAt": int(raw["lastRunAt"]) if raw.get("lastRunAt") else None,
         }
 
+    @timed("evolution.config_write")
     def update_dream_timing(self, updates: dict[str, str]) -> dict[str, Any]:
-        with self._lock:
+        with self._locked():
             for key, value in updates.items():
                 self._db.execute(
                     """
@@ -407,6 +430,7 @@ class EvolutionStore:
             self._db.commit()
         return self.dream_timing()
 
+    @timed("evolution.enqueue")
     def append_dream_session(
         self,
         *,
@@ -431,7 +455,7 @@ class EvolutionStore:
         """
         now = _now()
         actor = (workspace, person, role, visible_persons, caller, device_json)
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT messages, rounds, chars, inflight, run_now, updated_at FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
@@ -478,7 +502,7 @@ class EvolutionStore:
         return {"rounds": rounds, "chars": chars, "added": len(fresh), "updatedAt": now}
 
     def claim_due_sessions(self, *, now: int, idle_ms: int, rounds: int, chars: int) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             self._recover_stale_sessions(now)
             rows = self._db.execute(
                 """
@@ -530,7 +554,7 @@ class EvolutionStore:
         return claimed
 
     def finish_dream_session(self, session_key: str, claimed_updated_at: int) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 DELETE FROM dream_sessions
@@ -551,7 +575,7 @@ class EvolutionStore:
         Returns False once it has failed MAX_DREAM_ATTEMPTS times; it is then
         dropped so a permanently failing model does not retry it forever.
         """
-        with self._lock:
+        with self._locked():
             kept = self._release_session(session_key)
             self._db.commit()
         return kept
@@ -611,13 +635,14 @@ class EvolutionStore:
         """立刻生成前独占这条会话。running 表示后台已经领走，不能再生成一次。"""
         return self.claim_for_run(session_key)["state"]
 
+    @timed("evolution.claim")
     def claim_for_run(self, session_key: str) -> dict[str, Any]:
         """立刻生成前独占这条会话，并把排队的轮次一并取走，让它们和这次提交的一起生成。
 
         state 是 running（后台已经领走，不能再生成一次）、idle（没有排队）或 taken（已取走）；
         messages 是取走的轮次，只在 taken 时非空。
         """
-        with self._lock:
+        with self._locked():
             self._recover_stale_sessions(_now())
             row = self._db.execute(
                 "SELECT status, inflight, messages FROM dream_sessions WHERE session_key = ?",
@@ -636,11 +661,12 @@ class EvolutionStore:
                 return {"state": "running", "messages": []}
             return {"state": "taken", "messages": json.loads(row["messages"])}
 
+    @timed("evolution.material_write")
     def enqueue_material(self, *, source: str, content: str, limit: int = 200) -> bool:
         text = content.strip()
         if not text:
             return False
-        with self._lock:
+        with self._locked():
             existing = self._db.execute(
                 """
                 SELECT id FROM dream_materials
@@ -666,7 +692,7 @@ class EvolutionStore:
         return True
 
     def claim_materials(self, limit: int = 5) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 "UPDATE dream_materials SET status = 'pending', claimed_at = NULL "
                 "WHERE status = 'running' AND (claimed_at IS NULL OR claimed_at < ?)",
@@ -688,13 +714,13 @@ class EvolutionStore:
         return claimed
 
     def finish_material(self, material_id: str) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute("UPDATE dream_materials SET status = 'done' WHERE id = ?", (material_id,))
             self._db.commit()
 
     def retry_material(self, material_id: str) -> bool:
         """Put a material back after a temporary model failure; give up after MAX_DREAM_ATTEMPTS."""
-        with self._lock:
+        with self._locked():
             row = self._db.execute("SELECT attempts FROM dream_materials WHERE id = ?", (material_id,)).fetchone()
             attempts = int(row["attempts"] or 0) + 1 if row else MAX_DREAM_ATTEMPTS
             status = "pending" if attempts < MAX_DREAM_ATTEMPTS else "failed"
@@ -706,7 +732,7 @@ class EvolutionStore:
         return status == "pending"
 
     def dream_counts(self) -> dict[str, int]:
-        with self._lock:
+        with self._locked():
             # A claimed session is still being settled. It stops counting when it is finished, so a
             # reader waiting for zero is not told "done" the moment the background picks the work up.
             sessions = self._db.execute(
@@ -720,8 +746,9 @@ class EvolutionStore:
     def mark_dream_run(self, now: int | None = None) -> None:
         self.update_dream_timing({"lastRunAt": str(now if now is not None else _now())})
 
+    @timed("shortcut.delete")
     def delete_shortcut(self, shortcut_id: str) -> bool:
-        with self._lock:
+        with self._locked():
             cursor = self._db.execute("DELETE FROM shortcuts WHERE id = ?", (shortcut_id,))
             self._db.commit()
         return cursor.rowcount > 0

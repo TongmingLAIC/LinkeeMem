@@ -18,6 +18,8 @@ from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, RetrievedChunk, TextModelClient, VectorStore
 from linkeemem.engine.core.registry import retriever_registry
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("retriever.multi_query")
 
 _REWRITE_PROMPT = """You rewrite user questions into {n} alternative search queries \
@@ -106,6 +108,7 @@ class MultiQueryRetriever:
 
     # -------------------------------------------------------------- private
 
+    @timed('kb.rewrite')
     async def _rewrite(self, query: str) -> list[str]:
         prompt = _REWRITE_PROMPT.format(n=self._n, query=query)
         try:
@@ -123,6 +126,7 @@ class MultiQueryRetriever:
         return []
 
     @staticmethod
+    @timed('kb.merge')
     def _merge(results: list[list[RetrievedChunk]]) -> list[RetrievedChunk]:
         """Dedup by id, keep highest score."""
         by_id: dict[str, RetrievedChunk] = {}
