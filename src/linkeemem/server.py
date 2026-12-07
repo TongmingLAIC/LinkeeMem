@@ -86,6 +86,14 @@ REMOTE_PATH_TOOLS = frozenset(
         "graph_forget_source",
     }
 )
+# 这些工具的返回里带着服务端的目录（技能文件放在哪、构建读的是哪个目录）。团队令牌来自远端，
+# 服务器把文件放在哪里不必告诉它：返回前把这几个字段去掉，个人模式原样返回。
+TEAM_HIDDEN_FIELDS = {
+    "skill_list": frozenset({"path"}),
+    "skill_get": frozenset({"path"}),
+    "skill_upsert": frozenset({"path"}),
+    "build_status": frozenset({"workspace"}),
+}
 current_remote: contextvars.ContextVar[bool] = contextvars.ContextVar("linkee_remote", default=False)
 
 _OBJECT = {"type": "object", "additionalProperties": False}
@@ -494,7 +502,8 @@ class Server:
             extras.append(public)
         tools = [*TOOLS.values(), *extras]
         auth = current_auth.get()
-        if auth is not None and "*" not in auth.scopes:
+        # 列出来的和调得动的用同一个判断：scopes 写成 * 也一样，管理员专属和进程级的工具照样不列。
+        if auth is not None:
             tools = [tool for tool in tools if auth.allows(str(tool.get("name") or ""))]
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
@@ -571,7 +580,7 @@ class Server:
             if internal:
                 result = self._forward(internal, arguments)
                 self._queue_material(name, arguments)
-                return result
+                return _without_server_paths(name, result) if auth is not None else result
             raise ValueError(f"未知工具 {name}")
         finally:
             for variable, token in reversed(resets):
@@ -1015,6 +1024,20 @@ def _material_text(name: str, arguments: dict[str, Any]) -> str:
         triples = arguments.get("triples")
         return json.dumps(triples, ensure_ascii=False) if isinstance(triples, list) else ""
     return ""
+
+
+def _without_server_paths(name: str, result: Any) -> Any:
+    """去掉 TEAM_HIDDEN_FIELDS 里列的字段。技能写在回执的 details 里、列在 items[] 里，所以按层递归。"""
+    fields = TEAM_HIDDEN_FIELDS.get(name)
+    return _drop_fields(result, fields) if fields else result
+
+
+def _drop_fields(value: Any, fields: frozenset[str]) -> Any:
+    if isinstance(value, dict):
+        return {key: _drop_fields(item, fields) for key, item in value.items() if key not in fields}
+    if isinstance(value, list):
+        return [_drop_fields(item, fields) for item in value]
+    return value
 
 
 def main() -> None:

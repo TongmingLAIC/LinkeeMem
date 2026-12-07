@@ -25,9 +25,25 @@ current_access: contextvars.ContextVar[AccessStore | None] = contextvars.Context
 
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
-# dream_configure 改的是整个进程的沉淀开关。团队管理员不能动它，只留给未启用
-# 团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
+# 只有团队管理员能调的工具：别的角色即使 scopes 里写了也不给。
 ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
+# 团队自己的工作区版本、构建冻结和技能库。管理员默认可用；要给别的角色，
+# 签发令牌时把名字写进 scopes。这些工具只动调用者自己团队的数据。
+ADMIN_MANAGEMENT_TOOLS = frozenset(
+    {
+        "workspace_gc",
+        "workspace_history",
+        "workspace_migrate",
+        "workspace_protect",
+        "workspace_retention",
+        "workspace_rollback",
+        "build_freeze",
+        "build_status",
+        "build_verify",
+        # 直接写团队的技能库，不经过经验审批。
+        "skill_upsert",
+    }
+)
 OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
 CLOCK_SKEW = 30
 
@@ -105,30 +121,14 @@ INGESTOR_SCOPES = frozenset(
 )
 ROLE_SCOPES = {
     "member": MEMBER_SCOPES | OPERATION_TOOLS,
-    "admin": MEMBER_SCOPES | ADMIN_TOOLS | OPERATION_TOOLS,
+    "admin": MEMBER_SCOPES | ADMIN_TOOLS | ADMIN_MANAGEMENT_TOOLS | OPERATION_TOOLS,
     "team_bot": TEAM_BOT_SCOPES | OPERATION_TOOLS,
     "ingestor": INGESTOR_SCOPES | OPERATION_TOOLS,
 }
-# 云端入口提供、但默认不给任何团队角色的工具。要用就在签发令牌时把名字写进 scopes。
+# 云端入口提供、但团队令牌一律不能调的工具。dream_configure 改的是整个进程的沉淀开关，
+# 只留给未启用团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
 # tests/test_role_scopes.py 拿这份名单对照实际开放的工具，新增工具时两边要一起改。
-OPT_IN_TOOLS = frozenset(
-    {
-        # 改的是整个进程的沉淀开关。团队里走平台管理接口 /admin/dream。
-        "dream_configure",
-        # 工作区版本的回滚、保留、清理和构建冻结，是管理操作。
-        "workspace_gc",
-        "workspace_history",
-        "workspace_migrate",
-        "workspace_protect",
-        "workspace_retention",
-        "workspace_rollback",
-        "build_freeze",
-        "build_status",
-        "build_verify",
-        # 直接写团队的技能库，不经过经验审批。
-        "skill_upsert",
-    }
-)
+PROCESS_WIDE_TOOLS = frozenset({"dream_configure"})
 
 
 class AuthError(Exception):
@@ -146,6 +146,9 @@ class AuthContext:
     device: Any = None
 
     def allows(self, tool: str) -> bool:
+        # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
+        if tool in PROCESS_WIDE_TOOLS:
+            return False
         if self.role != "admin" and tool in ADMIN_TOOLS:
             return False
         return "*" in self.scopes or tool in self.scopes

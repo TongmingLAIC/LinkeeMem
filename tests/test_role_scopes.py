@@ -3,6 +3,9 @@
 范围是一条条列的，引擎后来加的工具没跟着加进去，对外的工具列表里就有了一些四个角色都调不了的工具
 （graph_schema、db_describe_table、memory_save_batch 等），范围里也还留着早就不对外的名字。
 这里拿引擎实际开放的工具逐个对照，两边再各走丢一边都会在这里失败。
+
+以后加对外的工具：给哪个角色就写进它的范围（管理员的管理工具放 ADMIN_MANAGEMENT_TOOLS）；
+改的是整个进程设置的，写进 PROCESS_WIDE_TOOLS。
 """
 from __future__ import annotations
 
@@ -16,7 +19,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from linkeemem.auth import INGESTOR_SCOPES, MEMBER_SCOPES, OPT_IN_TOOLS, ROLE_SCOPES, TEAM_BOT_SCOPES
+from linkeemem.auth import (
+    ADMIN_MANAGEMENT_TOOLS, ADMIN_TOOLS, INGESTOR_SCOPES, MEMBER_SCOPES, PROCESS_WIDE_TOOLS,
+    ROLE_SCOPES, TEAM_BOT_SCOPES, AuthContext,
+)
 
 # 查团队公共资料时先要看的东西：图谱里有哪些类型和关系、表有哪些列、文档有哪些。
 CATALOGUE_READS = ("graph_schema", "db_describe_table", "kb_count", "kb_list_documents")
@@ -46,21 +52,37 @@ class RoleScopeTests(unittest.TestCase):
         scoped = set().union(*ROLE_SCOPES.values())
         self.assertEqual(sorted(scoped - self.local), [])
 
-    def test_every_cloud_tool_is_reachable_by_some_role_or_declared_opt_in(self):
+    def test_every_cloud_tool_is_in_some_role_or_declared_process_wide(self):
         reachable = set().union(*(self.cloud & scopes for scopes in ROLE_SCOPES.values()))
-        self.assertEqual(sorted(self.cloud - reachable), sorted(OPT_IN_TOOLS))
+        self.assertEqual(sorted(self.cloud - reachable), sorted(PROCESS_WIDE_TOOLS))
 
-    def test_opt_in_tools_are_not_in_any_default_role(self):
+    def test_process_wide_tools_are_in_no_team_role(self):
         for role, scopes in ROLE_SCOPES.items():
             with self.subTest(role=role):
-                self.assertEqual(sorted(scopes & OPT_IN_TOOLS), [])
+                self.assertEqual(sorted(scopes & PROCESS_WIDE_TOOLS), [])
 
-    def test_a_token_with_explicit_scopes_still_reaches_the_opt_in_tools(self):
-        from linkeemem.auth import AuthContext
+    def test_no_team_token_can_reach_a_process_wide_tool(self):
+        for role in ROLE_SCOPES:
+            for scopes in (ROLE_SCOPES[role], frozenset({"*"}), frozenset(PROCESS_WIDE_TOOLS)):
+                auth = AuthContext("alpha", "alice", role, "cursor", scopes, "test")
+                for name in PROCESS_WIDE_TOOLS:
+                    with self.subTest(role=role, scopes=sorted(scopes), tool=name):
+                        self.assertFalse(auth.allows(name))
 
-        auth = AuthContext("alpha", "alice", "admin", "cursor", frozenset({"memory_recall", *OPT_IN_TOOLS}), "test")
-        for name in OPT_IN_TOOLS:
-            self.assertTrue(auth.allows(name), name)
+    def test_admins_get_the_management_tools_by_default_and_nobody_else_does(self):
+        self.assertEqual(sorted(ADMIN_MANAGEMENT_TOOLS - ROLE_SCOPES["admin"]), [])
+        self.assertEqual(sorted(ADMIN_MANAGEMENT_TOOLS & ADMIN_TOOLS), [])
+        for role in ("member", "team_bot", "ingestor"):
+            with self.subTest(role=role):
+                self.assertEqual(sorted(ROLE_SCOPES[role] & ADMIN_MANAGEMENT_TOOLS), [])
+
+    def test_a_token_with_explicit_scopes_can_still_reach_a_management_tool(self):
+        auth = AuthContext("alpha", "alice", "member", "cursor",
+                           frozenset({"memory_recall", "skill_upsert"}), "test")
+        self.assertTrue(auth.allows("skill_upsert"))
+        self.assertFalse(auth.allows("workspace_rollback"))
+        # 写了 scopes 就只认 scopes，角色默认范围不再叠加。
+        self.assertFalse(auth.allows("memory_save"))
 
     def test_catalogue_reads_reach_everyone_who_reads_team_material(self):
         for name in CATALOGUE_READS:
