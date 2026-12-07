@@ -881,10 +881,31 @@
       }));
       const details = h("div", { class: "request-detail", "aria-live": "polite" });
       let detailTicket = 0;
-      const open = (item) => guarded(async () => {
+      let expanded = null;
+      const open = (item, row, button) => guarded(async () => {
         const selected = ++detailTicket;
+        const sameRow = expanded && expanded.row === row;
+        if (expanded) {
+          expanded.button.setAttribute("aria-expanded", "false");
+          expanded.row.classList.remove("is-expanded");
+          expanded.detailRow.remove();
+          expanded = null;
+        }
+        if (sameRow) return;
+        details.id = `request-detail-${item.trace_id}`;
+        const detailRow = h("tr", { class: "request-detail-row" }, h("td", { colspan: 6 }, details));
+        row.after(detailRow);
+        row.classList.add("is-expanded");
+        button.setAttribute("aria-expanded", "true");
+        expanded = { row, button, detailRow };
         details.replaceChildren(h("p", { text: "读取调用明细…" }));
-        const result = await api(library("/admin/requests", { trace_id: item.trace_id }));
+        let result;
+        try {
+          result = await api(library("/admin/requests", { trace_id: item.trace_id }));
+        } catch (error) {
+          if (ticket === state.ticket && selected === detailTicket) details.replaceChildren(notice(error.message || "调用明细加载失败，请收起后重试。", "error"));
+          return;
+        }
         if (ticket !== state.ticket || selected !== detailTicket) return;
         if (!result.request) {
           details.replaceChildren(notice("这条记录已被清理"));
@@ -914,11 +935,16 @@
               h("span", { class: "trace-bar", vars: { "--offset": `${Math.min(100, span.offset_ms / total * 100)}%`, "--width": `${Math.min(100, span.duration_ms / total * 100)}%` } })),
           ])),
         ].filter(Boolean));
-        details.scrollIntoView({ block: "start", behavior: "smooth" });
       });
-      const rows = data.items.map((item) => [date(item.started_at),
-        h("button", { class: "btn", text: item.tool, onclick: () => open(item) }), item.caller,
-        ms(item.duration_ms), statusName(item.status), item.transport]);
+      const rows = data.items.map((item) => {
+        const button = h("button", { class: "btn", type: "button", text: item.tool,
+          "aria-expanded": "false", "aria-controls": `request-detail-${item.trace_id}`, onclick: () => open(item, row, button) });
+        const cells = [date(item.started_at), button, item.caller, ms(item.duration_ms), statusName(item.status), item.transport];
+        const row = h("tr", { class: "request-source-row" }, cells.map((cell) => h("td", {}, cell)));
+        return row;
+      });
+      const recordsTable = table(["开始时间", "工具（点击展开 / 收起）", "调用端", "服务端耗时", "状态", "入口"], []);
+      recordsTable.tBodies[0].append(...rows);
       const filtered = ["tool", "caller", "status", "min_ms", "since", "until"].some((key) => filters[key]);
       return [head("请求记录", "查看每次工具请求及内部操作的起止时间与耗时。时间按浏览器本地时区显示。"),
         !data.enabled ? notice("请求计时已关闭，已有记录仍可查询") : null,
@@ -929,8 +955,8 @@
           input("最低耗时（ms）", "min_ms", "number"), input("开始于", "since", "datetime-local"), input("结束于", "until", "datetime-local"),
           select([["time", "最近请求"], ["duration", "耗时最长"]], filters.sort, (value) => change("sort", value), "排序"),
           h("button", { class: "btn btn-primary", type: "submit", text: "查询 / 刷新" })),
-        h("p", { text: `共 ${data.total} 条 · 第 ${data.page} 页` }), details,
-        rows.length ? h("div", { class: "request-table" }, table(["开始时间", "工具（点击展开）", "调用端", "服务端耗时", "状态", "入口"], rows)) :
+        h("p", { text: `共 ${data.total} 条 · 第 ${data.page} 页` }),
+        rows.length ? h("div", { class: "request-table" }, recordsTable) :
           data.available === false ? null : notice(filtered ? "暂无匹配的请求记录，请调整筛选条件。" : "还没有请求记录。调用 LinkeeMem 工具后，可在这里查看耗时。"),
         h("nav", { class: "request-pagination", "aria-label": "请求记录分页" },
           h("button", { class: "btn", type: "button", disabled: data.page <= 1, text: "上一页", onclick: () => goToPage(data.page - 1) }),

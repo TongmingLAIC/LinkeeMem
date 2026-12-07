@@ -165,6 +165,10 @@ input[type="number"] { width: 96px; }
 
 .request-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px; }
 .request-table, .request-detail { overflow-x: auto; }
+.request-source-row.is-expanded > td { background: #edf2fa; }
+.request-detail-row > td { padding: 0 0 12px; }
+.request-detail { padding: 16px; background: #fff; border: 1px solid var(--line); border-radius: 0 0 8px 8px; }
+.request-detail h2 { margin-top: 0; }
 .request-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .request-pagination .btn { justify-content: center; }
 .page-gap { padding: 0 4px; color: var(--faint); }
