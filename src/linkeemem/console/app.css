@@ -169,6 +169,8 @@ input[type="number"] { width: 96px; }
 .request-detail-row > td { padding: 0 0 12px; }
 .request-detail { padding: 16px; background: #fff; border: 1px solid var(--line); border-radius: 0 0 8px 8px; }
 .request-detail h2 { margin-top: 0; }
+.trace-toggle { display: flex; align-items: center; gap: 6px; margin: 12px 0; }
+.trace-toggle input { width: auto; }
 .request-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .request-pagination .btn { justify-content: center; }
 .page-gap { padding: 0 4px; color: var(--faint); }

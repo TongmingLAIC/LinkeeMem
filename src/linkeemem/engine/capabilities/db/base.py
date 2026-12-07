@@ -28,6 +28,8 @@ from .safeguard import (
     is_destructive_sql,
 )
 
+from linkeemem.request_trace import timed, span
+
 
 class BaseSQLDialect:
     """Common async-friendly SQLAlchemy wrapper."""
@@ -68,6 +70,7 @@ class BaseSQLDialect:
 
         return await asyncio.to_thread(_run)
 
+    @timed("db.schema_read")
     async def describe(self, engine: Engine, table: str) -> TableSchema:
         def _run() -> TableSchema:
             insp = inspect(engine)
@@ -110,6 +113,7 @@ class BaseSQLDialect:
             engine, bounded, row_limit=row_limit, timeout_s=timeout_s,
         )
 
+    @timed("db.validate_sql")
     def _validate_readonly_sql(self, sql: str, row_limit: int) -> None:
         if not sql or not sql.strip():
             raise CapabilityError("db", "Empty SQL")
@@ -127,6 +131,7 @@ class BaseSQLDialect:
     def _bound_query(self, sql: str, row_limit: int) -> str:
         return ensure_row_limit(sql, row_limit)
 
+    @timed("db.execute_sql")
     async def _execute_bounded_readonly(
         self, engine: Engine, bounded: str, *, row_limit: int, timeout_s: float,
     ) -> QueryResult:

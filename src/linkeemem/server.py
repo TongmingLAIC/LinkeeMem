@@ -43,6 +43,8 @@ from linkeemem.memory_port import (
 )
 from linkeemem.paths import SHARED_AGENT, prepare_environment, product_root, shared_profile
 
+from linkeemem.request_trace import timed, span
+
 INSTRUCTIONS = (
     "LinkeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
     "回答前调用 memory_recall。个人偏好、私密事实和决定请用 memory_save；不要把私密内容写进文档、表格或图谱。"
@@ -512,40 +514,41 @@ class Server:
                 return self._call(name, arguments, caller)
 
     def _call(self, name: str, arguments: Any, caller: str | None = None) -> dict[str, Any]:
-        if not isinstance(arguments, dict):
-            raise ValueError("arguments 必须是对象")
-        auth = current_auth.get()
-        resets: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
-        client_info = current_client_info.get() or self.client_info
-        device, agent_hint = resolve_device(
-            auth=auth,
-            headers=current_request_headers.get(),
-            client_info=client_info,
-            arguments=arguments,
-            remote=current_remote.get(),
-            auto_stdio=current_stdio_auto_device.get(),
-        )
-        if auth is None:
-            effective_agent = self._agent(arguments, agent_hint or caller)
-            resets.append((current_agent, current_agent.set(effective_agent)))
-            library = _library_name(arguments.get("profile"))
-            if library:
-                resets.append((current_profile, current_profile.set(library)))
-        else:
-            if name == "dream_configure" and not auth.allows(name):
-                # Not in any team role's tools; say where the setting lives instead of a bare refusal.
-                raise PermissionError("团队令牌不能修改全站沉淀时机，请使用平台管理接口")
-            if not auth.allows(name):
-                raise PermissionError(f"无权调用 {name}")
-            if name.removeprefix(_INTERNAL_PREFIX) == "operation_begin":
-                mode = arguments.get("mode", "read")
-                if not auth.allows_operation_mode(mode):
-                    raise PermissionError(f"当前角色不允许创建 {mode} operation")
-            effective_agent = auth.client or auth.person
-            resets.append((current_agent, current_agent.set(effective_agent)))
-            resets.append((current_person, current_person.set(auth.person)))
-            resets.append((current_profile, current_profile.set(auth.workspace)))
-        resets.append((current_device, current_device.set(device)))
+        with span("request.prepare"):
+            if not isinstance(arguments, dict):
+                raise ValueError("arguments 必须是对象")
+            auth = current_auth.get()
+            resets: list[tuple[contextvars.ContextVar[Any], contextvars.Token[Any]]] = []
+            client_info = current_client_info.get() or self.client_info
+            device, agent_hint = resolve_device(
+                auth=auth,
+                headers=current_request_headers.get(),
+                client_info=client_info,
+                arguments=arguments,
+                remote=current_remote.get(),
+                auto_stdio=current_stdio_auto_device.get(),
+            )
+            if auth is None:
+                effective_agent = self._agent(arguments, agent_hint or caller)
+                resets.append((current_agent, current_agent.set(effective_agent)))
+                library = _library_name(arguments.get("profile"))
+                if library:
+                    resets.append((current_profile, current_profile.set(library)))
+            else:
+                if name == "dream_configure" and not auth.allows(name):
+                    # Not in any team role's tools; say where the setting lives instead of a bare refusal.
+                    raise PermissionError("团队令牌不能修改全站沉淀时机，请使用平台管理接口")
+                if not auth.allows(name):
+                    raise PermissionError(f"无权调用 {name}")
+                if name.removeprefix(_INTERNAL_PREFIX) == "operation_begin":
+                    mode = arguments.get("mode", "read")
+                    if not auth.allows_operation_mode(mode):
+                        raise PermissionError(f"当前角色不允许创建 {mode} operation")
+                effective_agent = auth.client or auth.person
+                resets.append((current_agent, current_agent.set(effective_agent)))
+                resets.append((current_person, current_person.set(auth.person)))
+                resets.append((current_profile, current_profile.set(auth.workspace)))
+            resets.append((current_device, current_device.set(device)))
         try:
             if current_remote.get() and name in REMOTE_PATH_TOOLS:
                 raise PermissionError("云端模式不能读取服务器上的本地路径，请改用正文导入")
@@ -592,11 +595,13 @@ class Server:
             public["description"] = text
         return public
 
+    @timed("tool.forward")
     def _forward(self, internal: str, arguments: dict[str, Any]) -> dict[str, Any]:
         forwarded = dict(arguments)
         forwarded["profile"] = self.memory.profile
         return self.plane.call(internal, forwarded)
 
+    @timed("tool.catalogue")
     def _internal_tool(self, name: str) -> str:
         names = {str(tool.get("name") or "") for tool in self.plane.tool_definitions()}
         if name in names:
@@ -637,6 +642,7 @@ class Server:
         if owner != auth.workspace:
             raise PermissionError("无权修改这条常用语")
 
+    @timed("evolution.queue_material")
     def _queue_material(self, name: str, arguments: dict[str, Any]) -> None:
         text = _material_text(name, arguments)
         if text:
@@ -644,6 +650,7 @@ class Server:
             source = f"ws:{auth.workspace}:{name}" if auth is not None else name
             self.evolution.note_material(source=source, content=text)
 
+    @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "memory_save":
             auth = current_auth.get()

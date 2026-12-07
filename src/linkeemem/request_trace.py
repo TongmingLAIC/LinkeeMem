@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import inspect
 import math
 import os
 import socket
@@ -12,8 +13,9 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Iterator
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from typing import Any, Callable, Iterator
 
 from linkeemem.paths import memory_root
 
@@ -74,12 +76,20 @@ def database(*, create: bool = True) -> Iterator[sqlite3.Connection]:
 
 
 def _write(action: Any) -> None:
-    try:
-        with database() as connection:
-            action(connection)
-    except (OSError, sqlite3.Error):
-        # 不打印异常正文：路径等部署信息不进入公共日志。
-        print("[linkeemem timing] record write failed", file=sys.stderr)
+    for attempt in range(3):
+        try:
+            with database() as connection:
+                action(connection)
+            return
+        except (OSError, sqlite3.Error) as exc:
+            # 首次并发建库也可能遇到短暂的 WAL/结构锁；只重试锁冲突。
+            code = getattr(exc, "sqlite_errorcode", 0) or 0
+            if (code & 255) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED} and attempt < 2:
+                time.sleep(0.005 * (attempt + 1))
+                continue
+            # 不打印异常正文：路径等部署信息不进入公共日志。
+            print("[linkeemem timing] record write failed", file=sys.stderr)
+            return
 
 
 @dataclass
@@ -127,7 +137,8 @@ def request(tool: str, profile: str, caller: str, *, person: str = "", transport
     token = current_trace.set(trace)
     parent_token = current_span.set(None)
     error = None
-    _begin(trace)
+    with span("trace.initialize", "overhead"):
+        _begin(trace)
     try:
         yield trace
     except BaseException as exc:
@@ -195,6 +206,56 @@ def _visible(row: sqlite3.Row) -> dict[str, Any]:
     return result
 
 
+def timed(name: str) -> Callable[[Any], Any]:
+    """同步/异步业务阶段共用；不采集参数，未开启请求记录时直接执行。"""
+    def decorate(function: Any) -> Any:
+        if inspect.iscoroutinefunction(function):
+            @wraps(function)
+            async def asynchronous(*args: Any, **kwargs: Any) -> Any:
+                if current_trace.get() is None:
+                    return await function(*args, **kwargs)
+                with span(name):
+                    return await function(*args, **kwargs)
+            return asynchronous
+
+        @wraps(function)
+        def synchronous(*args: Any, **kwargs: Any) -> Any:
+            if current_trace.get() is None:
+                return function(*args, **kwargs)
+            with span(name):
+                return function(*args, **kwargs)
+        return synchronous
+    return decorate
+
+
+def completed_event(name: str, duration_ms: float) -> None:
+    """将已有存储计时接入时间线；只接收固定事件名，不复制日志字段。"""
+    trace = current_trace.get()
+    if trace is None or not math.isfinite(duration_ms):
+        return
+    ended = time.perf_counter()
+    elapsed = max(0, min(duration_ms, (ended - trace.started) * 1000))
+    now = datetime.now(timezone.utc)
+    row = {"span_id": uuid.uuid4().hex, "trace_id": trace.trace_id, "parent_span_id": current_span.get(),
+           "name": name[:120], "kind": "phase", "started_at": (now - timedelta(milliseconds=elapsed)).isoformat(timespec="milliseconds"),
+           "ended_at": now.isoformat(timespec="milliseconds"), "offset_ms": (ended - trace.started) * 1000 - elapsed,
+           "duration_ms": elapsed, "status": "recorded", "error_type": None}
+    with trace.lock:
+        trace.spans.append(row)
+
+
+def coverage(duration_ms: float | None, spans: list[dict[str, Any]]) -> dict[str, float]:
+    """合并嵌套/并行区间后算覆盖，不把子阶段重复相加。"""
+    total = max(0, duration_ms or 0)
+    intervals = sorted((max(0, row["offset_ms"]), min(total, row["offset_ms"] + row["duration_ms"])) for row in spans)
+    covered, end = 0.0, 0.0
+    for start, stop in intervals:
+        if stop > max(start, end):
+            covered += stop - max(start, end)
+        end = max(end, stop)
+    return {"covered_ms": min(total, covered), "uncovered_ms": max(0, total - covered)}
+
+
 def query(profile: str, params: dict[str, list[str]] | None) -> dict[str, Any]:
     """只由已鉴权的管理接口调用；所有查询都限定库。"""
     params = params or {}
@@ -238,8 +299,9 @@ def query(profile: str, params: dict[str, list[str]] | None) -> dict[str, Any]:
                 row = connection.execute("SELECT * FROM requests WHERE trace_id=? AND profile=?", (trace_id, profile)).fetchone()
                 if row is None:
                     return {**result, "request": None, "spans": []}
-                return {"request": _visible(row), "spans": [dict(row) for row in connection.execute(
-                    "SELECT * FROM spans WHERE trace_id=? ORDER BY offset_ms", (trace_id,))]}
+                spans = [dict(item) for item in connection.execute(
+                    "SELECT * FROM spans WHERE trace_id=? ORDER BY offset_ms", (trace_id,))]
+                return {"request": _visible(row), "spans": spans, **coverage(row["duration_ms"], spans)}
             where = " AND ".join(clauses)
             order = "duration_ms DESC, started_at DESC, trace_id DESC" if value("sort") == "duration" else "started_at DESC, trace_id DESC"
             result["total"] = connection.execute(f"SELECT COUNT(*) FROM requests WHERE {where}", values).fetchone()[0]

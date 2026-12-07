@@ -11,6 +11,7 @@ from linkeemem.engine.core.contracts import ToolAccess
 from linkeemem.engine.core.hooks import AskUser, Deny, Rewrite
 from linkeemem.engine.core.logging import bind_context, current_context
 from linkeemem.engine.core.tools import ToolRegistry
+from linkeemem.request_trace import span
 
 # These legacy tools perform conversational generation internally. Codex instead
 # writes SQL/triples, and publishes externally prepared graph assertions.
@@ -64,9 +65,11 @@ class DataPlane:
         with bind_context(ctx):
             try:
                 schema = {**spec.input_schema, 'additionalProperties': False}
-                Draft202012Validator(schema).validate(args)
+                with span('tool.validate'):
+                    Draft202012Validator(schema).validate(args)
                 if self.hooks:
-                    decision = await self.hooks.pre(name, args)
+                    with span('hooks.before'):
+                        decision = await self.hooks.pre(name, args)
                     if isinstance(decision, Deny):
                         raise PermissionError(decision.reason)
                     if isinstance(decision, AskUser):
@@ -75,15 +78,18 @@ class DataPlane:
                         return result
                     if isinstance(decision, Rewrite):
                         args = dict(decision.new_args)
-                        Draft202012Validator(schema).validate(args)
-                result = await spec.handler(**args)
+                        with span('tool.validate'):
+                            Draft202012Validator(schema).validate(args)
+                with span('tool.handler'):
+                    result = await spec.handler(**args)
                 return result
             except BaseException as exc:
                 error = exc
                 raise
             finally:
                 if self.hooks:
-                    await self.hooks.post(name, args, result, error)
+                    with span('hooks.after'):
+                        await self.hooks.post(name, args, result, error)
 
     @property
     def revision(self):

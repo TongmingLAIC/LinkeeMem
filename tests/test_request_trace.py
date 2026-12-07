@@ -40,7 +40,7 @@ class RequestTraceTests(unittest.TestCase):
         result = tracing.query("alpha", {"trace_id": [trace.trace_id]})
         self.assertEqual(result["request"]["status"], "error")
         self.assertEqual(result["request"]["error_type"], "ValueError")
-        outer, inner = result["spans"]
+        outer, inner = [row for row in result["spans"] if row["name"] in {"outer", "inner"}]
         self.assertEqual(inner["parent_span_id"], outer["span_id"])
         self.assertGreaterEqual(outer["duration_ms"], inner["duration_ms"])
         self.assertIsNotNone(outer["ended_at"])
@@ -85,7 +85,7 @@ class RequestTraceTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             ids.add(rows[0]["trace_id"])
             spans = tracing.query(f"team-{index}", {"trace_id": [rows[0]["trace_id"]]})["spans"]
-            self.assertEqual([span["name"] for span in spans], [f"worker-{index}"])
+            self.assertEqual([span["name"] for span in spans], ["trace.initialize", f"worker-{index}"])
         self.assertEqual(len(ids), 12)
 
     def test_multi_writer_and_retention_cascades(self):
@@ -118,9 +118,18 @@ for index in range(6):
 """
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
         workers = [subprocess.Popen([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(4)]
-        for worker in workers:
-            output, errors = worker.communicate(timeout=20)
-            self.assertEqual(worker.returncode, 0, errors.decode())
+        results = []
+        try:
+            for worker in workers:
+                output, errors = worker.communicate(timeout=20)
+                results.append((worker.returncode, errors))
+        finally:
+            for worker in workers:
+                if worker.poll() is None:
+                    worker.kill()
+                worker.communicate()
+        for code, errors in results:
+            self.assertEqual(code, 0, errors.decode())
             self.assertEqual(errors, b"")
         result = tracing.query("alpha", {})
         self.assertEqual(result["total"], 24)

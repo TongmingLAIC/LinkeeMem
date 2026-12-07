@@ -15,6 +15,8 @@ from linkeemem.engine.core.registry import graph_registry
 # Importing providers populates graph_registry.
 from . import providers  # noqa: F401
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("graph.service")
 
 
@@ -30,6 +32,7 @@ class GraphService:
         self.data_dir = data_dir
         self.storage_dir = storage_dir
 
+    @timed("graph.load")
     async def load_from_profile(self) -> dict[str, int]:
         """Read every JSONL under data_dir/triplets/, upsert into the store."""
         triplets_dir = self.data_dir / "triplets"
@@ -80,9 +83,11 @@ class GraphService:
         _log.info("graph_loaded_from_profile", extra={"count": count})
         return {"triples_loaded": count}
 
+    @timed("graph.search")
     async def search_entities(self, query: str, *, top_k: int = 5) -> list[dict[str, Any]]:
         return [e.model_dump() for e in await self.store.search_entities(query, top_k=top_k)]
 
+    @timed("graph.traverse")
     async def traverse(
         self,
         start: str,
@@ -97,6 +102,7 @@ class GraphService:
         )
         return [p.model_dump() for p in paths]
 
+    @timed("graph.neighbors")
     async def neighbors(
         self,
         entity: str,
@@ -110,6 +116,7 @@ class GraphService:
         )
         return [e.model_dump() for e in edges]
 
+    @timed("graph.write")
     async def upsert(self, triples: list[dict[str, Any]]) -> dict[str, int]:
         parsed = [GraphTriple(**t) for t in triples]
         for triple in parsed:
@@ -139,6 +146,7 @@ class GraphService:
             await close()
 
 
+@timed("graph.load")
 def build_graph_service(settings: Settings) -> GraphService:
     storage_dir = settings.data.storage_dir
     storage_dir.mkdir(parents=True, exist_ok=True)

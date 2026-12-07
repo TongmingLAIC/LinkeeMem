@@ -830,13 +830,55 @@
 
   /* ---- 请求耗时 ---- */
 
+  const PHASE_NAMES = {
+    "trace.initialize": "请求记录初始化与写入", "request.prepare": "参数、身份与权限准备",
+    queue: "等待执行", response: "构造响应", setup: "准备存储配置", operation: "打开 / 校验数据操作",
+    assemble: "初始化数据服务", call: "执行底层工具", close: "关闭数据服务", save_skills: "保存技能使用记录", workspace: "准备工作区",
+    "device.resolve": "识别设备", "device.update": "更新设备档案与拓扑", "device.list": "查询设备",
+    "tool.dispatch": "处理工具参数与业务", "tool.catalogue": "查找工具定义", "tool.forward": "转发底层工具",
+    "tool.validate": "校验工具参数", "tool.handler": "执行工具处理逻辑", "hooks.before": "执行前权限与审计检查", "hooks.after": "执行后审计与记账",
+    "memory.save": "保存记忆", "memory.save_batch": "批量保存记忆", "memory.import": "导入对话",
+    "memory.deduplicate": "检查重复记忆", "memory.exact_match": "查找精确匹配", "memory.check_replaceable": "校验记忆替换权限",
+    "memory.save_turns": "去重并保存原始对话", "memory.recall": "召回与过滤记忆", "memory.recall_context": "检索经验参考记忆",
+    "memory.get": "读取记忆", "memory.lookup": "查询记忆归属", "memory.forget": "删除 / 归档记忆", "memory.rollup": "准备团队汇总", "memory.commit_team": "写入团队汇总",
+    "memory.store_save": "记忆存储写入", "memory.store_save_batch": "记忆存储批量写入", "memory.store_recall": "检索与合并候选记忆",
+    "memory.store_get": "读取存储记录", "memory.store_forget": "修改存储记录状态", "memory.vector_write": "生成并保存记忆向量",
+    "memory.vector_batch": "批量生成并保存向量", "memory.recall_counter": "更新召回计数", "memory.exact_search": "精确检索",
+    "memory.vector_search": "向量召回", "memory.vector_rank": "向量相似度计算与排序", "memory.keyword_search": "关键词检索",
+    "evolution.normalize": "整理消息", "evolution.check_skip": "判断是否跳过", "evolution.ingest": "接收经验材料",
+    "evolution.run": "触发经验处理", "evolution.continue": "接收模型续跑结果", "evolution.generate": "准备经验生成",
+    "evolution.model": "请求并解析经验模型结果", "evolution.accept_summary": "处理摘要结果", "evolution.accept_decision": "处理决策结果",
+    "evolution.apply": "应用经验处理结果", "evolution.commit_experience": "保存经验", "evolution.write_shortcut": "保存生成的常用语",
+    "evolution.pending_write": "保存待续跑任务", "evolution.pending_read": "读取待续跑任务", "evolution.pending_delete": "清理待续跑任务",
+    "evolution.config_read": "读取沉淀配置", "evolution.config_write": "修改沉淀配置", "evolution.enqueue": "加入后台沉淀队列",
+    "evolution.claim": "领取待处理任务", "evolution.material_write": "保存待沉淀资料", "evolution.queue_material": "收集新增资料", "evolution.lock_wait": "等待经验存储锁",
+    "shortcut.list": "查询常用语", "shortcut.lookup": "检查已有常用语", "shortcut.create": "新增常用语", "shortcut.update": "修改常用语", "shortcut.delete": "删除常用语",
+    "db.connect": "连接记忆数据库", "db.schema": "检查数据库结构", "db.query": "执行记忆查询", "db.write_transaction": "数据库写入与提交（含锁等待）", "db.vector_write": "写入向量数据",
+    "db.list_tables": "列出数据表", "db.describe": "读取数据表结构", "db.query_sql": "执行数据表查询", "db.query_nl": "生成并执行 SQL",
+    "db.query_snapshot": "查询数据快照", "db.rollback": "回退数据版本", "db.validate_sql": "校验只读 SQL", "db.execute_sql": "连接数据库并执行 SQL", "db.schema_read": "读取数据库元数据",
+    "db.read_csv": "读取与解析 CSV", "db.import_rows": "写入导入的数据行", "db.prepare_records": "整理导入记录",
+    "kb.compatibility": "检查索引兼容性", "kb.search": "检索知识库", "kb.reindex": "重建知识索引", "kb.fallback": "切换关键词检索",
+    "kb.list_documents": "列出知识文档", "kb.search_snapshot": "检索知识快照", "kb.rollback": "回退知识版本", "kb.keyword_index": "加载关键词索引", "kb.keyword_snapshot": "加载快照关键词索引",
+    "kb.vector_search": "向量检索（含重试）", "kb.keyword_search": "关键词检索与排序", "kb.embedding": "生成查询向量", "kb.vector_query": "查询向量索引", "kb.rewrite": "生成检索子问题", "kb.merge": "合并与排序检索结果",
+    "kb.import_text": "导入知识正文", "kb.import_file": "读取与导入知识文件", "kb.index_write": "生成向量并写入分块索引", "kb.delete": "删除知识文档",
+    "graph.load": "加载图谱", "graph.search": "检索图谱实体", "graph.traverse": "遍历图谱", "graph.neighbors": "查询相邻实体", "graph.write": "更新图谱",
+    "graph.import_text": "导入图谱文本", "graph.extract": "抽取图谱关系", "graph.persist": "保存图谱来源与关系",
+    "skill.load": "加载技能目录", "skill.catalogue": "读取技能清单", "skill.list": "列出技能", "skill.get": "读取技能", "skill.search": "匹配技能", "skill.write": "更新技能", "skill.persist": "保存技能与文件",
+    "model.request": "请求模型服务", "model.parse": "解析模型输出", "embedding.request": "请求向量服务",
+    "workspace.inspect": "检查工作区", "workspace.import": "导入工作区文件", "file.read": "读取源文件", "graph.lineage": "构建图谱来源链",
+    "build.status": "读取构建状态", "build.start": "准备构建", "build.freeze": "冻结构建结果", "build.verify": "校验构建", "build.export": "导出构建结果",
+    "kb.import_path": "导入知识目录", "kb.update_workspace": "更新知识工作区", "graph.import_file": "从文件导入图谱",
+    "db.import_csv": "导入 CSV", "db.import_records": "导入结构化记录", "db.import_file": "导入数据文件", "db.update_csv": "更新 CSV 数据", "db.update_records": "更新结构化记录", "db.update_file": "更新数据文件", "db.delete_source": "删除来源数据",
+    audit_tail_load: "加载审计日志末尾", audit_append: "写入审计日志", ledger_append: "写入导入台账", store_schema_open: "打开存储与检查结构",
+  };
+
   function viewRequests(view, ticket) {
     const filters = state.requests;
     const params = { ...filters, limit: 50 };
     for (const key of ["since", "until"]) {
       if (params[key]) params[key] = new Date(params[key]).toISOString();
     }
-    const statusName = (value) => ({ success: "成功", error: "失败", cancelled: "取消", running: "执行中", interrupted: "已中断", unknown: "状态未知" }[value] || value);
+    const statusName = (value) => ({ success: "成功", error: "失败", cancelled: "取消", running: "执行中", interrupted: "已中断", unknown: "状态未知", recorded: "已记录" }[value] || value);
     const date = (value) => value ? new Date(value).toLocaleString(undefined, {
       year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
     }) : "—";
@@ -921,19 +963,25 @@
           return count;
         };
         const total = Math.max(request.duration_ms || 0, 1);
+        const phaseTable = h("div", { class: "trace-phases" });
+        const renderPhases = (all) => phaseTable.replaceChildren(table(["操作", "开始 / 结束", "耗时", "时间线（整次请求）"],
+          spans.filter((item) => all || depth(item) <= 2 || item.kind === "internal_tool").map((item) => [
+            h("div", { class: "trace-name", title: item.name, vars: { "--depth": depth(item) } }, h("span", { text: PHASE_NAMES[item.name] || item.name }),
+              h("small", { text: `${({ tool: "工具", internal_tool: "内部工具", phase: "阶段", overhead: "记录开销" }[item.kind] || item.kind)} · ${statusName(item.status)}${item.error_type ? ` · ${item.error_type}` : ""}` })),
+            h("span", { text: `${date(item.started_at)} / ${date(item.ended_at)}` }), ms(item.duration_ms),
+            h("div", { class: "trace-track", title: `请求开始后 +${item.offset_ms.toFixed(2)} ms 执行，持续 ${ms(item.duration_ms)}` },
+              h("span", { class: "trace-bar", vars: { "--offset": `${Math.min(100, item.offset_ms / total * 100)}%`, "--width": `${Math.min(100, item.duration_ms / total * 100)}%` } })),
+          ])));
+        renderPhases(false);
         details.replaceChildren(...[
           h("h2", { text: `${request.tool} · ${statusName(request.status)}` }),
-          h("p", { class: "mono", text: request.trace_id }),
+          h("p", {}, "请求编号：", h("span", { class: "mono", text: request.trace_id })),
           h("p", { text: `${date(request.started_at)} → ${date(request.ended_at)} · ${ms(request.duration_ms)} · ${request.transport}` }),
           h("p", { text: "服务端耗时，包含排队和响应构造。嵌套、并行操作的耗时不能相加；执行中的明细在结束后写入。" }),
+          h("p", { class: "meta", text: `灰色为整次请求，深色为该操作执行区间。${result.uncovered_ms == null ? "" : `未覆盖耗时 ${ms(result.uncovered_ms)}（已合并嵌套和并行区间）。`}最终保存性能记录的耗时不计入本次请求。` }),
           request.error_type ? notice(request.error_type, "error") : null,
-          table(["操作", "开始 / 结束", "耗时", "时间线"], spans.map((span) => [
-            h("div", { class: "trace-name", vars: { "--depth": depth(span) } }, span.name,
-              h("small", { text: ` ${span.kind} · ${statusName(span.status)}${span.error_type ? ` · ${span.error_type}` : ""}` })),
-            h("span", { text: `${date(span.started_at)} / ${date(span.ended_at)}` }), ms(span.duration_ms),
-            h("div", { class: "trace-track", title: `+${span.offset_ms.toFixed(2)} ms` },
-              h("span", { class: "trace-bar", vars: { "--offset": `${Math.min(100, span.offset_ms / total * 100)}%`, "--width": `${Math.min(100, span.duration_ms / total * 100)}%` } })),
-          ])),
+          h("label", { class: "trace-toggle" }, h("input", { type: "checkbox", onchange: (event) => renderPhases(event.target.checked) }), ` 显示全部细分阶段（共 ${spans.length} 项）`),
+          phaseTable,
         ].filter(Boolean));
       });
       const rows = data.items.map((item) => {

@@ -28,6 +28,8 @@ from filelock import FileLock
 
 from linkeemem.paths import product_root
 
+from linkeemem.request_trace import timed, span
+
 DEVICE_TYPES = frozenset({"phone", "watch", "pc", "tablet", "speaker", "car", "server", "unknown"})
 _TYPE_ALIASES = {
     "mobile": "phone",
@@ -354,6 +356,7 @@ def _default_platform() -> str:
     return sys.platform[:40]
 
 
+@timed("device.resolve")
 def resolve_device(
     *,
     auth: Any = None,
@@ -527,6 +530,7 @@ def _connect_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
+@timed("device.update")
 def touch_device(
     profile: str,
     device: DeviceContext | None,
@@ -780,6 +784,7 @@ def _project_device_to_graph(
         return False
 
 
+@timed("device.list")
 def list_devices(
     profile: str,
     *,

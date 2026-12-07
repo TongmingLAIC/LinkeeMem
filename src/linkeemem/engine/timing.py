@@ -115,6 +115,9 @@ def report_event(name: str, ms: float, **fields: Any) -> None:
     ``[linkeemem slow]`` prefix once it reaches ``LINKEE_SLOW_MS``. Like
     ``CallTimer``, only names, sizes and durations are recorded.
     """
+    from linkeemem.request_trace import completed_event
+
+    completed_event(name, ms)
     entry: dict[str, Any] = {
         "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "event": name,

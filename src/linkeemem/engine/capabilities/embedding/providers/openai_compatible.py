@@ -26,6 +26,8 @@ from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.registry import embedding_registry
 from linkeemem.engine.core.recovery import read_retry_budget_active
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("embedding.openai_compatible")
 
 # Published dimensions for the most common models. If the runtime sees a
@@ -138,6 +140,7 @@ class OpenAICompatibleEmbedding:
 
     # -------------------------------------------------------------- private
 
+    @timed("embedding.request")
     async def _call(self, inputs: list[str]) -> list[list[float]]:
         url = f"{self._api_base}/embeddings"
         payload = {"model": self._model, "input": inputs}

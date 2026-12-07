@@ -28,6 +28,8 @@ from linkeemem.engine.capabilities.kb.providers import chroma_store  # noqa: F40
 from .code_skills import build_code_skills
 from .loader import SkillManifest, discover_skills
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("skills.service")
 
 
@@ -52,6 +54,7 @@ class SkillsService:
 
     # ------------------------------------------------------------ lifecycle
 
+    @timed("skill.catalogue")
     def _load_catalog(self) -> None:
         manifests = discover_skills(self._skills_dir)
         if self._profile_skills_dir.resolve() != self._skills_dir.resolve():
@@ -59,6 +62,7 @@ class SkillsService:
         self._by_name = {m.name: m for m in manifests}
         self._catalog_loaded = True
 
+    @timed("skill.load")
     async def load(self) -> dict[str, int]:
         # Built-in/user skills load first; profile-scoped skills override a
         # same-named base skill without mutating the shared catalogue.
@@ -102,6 +106,7 @@ class SkillsService:
 
     # --------------------------------------------------------------- public
 
+    @timed("skill.list")
     def list_skills(self) -> list[dict[str, Any]]:
         if not self._catalog_loaded:
             self._load_catalog()
@@ -117,6 +122,7 @@ class SkillsService:
             for m in self._by_name.values()
         ]
 
+    @timed("skill.get")
     def get(self, name: str) -> dict[str, Any]:
         if not self._catalog_loaded:
             self._load_catalog()
@@ -133,6 +139,7 @@ class SkillsService:
             "path": str(m.path),
         }
 
+    @timed("skill.search")
     async def search(self, query: str, *, top_k: int = 3) -> list[dict[str, Any]]:
         if not self._embedding or not self._store:
             # Local catalog search remains available without an embedding service.
@@ -159,6 +166,7 @@ class SkillsService:
             for h in hits
         ]
 
+    @timed("skill.write")
     async def upsert(
         self,
         *,

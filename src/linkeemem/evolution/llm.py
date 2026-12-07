@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from linkeemem.request_trace import timed, span
+
 DEFAULT_TIMEOUT_S = 60.0
 # Rate limits, overload and gateway errors pass; a retry later may succeed.
 _TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
@@ -110,6 +112,7 @@ class ChatClient:
             "transient": transient,
         }
 
+    @timed("model.request")
     def _complete(self, prompt: str, *, max_tokens: int) -> str:
         if not self.configured:
             raise LlmNotConfigured("未配置 SKILL_EVOLUTION_LLM_BASE_URL / API_KEY / MODEL")
