@@ -291,7 +291,7 @@ mem.example.com {
 
 云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
 
-用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。
+用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。图谱查询（`graph_neighbors`、`graph_traverse`）同理：来源文件只留文件名，引擎为关系留存的证据文件不给出位置；证据文件和内部记录都还在资料目录里，更新和撤回照常。
 
 <a id="operations"></a>
 
