@@ -41,12 +41,16 @@ class CallTimer:
         self.fields: dict[str, Any] = {}
         self.phases: dict[str, float] = {}
         self._started = time.perf_counter()
+        self._started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
     @contextmanager
     def phase(self, name: str) -> Iterator[None]:
+        from linkeemem.request_trace import span
+
         started = time.perf_counter()
         try:
-            yield
+            with span(name):
+                yield
         finally:
             self.phases[name] = self.phases.get(name, 0.0) + (time.perf_counter() - started) * 1000
 
@@ -54,10 +58,13 @@ class CallTimer:
         self.fields.update({key: value for key, value in fields.items() if value is not None})
 
     def finish(self, *, error: str | None = None) -> dict[str, Any]:
+        from linkeemem.request_trace import current_trace, current_span
+
         total = (time.perf_counter() - self._started) * 1000
         threshold = slow_threshold_ms()
         entry: dict[str, Any] = {
             "at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "started_at": self._started_at,
             "tool": self.tool,
             **self.fields,
             "total_ms": round(total, 1),
@@ -66,6 +73,9 @@ class CallTimer:
         }
         if error:
             entry["error"] = error
+        trace = current_trace.get()
+        if trace is not None:
+            entry.update(trace_id=trace.trace_id, span_id=current_span.get())
         entry["slow"] = threshold > 0 and total >= threshold
         _report(entry)
         return entry

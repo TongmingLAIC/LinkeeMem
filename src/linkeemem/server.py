@@ -468,7 +468,7 @@ class Server:
             elif method == "tools/list":
                 result = {"tools": self.tool_definitions()}
             elif method == "tools/call":
-                value = self._call(str(params.get("name") or ""), params.get("arguments") or {})
+                value = self.call_tool(str(params.get("name") or ""), params.get("arguments") or {}, self.client_name or "agent")
                 result = {
                     "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}],
                     "structuredContent": value,
@@ -499,7 +499,17 @@ class Server:
         return tools
 
     def call_tool(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
-        return self._call(name, arguments, caller)
+        from linkeemem.request_trace import request, span
+
+        auth = current_auth.get()
+        profile = auth.workspace if auth is not None else self.profile
+        with request(name, profile, caller, person=auth.person if auth else "") as trace:
+            if auth is None and isinstance(arguments, dict):
+                profile = _library_name(arguments.get("profile")) or self.profile
+            if trace is not None:
+                trace.profile = profile
+            with span(name, "tool"):
+                return self._call(name, arguments, caller)
 
     def _call(self, name: str, arguments: Any, caller: str | None = None) -> dict[str, Any]:
         if not isinstance(arguments, dict):

@@ -185,6 +185,8 @@ uv run --locked python scripts/run_http.py
 
 页面上可以改正文、归档和恢复记忆，彻底删除只在个人模式提供。团队模式下的沉淀时机到管理平台修改。
 
+**请求记录**页展示每次 MCP 工具调用的开始/结束时间、服务端耗时、调用端和状态，点击一条记录查看内部工具及阶段时间线。时间戳存 UTC，页面按浏览器本地时区显示；耗时包含 MCP 并发排队和响应构造，不含网络传输，嵌套和并行操作的耗时不能相加。只记录元数据，不存参数和记忆正文。共用数据目录的多个 stdio 进程共用 `LINKEE_DATA_ROOT/observability/requests.sqlite3`。默认开启，设 `LINKEE_REQUEST_TIMING=0` 关闭；默认保留 7 天、最多 10000 条，分别由 `LINKEE_REQUEST_RETENTION_DAYS` 和 `LINKEE_REQUEST_MAX_RECORDS` 配置，在写入时分批清理。执行中先显示请求，内部明细在结束后写入；本机进程退出遗留的请求显示中断，不补造结束时间，其他主机或无法判断的进程状态显示未知。响应之后继续运行的后台工作不在该请求时间线内。
+
 <a id="connect"></a>
 
 ## 接入智能体

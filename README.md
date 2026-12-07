@@ -185,6 +185,8 @@ When several agent clients each start a stdio process, they all open the same da
 
 On the page you can edit, archive and restore memories; permanent deletion is offered in personal mode only. In team mode, change the sedimentation timing from the admin platform.
 
+The **Request records** (请求记录) tab shows MCP tool calls with start/end timestamps, server duration, caller and status. Open a record to inspect its internal tools and phase timeline. Timestamps are stored in UTC and displayed in your browser's local time. Server duration includes the MCP concurrency queue and response construction, but excludes network transit; nested and parallel durations must not be added together. Records contain metadata only, never arguments or memory content. Multiple stdio processes sharing a data root share the SQLite history at `LINKEE_DATA_ROOT/observability/requests.sqlite3`. Recording is enabled by default; set `LINKEE_REQUEST_TIMING=0` to disable it. Defaults are 7 days and 10,000 requests, configurable with `LINKEE_REQUEST_RETENTION_DAYS` and `LINKEE_REQUEST_MAX_RECORDS`; cleanup runs in bounded batches during writes. In-flight records are visible immediately, with internal spans saved on completion. A dead local process is shown as interrupted without inventing an end time; other hosts and uncertain process states are shown as unknown. Background work after a response is outside this request timeline.
+
 <a id="connect"></a>
 
 ## Connect an agent

@@ -20,7 +20,7 @@
   const REVIEW = { pending: ["待评测", "tag-gold"], approved: ["已通过", "tag-green"], rejected: ["已驳回", "tag-default"] };
   const SECTIONS = [
     ["overview", "总览"], ["memories", "记忆"], ["shortcuts", "常用语与沉淀"], ["kb", "知识库"],
-    ["db", "数据表"], ["graph", "图谱"], ["skills", "技能"],
+    ["db", "数据表"], ["graph", "图谱"], ["skills", "技能"], ["requests", "请求记录"],
   ];
   const RANGES = [[0, "全部时间"], [7, "近 7 天"], [30, "近 30 天"], [90, "近 90 天"]];
   const SORTS = [["created", "最新写入"], ["updated", "最近更新"], ["recall", "召回最多"]];
@@ -50,6 +50,7 @@
     editing: false,
     draft: "",
     graph: { q: "", entity: "" },
+    requests: { tool: "", caller: "", status: "", min_ms: "", since: "", until: "", sort: "time", page: 1 },
     ticket: 0,
   };
   let loginMessage = "";
@@ -104,7 +105,7 @@
   }
 
   function select(options, value, onChange, label) {
-    return h("label", { class: "field" }, label, h("select", { onchange: (event) => onChange(event.target.value), value },
+    return h("label", { class: "field" }, label, h("select", { "aria-label": label, onchange: (event) => onChange(event.target.value), value },
       options.map(([key, text]) => h("option", { value: key, text }))));
   }
 
@@ -217,7 +218,11 @@
       signOut("令牌不对，请重新粘贴");
       throw new Error("令牌不对，请重新粘贴");
     }
-    if (!response.ok) throw new Error((payload && (payload.error || payload.detail)) || `请求失败（${response.status}）`);
+    if (!response.ok) {
+      const error = new Error((payload && (payload.error || payload.detail)) || `请求失败（${response.status}）`);
+      error.status = response.status;
+      throw error;
+    }
     return payload;
   }
 
@@ -823,8 +828,122 @@
     });
   }
 
+  /* ---- 请求耗时 ---- */
+
+  function viewRequests(view, ticket) {
+    const filters = state.requests;
+    const params = { ...filters, limit: 50 };
+    for (const key of ["since", "until"]) {
+      if (params[key]) params[key] = new Date(params[key]).toISOString();
+    }
+    const statusName = (value) => ({ success: "成功", error: "失败", cancelled: "取消", running: "执行中", interrupted: "已中断", unknown: "状态未知" }[value] || value);
+    const date = (value) => value ? new Date(value).toLocaleString(undefined, {
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+    }) : "—";
+    const ms = (value) => value == null ? "—" : `${value.toFixed(2)} ms`;
+    const records = api(library("/admin/requests", params)).catch((error) => {
+      if (error.status !== 404) throw error;
+      return { unsupported: true };
+    });
+    load(view, ticket, [records], (data) => {
+      if (data.unsupported) return [
+        head("请求记录", "查看每次工具请求及内部操作的起止时间与耗时。"),
+        notice("请求记录功能尚未就绪。请重启 LinkeeMem 服务，再刷新此页。"),
+        h("button", { class: "btn", text: "刷新", onclick: () => renderSection() }),
+      ];
+      const totalPages = Math.max(1, Math.ceil(data.total / data.limit));
+      // 保留期限清理后，原来的末页可能已不存在。
+      if (data.available !== false && data.page > totalPages) {
+        filters.page = totalPages;
+        renderSection();
+        return [];
+      }
+      const goToPage = (value) => {
+        if (String(value).trim() === "") return;
+        const page = Number(value);
+        if (!Number.isFinite(page)) return;
+        filters.page = Math.max(1, Math.min(totalPages, Math.trunc(page)));
+        jump.value = filters.page;
+        if (filters.page !== data.page) renderSection();
+      };
+      const pages = [...new Set([1, totalPages, ...Array.from({ length: 5 }, (_, index) => data.page + index - 2)])]
+        .filter((page) => page >= 1 && page <= totalPages).sort((a, b) => a - b);
+      const pageButtons = [];
+      pages.forEach((page, index) => {
+        if (index && page - pages[index - 1] > 1) pageButtons.push(h("span", { class: "page-gap", text: "…", "aria-hidden": "true" }));
+        pageButtons.push(h("button", { class: `btn${page === data.page ? " btn-primary" : ""}`, type: "button",
+          text: page, "aria-label": `第 ${page} 页`, "aria-current": page === data.page ? "page" : null, onclick: () => goToPage(page) }));
+      });
+      const jump = h("input", { type: "number", min: 1, max: totalPages, step: 1, value: data.page, "aria-label": "跳转页码" });
+      const change = (key, value) => { filters[key] = value; filters.page = 1; };
+      const input = (label, key, type) => h("label", { class: "field" }, label, h("input", {
+        type: type || "text", value: filters[key], onchange: (event) => change(key, event.target.value),
+      }));
+      const details = h("div", { class: "request-detail", "aria-live": "polite" });
+      let detailTicket = 0;
+      const open = (item) => guarded(async () => {
+        const selected = ++detailTicket;
+        details.replaceChildren(h("p", { text: "读取调用明细…" }));
+        const result = await api(library("/admin/requests", { trace_id: item.trace_id }));
+        if (ticket !== state.ticket || selected !== detailTicket) return;
+        if (!result.request) {
+          details.replaceChildren(notice("这条记录已被清理"));
+          return;
+        }
+        const request = result.request;
+        const spans = result.spans || [];
+        const byId = new Map(spans.map((span) => [span.span_id, span]));
+        const depth = (span) => {
+          let count = 0;
+          let parent = span.parent_span_id;
+          while (parent && byId.has(parent) && count < 20) { count++; parent = byId.get(parent).parent_span_id; }
+          return count;
+        };
+        const total = Math.max(request.duration_ms || 0, 1);
+        details.replaceChildren(...[
+          h("h2", { text: `${request.tool} · ${statusName(request.status)}` }),
+          h("p", { class: "mono", text: request.trace_id }),
+          h("p", { text: `${date(request.started_at)} → ${date(request.ended_at)} · ${ms(request.duration_ms)} · ${request.transport}` }),
+          h("p", { text: "服务端耗时，包含排队和响应构造。嵌套、并行操作的耗时不能相加；执行中的明细在结束后写入。" }),
+          request.error_type ? notice(request.error_type, "error") : null,
+          table(["操作", "开始 / 结束", "耗时", "时间线"], spans.map((span) => [
+            h("div", { class: "trace-name", vars: { "--depth": depth(span) } }, span.name,
+              h("small", { text: ` ${span.kind} · ${statusName(span.status)}${span.error_type ? ` · ${span.error_type}` : ""}` })),
+            h("span", { text: `${date(span.started_at)} / ${date(span.ended_at)}` }), ms(span.duration_ms),
+            h("div", { class: "trace-track", title: `+${span.offset_ms.toFixed(2)} ms` },
+              h("span", { class: "trace-bar", vars: { "--offset": `${Math.min(100, span.offset_ms / total * 100)}%`, "--width": `${Math.min(100, span.duration_ms / total * 100)}%` } })),
+          ])),
+        ].filter(Boolean));
+        details.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+      const rows = data.items.map((item) => [date(item.started_at),
+        h("button", { class: "btn", text: item.tool, onclick: () => open(item) }), item.caller,
+        ms(item.duration_ms), statusName(item.status), item.transport]);
+      const filtered = ["tool", "caller", "status", "min_ms", "since", "until"].some((key) => filters[key]);
+      return [head("请求记录", "查看每次工具请求及内部操作的起止时间与耗时。时间按浏览器本地时区显示。"),
+        !data.enabled ? notice("请求计时已关闭，已有记录仍可查询") : null,
+        data.available === false ? notice(data.error, "error") : null,
+        h("form", { class: "request-filters", onsubmit: (event) => { event.preventDefault(); renderSection(); } },
+          input("工具名", "tool"), input("调用端", "caller"),
+          select([["", "全部"], ["success", "成功"], ["error", "失败"], ["cancelled", "取消"], ["running", "未完成"]], filters.status, (value) => change("status", value), "状态"),
+          input("最低耗时（ms）", "min_ms", "number"), input("开始于", "since", "datetime-local"), input("结束于", "until", "datetime-local"),
+          select([["time", "最近请求"], ["duration", "耗时最长"]], filters.sort, (value) => change("sort", value), "排序"),
+          h("button", { class: "btn btn-primary", type: "submit", text: "查询 / 刷新" })),
+        h("p", { text: `共 ${data.total} 条 · 第 ${data.page} 页` }), details,
+        rows.length ? h("div", { class: "request-table" }, table(["开始时间", "工具（点击展开）", "调用端", "服务端耗时", "状态", "入口"], rows)) :
+          data.available === false ? null : notice(filtered ? "暂无匹配的请求记录，请调整筛选条件。" : "还没有请求记录。调用 LinkeeMem 工具后，可在这里查看耗时。"),
+        h("nav", { class: "request-pagination", "aria-label": "请求记录分页" },
+          h("button", { class: "btn", type: "button", disabled: data.page <= 1, text: "上一页", onclick: () => goToPage(data.page - 1) }),
+          ...pageButtons,
+          h("button", { class: "btn", type: "button", disabled: data.page >= totalPages, text: "下一页", onclick: () => goToPage(data.page + 1) }),
+          h("span", { class: "meta", text: `共 ${totalPages} 页` }),
+          h("form", { class: "page-jump", novalidate: true, onsubmit: (event) => { event.preventDefault(); goToPage(jump.value); } },
+            h("label", {}, "跳至 ", jump, " 页"), h("button", { class: "btn", type: "submit", text: "跳转" })))];
+    });
+  }
+
   const VIEWS = {
-    overview: viewOverview, memories: viewMemories, shortcuts: viewShortcuts, kb: viewKb, db: viewDb, graph: viewGraph, skills: viewSkills,
+    overview: viewOverview, memories: viewMemories, shortcuts: viewShortcuts, kb: viewKb, db: viewDb, graph: viewGraph, skills: viewSkills, requests: viewRequests,
   };
 
   /* ---- 启动 ---- */

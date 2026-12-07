@@ -1,0 +1,250 @@
+"""请求与内部操作计时；只存元数据，记录故障不能影响业务调用。"""
+from __future__ import annotations
+
+import contextvars
+import math
+import os
+import socket
+import sqlite3
+import sys
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+from linkeemem.paths import memory_root
+
+
+def timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def bounded(value: Any, default: int, maximum: int) -> int:
+    try:
+        return max(1, min(int(value), maximum))
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+def enabled() -> bool:
+    return os.environ.get("LINKEE_REQUEST_TIMING", "1").lower().strip() not in {"0", "off", "false", "no"}
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS requests (
+    trace_id TEXT PRIMARY KEY, tool TEXT NOT NULL, profile TEXT NOT NULL,
+    caller TEXT NOT NULL, person TEXT NOT NULL, transport TEXT NOT NULL,
+    started_at TEXT NOT NULL, ended_at TEXT, duration_ms REAL,
+    status TEXT NOT NULL, error_type TEXT, pid INTEGER NOT NULL, hostname TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS requests_profile_time ON requests(profile, started_at DESC, trace_id);
+CREATE INDEX IF NOT EXISTS requests_time ON requests(started_at DESC, trace_id DESC);
+CREATE TABLE IF NOT EXISTS spans (
+    span_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL REFERENCES requests(trace_id) ON DELETE CASCADE,
+    parent_span_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
+    started_at TEXT NOT NULL, ended_at TEXT NOT NULL, offset_ms REAL NOT NULL,
+    duration_ms REAL NOT NULL, status TEXT NOT NULL, error_type TEXT
+);
+CREATE INDEX IF NOT EXISTS spans_trace ON spans(trace_id, offset_ms);
+"""
+
+
+@contextmanager
+def database(*, create: bool = True) -> Iterator[sqlite3.Connection]:
+    path = memory_root() / "observability" / "requests.sqlite3"
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, timeout=0.1)
+    else:
+        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+    try:
+        connection.row_factory = sqlite3.Row
+        if create:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.executescript(SCHEMA)
+        yield connection
+        if create:
+            connection.commit()
+    finally:
+        connection.close()
+
+
+def _write(action: Any) -> None:
+    try:
+        with database() as connection:
+            action(connection)
+    except (OSError, sqlite3.Error):
+        # 不打印异常正文：路径等部署信息不进入公共日志。
+        print("[linkeemem timing] record write failed", file=sys.stderr)
+
+
+@dataclass
+class Trace:
+    tool: str
+    profile: str
+    caller: str
+    person: str = ""
+    transport: str = "python"
+    trace_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    started_at: str = field(default_factory=timestamp)
+    started: float = field(default_factory=time.perf_counter)
+    spans: list[dict[str, Any]] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+current_trace: contextvars.ContextVar[Trace | None] = contextvars.ContextVar("linkee_trace", default=None)
+current_span: contextvars.ContextVar[str | None] = contextvars.ContextVar("linkee_span", default=None)
+
+
+def _begin(trace: Trace) -> None:
+    def write(connection: sqlite3.Connection) -> None:
+        # 使用固定 UTC 格式比较日期。每次最多清理 200 条，避免持有长写锁。
+        days = bounded(os.environ.get("LINKEE_REQUEST_RETENTION_DAYS"), 7, 365)
+        cutoff = datetime.fromtimestamp(time.time() - days * 86400, timezone.utc).isoformat(timespec="milliseconds")
+        maximum = bounded(os.environ.get("LINKEE_REQUEST_MAX_RECORDS"), 10000, 1000000)
+        connection.execute("DELETE FROM requests WHERE trace_id IN (SELECT trace_id FROM requests WHERE started_at < ? LIMIT 200)", (cutoff,))
+        connection.execute("DELETE FROM requests WHERE trace_id IN (SELECT trace_id FROM requests ORDER BY started_at DESC, trace_id DESC LIMIT 200 OFFSET ?)", (maximum - 1,))
+        connection.execute(
+            "INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (trace.trace_id, trace.tool, trace.profile, trace.caller, trace.person, trace.transport,
+             trace.started_at, None, None, "running", None, os.getpid(), socket.gethostname()),
+        )
+    _write(write)
+
+
+@contextmanager
+def request(tool: str, profile: str, caller: str, *, person: str = "", transport: str = "python") -> Iterator[Trace | None]:
+    """入口只建立一条记录；跨线程/事件循环通过 contextvars 继承。"""
+    existing = current_trace.get()
+    if existing is not None or not enabled():
+        yield existing
+        return
+    trace = Trace(str(tool)[:120], str(profile)[:120], str(caller)[:80], str(person)[:120], transport)
+    token = current_trace.set(trace)
+    parent_token = current_span.set(None)
+    error = None
+    _begin(trace)
+    try:
+        yield trace
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        ended_at = timestamp()
+        duration = (time.perf_counter() - trace.started) * 1000
+        status = "success" if error is None else "error" if isinstance(error, Exception) else "cancelled"
+        def finish(connection: sqlite3.Connection) -> None:
+            connection.execute(
+                "UPDATE requests SET ended_at=?, duration_ms=?, status=?, error_type=?, profile=? WHERE trace_id=?",
+                (ended_at, duration, status, type(error).__name__ if error else None, trace.profile, trace.trace_id),
+            )
+            with trace.lock:
+                rows = list(trace.spans)
+            connection.executemany(
+                "INSERT INTO spans VALUES (:span_id,:trace_id,:parent_span_id,:name,:kind,:started_at,:ended_at,:offset_ms,:duration_ms,:status,:error_type)", rows,
+            )
+        try:
+            _write(finish)
+        finally:
+            current_span.reset(parent_token)
+            current_trace.reset(token)
+
+
+@contextmanager
+def span(name: str, kind: str = "phase") -> Iterator[None]:
+    trace = current_trace.get()
+    if trace is None:
+        yield
+        return
+    started = time.perf_counter()
+    row = {"span_id": uuid.uuid4().hex, "trace_id": trace.trace_id, "parent_span_id": current_span.get(),
+           "name": name[:120], "kind": kind, "started_at": timestamp(), "offset_ms": (started - trace.started) * 1000}
+    token = current_span.set(row["span_id"])
+    error = None
+    try:
+        yield
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        row.update(ended_at=timestamp(), duration_ms=(time.perf_counter() - started) * 1000,
+                   status="success" if error is None else "error" if isinstance(error, Exception) else "cancelled",
+                   error_type=type(error).__name__ if error else None)
+        with trace.lock:
+            trace.spans.append(row)
+        current_span.reset(token)
+
+
+def _visible(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    # 不凭超时猜测结束：活进程上的长请求仍可能在运行。
+    if result["status"] == "running":
+        if result["hostname"] != socket.gethostname():
+            result["status"] = "unknown"
+        else:
+            try:
+                os.kill(result["pid"], 0)
+            except ProcessLookupError:
+                result["status"] = "interrupted"
+            except (PermissionError, OSError):
+                result["status"] = "unknown"
+    return result
+
+
+def query(profile: str, params: dict[str, list[str]] | None) -> dict[str, Any]:
+    """只由已鉴权的管理接口调用；所有查询都限定库。"""
+    params = params or {}
+    def value(key: str) -> str:
+        return str((params.get(key) or [""])[0])
+    trace_id = value("trace_id")
+    clauses, values = ["profile=?"], [profile]
+    for key in ("tool", "caller", "status"):
+        if value(key):
+            clauses.append(f"{key}=?")
+            values.append(value(key))
+    for key, operator in (("since", ">="), ("until", "<=")):
+        if value(key):
+            try:
+                parsed = datetime.fromisoformat(value(key).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    raise ValueError()
+                normalized = parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+            except ValueError:
+                raise ValueError("时间必须是含时区的 ISO 时间") from None
+            clauses.append(f"started_at {operator} ?")
+            values.append(normalized)
+    if value("min_ms"):
+        try:
+            minimum = float(value("min_ms"))
+            if not math.isfinite(minimum):
+                raise ValueError()
+        except ValueError:
+            minimum = 0
+        clauses.append("duration_ms>=?")
+        values.append(max(0, minimum))
+    limit = bounded(value("limit"), 50, 200)
+    page = bounded(value("page"), 1, 10000)
+    result: dict[str, Any] = {"items": [], "total": 0, "page": page, "limit": limit, "enabled": enabled()}
+    path = memory_root() / "observability" / "requests.sqlite3"
+    if not path.exists():
+        return {**result, "request": None, "spans": []} if trace_id else result
+    try:
+        with database(create=False) as connection:
+            if trace_id:
+                row = connection.execute("SELECT * FROM requests WHERE trace_id=? AND profile=?", (trace_id, profile)).fetchone()
+                if row is None:
+                    return {**result, "request": None, "spans": []}
+                return {"request": _visible(row), "spans": [dict(row) for row in connection.execute(
+                    "SELECT * FROM spans WHERE trace_id=? ORDER BY offset_ms", (trace_id,))]}
+            where = " AND ".join(clauses)
+            order = "duration_ms DESC, started_at DESC, trace_id DESC" if value("sort") == "duration" else "started_at DESC, trace_id DESC"
+            result["total"] = connection.execute(f"SELECT COUNT(*) FROM requests WHERE {where}", values).fetchone()[0]
+            result["items"] = [_visible(row) for row in connection.execute(
+                f"SELECT * FROM requests WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", [*values, limit, (page - 1) * limit])]
+    except (sqlite3.Error, OSError):
+        result.update(available=False, error="请求记录暂时不可读，请稍后重试")
+    return result
