@@ -270,6 +270,86 @@ class ViewTests(unittest.TestCase):
             self.assertIn("dream", status)
             self.assertNotIn("dataDir", status)
 
+    def test_graph_can_be_taken_whole(self):
+        with library() as (root, server):
+            transport = personal(server)
+            # 不带 full 时和以前完全一样，不多带整张图。
+            self.assertNotIn("graph", get(transport, "/admin/graph?workspace=alpha")[1])
+            whole = get(transport, "/admin/graph?workspace=alpha&full=1")[1]
+            self.assertEqual((whole["nodes"], whole["edges"]), (3, 2))
+            # 连接多的排前面；不带属性，只带画图要用的。两条关系都是同一对实体之间的，各自保留。
+            self.assertEqual(
+                whole["graph"],
+                {
+                    "nodes": [
+                        {"id": "zhangsan", "label": "张三", "type": "person"},
+                        {"id": "acme", "label": "ACME", "type": "company"},
+                        {"id": "lisi", "label": "李四", "type": "person"},
+                    ],
+                    "edges": [
+                        {"source": "zhangsan", "target": "acme", "relation": "works_at", "weight": 1.0},
+                        {"source": "lisi", "target": "zhangsan", "relation": "knows", "weight": 2.0},
+                    ],
+                    "truncated": False,
+                },
+            )
+            empty = get(transport, "/admin/graph?workspace=empty&full=1")[1]["graph"]
+            self.assertEqual(empty, {"nodes": [], "edges": [], "truncated": False})
+            # full 和搜索、选中实体可以一起用。
+            both = get(transport, "/admin/graph?workspace=alpha&full=1&entity=zhangsan")[1]
+            self.assertEqual(both["around"]["center"]["id"], "zhangsan")
+            self.assertEqual(len(both["graph"]["nodes"]), 3)
+
+            storage = Path(os.environ["LINKEE_DATA_ROOT"]) / "storage"
+            (storage / "beta").mkdir(parents=True)
+            (storage / "beta" / "graph.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [{"id": "a", "label": "", "type": ""}, {"id": "b"}, {"id": "c"}],
+                        "edges": [
+                            {"src": "a", "dst": "b", "rel": "r1", "w": "heavy"},
+                            {"src": "a", "dst": "b", "rel": "r2"},
+                            {"src": "a", "dst": "ghost"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            taken = get(transport, "/admin/graph?workspace=beta&full=1")
+            # 权重不是数字时按 1 算，不让 NaN 之类进到返回里；名称和类型缺省时用标识和 entity。
+            self.assertEqual(
+                taken[1],
+                {
+                    "workspace": "beta", "nodes": 3, "edges": 3, "nodeTypes": {"entity": 3}, "relations": {"r1": 1, "r2": 1, "related": 1},
+                    "entities": [], "around": None, "missing": "",
+                    "graph": {
+                        "nodes": [{"id": "a", "label": "a", "type": "entity"}, {"id": "b", "label": "b", "type": "entity"}, {"id": "c", "label": "c", "type": "entity"}],
+                        "edges": [{"source": "a", "target": "b", "relation": "r1", "weight": 1.0}, {"source": "a", "target": "b", "relation": "r2", "weight": 1.0}],
+                        "truncated": False,
+                    },
+                },
+            )
+            self.assertNotIn(b"NaN", transport.handle("GET", "/admin/graph?workspace=beta&full=1", {"authorization": f"Bearer {TOKEN}"}, b"").body)
+
+    def test_whole_graph_is_capped_and_says_so(self):
+        with library():
+            import linkeemem.admin_views as views
+
+            nodes = [{"id": f"n{index:03d}", "label": f"n{index}", "type": "entity"} for index in range(6)]
+            edges = [{"src": f"n{index:03d}", "dst": f"n{index + 1:03d}", "rel": "next"} for index in range(5)]
+            with mock.patch.object(views, "MAX_WHOLE_NODES", 3), mock.patch.object(views, "MAX_WHOLE_EDGES", 1500):
+                whole = views.whole_graph(nodes, edges)
+            # n001 到 n004 各有两条关系，按标识排序取前三个；只带两端都在图里的关系。
+            self.assertEqual([item["id"] for item in whole["nodes"]], ["n001", "n002", "n003"])
+            self.assertEqual([(item["source"], item["target"]) for item in whole["edges"]], [("n001", "n002"), ("n002", "n003")])
+            self.assertTrue(whole["truncated"])
+            with mock.patch.object(views, "MAX_WHOLE_NODES", 300), mock.patch.object(views, "MAX_WHOLE_EDGES", 2):
+                whole = views.whole_graph(nodes, edges)
+            self.assertEqual(len(whole["nodes"]), 6)
+            self.assertEqual(len(whole["edges"]), 2)
+            self.assertTrue(whole["truncated"])
+
     def test_unsupported_providers_say_so_instead_of_failing(self):
         with library(LINKEE__DB__DIALECT="mysql") as (root, server):
             transport = personal(server)

@@ -34,26 +34,31 @@ CLOCK_SKEW = 30
 MEMBER_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_save_batch",
         "memory_import_conversation",
         "memory_recall",
         "memory_get",
         "memory_forget",
         "device_list",
         "kb_search",
+        "kb_count",
+        "kb_list_documents",
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
         "db_list_tables",
+        "db_describe_table",
         "db_query_sql",
-        "db_query_nl",
-        "db_import_csv",
         "db_import_records",
         "db_import_path",
+        "graph_schema",
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
         "graph_upsert_triples",
-        "graph_add_triples_from_text",
+        "skill_list",
+        "skill_search",
+        "skill_get",
         "evolution_ingest",
         "evolution_continue",
         "evolution_run",
@@ -70,9 +75,12 @@ TEAM_BOT_SCOPES = frozenset(
         "memory_recall",
         "device_list",
         "kb_search",
+        "kb_count",
+        "kb_list_documents",
         "db_list_tables",
+        "db_describe_table",
         "db_query_sql",
-        "db_query_nl",
+        "graph_schema",
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
@@ -84,16 +92,15 @@ TEAM_BOT_SCOPES = frozenset(
 INGESTOR_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_save_batch",
         "memory_import_conversation",
         "evolution_ingest",
-        "db_import_csv",
         "db_import_records",
         "db_import_path",
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
         "graph_upsert_triples",
-        "graph_add_triples_from_text",
     }
 )
 ROLE_SCOPES = {
@@ -102,6 +109,26 @@ ROLE_SCOPES = {
     "team_bot": TEAM_BOT_SCOPES | OPERATION_TOOLS,
     "ingestor": INGESTOR_SCOPES | OPERATION_TOOLS,
 }
+# 云端入口提供、但默认不给任何团队角色的工具。要用就在签发令牌时把名字写进 scopes。
+# tests/test_role_scopes.py 拿这份名单对照实际开放的工具，新增工具时两边要一起改。
+OPT_IN_TOOLS = frozenset(
+    {
+        # 改的是整个进程的沉淀开关。团队里走平台管理接口 /admin/dream。
+        "dream_configure",
+        # 工作区版本的回滚、保留、清理和构建冻结，是管理操作。
+        "workspace_gc",
+        "workspace_history",
+        "workspace_migrate",
+        "workspace_protect",
+        "workspace_retention",
+        "workspace_rollback",
+        "build_freeze",
+        "build_status",
+        "build_verify",
+        # 直接写团队的技能库，不经过经验审批。
+        "skill_upsert",
+    }
+)
 
 
 class AuthError(Exception):

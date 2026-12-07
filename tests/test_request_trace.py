@@ -21,7 +21,8 @@ from linkeemem import request_trace as tracing
 
 class RequestTraceTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # 引擎在 Windows 上要到对象回收时才松开 SQLite 句柄，临时目录里留下几个文件无妨，别让清理把用例判成失败。
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.env = mock.patch.dict(os.environ, {
             "LINKEE_DATA_ROOT": self.temp.name, "LINKEE_REQUEST_TIMING": "1",

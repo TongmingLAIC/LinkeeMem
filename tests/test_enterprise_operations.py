@@ -242,6 +242,43 @@ class EnterpriseOperationTests(unittest.TestCase):
         self.assertIn("Launch", json.dumps(self.call("graph_traverse", operation_id=read, start="Alice")))
         self.call("operation_close", operation_id=read)
 
+    def test_catalogue_reads_reach_members_and_bots_and_importers_only_get_their_own_writes(self):
+        write = self.begin("write")
+        self.call("graph_upsert_triples", operation_id=write,
+                  triples=[{"subject": "Alice", "relation": "works_on", "object": "Launch"}])
+        self.call("db_import_records", operation_id=write, table="launch_data", records=[{"value": 42}])
+        self.call("operation_close", operation_id=write)
+        for role in ("member", "admin", "team_bot"):
+            with self.subTest(role=role):
+                current_auth.set(identity(role=role))
+                listed = {tool["name"] for tool in self.server.tool_definitions()}
+                for name in ("graph_schema", "db_describe_table", "kb_count", "kb_list_documents"):
+                    self.assertIn(name, listed)
+                read = self.begin()
+                schema = self.call("graph_schema", operation_id=read)
+                self.assertEqual((schema["nodes"], schema["edges"], schema["relations"]), (2, 1, {"works_on": 1}))
+                self.assertIn("value", json.dumps(self.call("db_describe_table", operation_id=read, table="launch_data")))
+                self.call("kb_count", operation_id=read)
+                self.call("kb_list_documents", operation_id=read)
+                if role != "team_bot":
+                    self.assertIn("skill_list", listed)
+                    self.call("skill_list", operation_id=read)
+                self.call("operation_close", operation_id=read)
+        current_auth.set(identity(role="ingestor"))
+        self.assertNotIn("graph_schema", {tool["name"] for tool in self.server.tool_definitions()})
+        write = self.begin("write")
+        self.denied("graph_schema", "无权调用", operation_id=write)
+        self.call("operation_close", operation_id=write)
+        # 导入角色可以批量写入；指定别人的名字或团队层都不生效，仍然记在本人名下。
+        saved = self.call("memory_save_batch", items=[{"content": "launch batch note"}], person="boss", layer="team")
+        self.assertEqual(saved["skipped"], 0)
+        self.assertIn("layer=team 没有生效", saved["note"])
+        self.assertIn("person=boss 没有生效", saved["note"])
+        current_auth.set(identity(role="member"))
+        self.assertIn("launch batch note", json.dumps(self.call("memory_recall", query="launch batch note")))
+        current_auth.set(identity(role="team_bot"))
+        self.assertNotIn("launch batch note", json.dumps(self.call("memory_recall", query="launch batch note")))
+
     def test_explicit_lifecycle_and_business_permissions_are_still_required(self):
         self.denied("db_list_tables", "operation_id")
         read = self.begin()

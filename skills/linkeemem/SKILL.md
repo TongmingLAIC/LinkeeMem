@@ -31,7 +31,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 | `team_bot` | 记忆召回限团队层。默认可使用获准的文档、表格和图谱查询工具。 |
 | `ingestor` | 默认有写入和导入工具，包含 `evolution_ingest`。默认缺少召回和经验续跑工具。 |
 
-企业成员写入原始记忆时可省略 `person` 和 `layer`，服务端按令牌身份写入 `member` 层。企业默认角色未开放 `memory_get`，按 ID 查看前先确认工具可用。
+企业成员写入原始记忆时可省略 `person` 和 `layer`，服务端按令牌身份写入 `member` 层。`memory_get` 默认只给 `member` 和 `admin`，`team_bot` 和 `ingestor` 没有，按 ID 查看前先确认工具可用。
 
 ## 通用流程
 
@@ -42,8 +42,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
 - 记忆条目和经验：`memory_recall`。
 - 文档：`kb_search`。
-- 表格：`db_list_tables` 之后，用 `db_query_sql`。
-- 图谱：先 `graph_search_entities`，再 `graph_neighbors` 或 `graph_traverse`。
+- 表格：`db_list_tables` 列出表，`db_describe_table` 看列，再用 `db_query_sql`。
+- 图谱：`graph_schema` 看有哪些实体类型和关系名，`graph_search_entities` 找到实体，再 `graph_neighbors` 或 `graph_traverse`。
 
 写入：
 

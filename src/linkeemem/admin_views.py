@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -38,6 +39,9 @@ MAX_DOCUMENTS = 500
 MAX_TABLES = 200
 MAX_ENTITIES = 30
 MAX_NEIGHBORS = 60
+# 全图最多带多少个实体、多少条关系。超了只给连接最多的那些，页面会说明还有没画出来的。
+MAX_WHOLE_NODES = 300
+MAX_WHOLE_EDGES = 1500
 
 
 def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | None, team_mode: bool) -> dict[str, Any]:
@@ -58,7 +62,7 @@ def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | 
     if route == "/admin/db":
         return db(workspace)
     if route == "/admin/graph":
-        return graph(workspace, _text(query, "q"), _text(query, "entity"))
+        return graph(workspace, _text(query, "q"), _text(query, "entity"), _flag(query, "full"))
     if route == "/admin/skills":
         return skills(workspace)
     if route == "/admin/evolution":
@@ -291,8 +295,8 @@ def db(workspace: str) -> dict[str, Any]:
     return result
 
 
-def graph(workspace: str, needle: str = "", entity: str = "") -> dict[str, Any]:
-    """知识图谱：节点和边的数量、类型分布；给了 q 就搜实体，给了 entity 就带上它的邻居。"""
+def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False) -> dict[str, Any]:
+    """知识图谱：节点和边的数量、类型分布；给了 q 就搜实体，给了 entity 就带上它的邻居，full 为真时带上整张图。"""
     document = _read_json(library_root() / "storage" / workspace / "graph.json") or {}
     nodes = [item for item in document.get("nodes") or [] if isinstance(item, dict) and item.get("id")]
     edges = [item for item in document.get("edges") or [] if isinstance(item, dict) and item.get("src") and item.get("dst")]
@@ -338,7 +342,50 @@ def graph(workspace: str, needle: str = "", entity: str = "") -> dict[str, Any]:
                 if len(linked) >= MAX_NEIGHBORS:
                     break
             result["around"] = {"center": _node(center), "nodes": list(others.values()), "edges": linked}
+    if full:
+        result["graph"] = whole_graph(nodes, edges)
     return result
+
+
+def whole_graph(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> dict[str, Any]:
+    """整张图的实体和关系，给页面画全图用。不带属性，只带页面要画的：标识、名称、类型、关系和权重。
+
+    实体或关系太多时只给连接最多的那些，两端都在图里的关系才带出去；truncated 告诉页面有没有省略。
+    """
+    degree: Counter[str] = Counter()
+    for item in edges:
+        degree[str(item["src"])] += 1
+        degree[str(item["dst"])] += 1
+    ordered = sorted(nodes, key=lambda item: (-degree[str(item["id"])], str(item["id"])))
+    kept = ordered[:MAX_WHOLE_NODES]
+    shown_ids = {str(item["id"]) for item in kept}
+    # 对端不在图里的关系画不出来，不算省略。
+    drawable = [item for item in edges if str(item["src"]) in shown_ids and str(item["dst"]) in shown_ids]
+    shown = drawable[:MAX_WHOLE_EDGES]
+    return {
+        "nodes": [
+            {"id": str(item["id"]), "label": str(item.get("label") or item["id"]), "type": str(item.get("type") or "entity")}
+            for item in kept
+        ],
+        "edges": [
+            {
+                "source": str(item["src"]),
+                "target": str(item["dst"]),
+                "relation": str(item.get("rel") or "related"),
+                "weight": _weight(item.get("w", 1)),
+            }
+            for item in shown
+        ],
+        "truncated": len(kept) < len(nodes) or len(shown) < len(drawable),
+    }
+
+
+def _weight(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return number if math.isfinite(number) else 1.0
 
 
 def skills(workspace: str) -> dict[str, Any]:
@@ -431,3 +478,7 @@ def _seconds(value: Any) -> float | None:
 
 def _text(query: dict[str, list[str]] | None, key: str) -> str:
     return str((query or {}).get(key, [""])[0]).strip()[:200]
+
+
+def _flag(query: dict[str, list[str]] | None, key: str) -> bool:
+    return _text(query, key).lower() in {"1", "true", "yes", "on"}
