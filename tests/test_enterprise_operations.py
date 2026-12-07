@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from linkeemem.auth import (
-    AccessStore, AuthContext, ROLE_SCOPES, current_access, current_auth,
+    ADMIN_MANAGEMENT_TOOLS, AccessStore, AuthContext, ROLE_SCOPES, current_access, current_auth,
     generate_keypair, load_gate, sign_rs256,
 )
 from linkeemem.engine.config import DataSettings
@@ -347,6 +347,121 @@ class EnterpriseOperationTests(unittest.TestCase):
             self.assertEqual(str(result["rows"][0][0]), expected)
             self.call("operation_close", operation_id=opened["operation_id"])
         self.call("operation_close", operation_id=write)
+
+    def test_team_admins_manage_versions_builds_and_skills_by_default(self):
+        current_auth.set(identity(role="admin"))
+        listed = {tool["name"] for tool in self.server.tool_definitions()}
+        for name in ADMIN_MANAGEMENT_TOOLS:
+            self.assertIn(name, listed)
+        # 沉淀时机是整个进程的设置：管理员也不行，scopes 里写了名字都不列出来。
+        current_auth.set(identity(role="admin", scopes={"*", "dream_configure"}))
+        self.assertNotIn("dream_configure", {tool["name"] for tool in self.server.tool_definitions()})
+        self.denied("dream_configure", "全站沉淀时机", enabled=False)
+        current_auth.set(identity(role="admin"))
+        # 这些工具都要在显式的 operation 里调。
+        self.denied("workspace_history", "operation_id")
+
+        # 技能库：直接写进团队的技能库，本团队的成员随后读得到。返回里不带服务器上的路径。
+        # 技能工具自己有 name 参数，和 call() 的第一个参数重名，这里直接走 server.handle。
+        def call_tool(tool_name, arguments):
+            result = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                         "params": {"name": tool_name, "arguments": arguments}})["result"]
+            self.assertFalse(result.get("isError"), (tool_name, result))
+            return result["structuredContent"]
+
+        write = self.begin("write")
+        upserted = call_tool("skill_upsert", {"operation_id": write, "name": "launch-check", "description": "Launch checklist",
+                                              "body": "Run the launch checklist before release."})
+        details = upserted["results"][0]["details"]
+        self.assertEqual((details["name"], details["created"]), ("launch-check", True))
+        self.assertNotIn("path", json.dumps(upserted))
+        self.call("operation_close", operation_id=write)
+        current_auth.set(identity(role="member"))
+        read = self.begin()
+        found = call_tool("skill_get", {"operation_id": read, "name": "launch-check"})
+        listed = json.dumps(call_tool("skill_list", {"operation_id": read}))
+        self.call("operation_close", operation_id=read)
+        self.assertIn("Run the launch checklist before release.", found["body"])
+        self.assertNotIn("path", found)
+        self.assertIn("launch-check", listed)
+        self.assertNotIn("path", listed)
+
+        # 默认只留最新一个版本，先把保留策略放宽，下两面发布的版本才都留得住。
+        current_auth.set(identity(role="admin"))
+        write = self.begin("write")
+        self.assertEqual(self.call("workspace_retention", operation_id=write, mode="recent", keep_last=3),
+                         {"mode": "recent", "keep_last": 3})
+        self.call("operation_close", operation_id=write)
+
+        # 发布版本和开始构建要读服务器上的目录，团队入口不提供；这里显式授权，只为造出要管理的东西。
+        folder = self.uploads / "snapshot"
+        folder.mkdir()
+        csv = folder / "items.csv"
+        csv.write_text("label,value\nAlpha,1\n")
+        current_auth.set(identity(role="admin", scopes=ROLE_SCOPES["admin"] | {"workspace_publish", "build_start"}))
+        write = self.begin("write")
+        self.call("workspace_publish", operation_id=write, path=str(folder), surfaces=["db"])
+        csv.write_text("label,value\nAlpha,2\n")
+        self.call("workspace_publish", operation_id=write, path=str(folder), surfaces=["db"])
+        build = self.call("build_start", operation_id=write, path=str(folder))["build_id"]
+        self.call("operation_close", operation_id=write)
+        current_auth.set(identity(role="admin"))
+
+        def history():
+            read = self.begin()
+            value = self.call("workspace_history", operation_id=read)
+            self.call("operation_close", operation_id=read)
+            return value
+
+        first, second = [v["revision"] for v in history()["versions"] if v["state"] == "PUBLISHED"][::-1]
+        write = self.begin("write")
+        self.assertEqual(self.call("workspace_protect", operation_id=write, revision=second),
+                         {"revision": second, "protected": True})
+        self.assertEqual(self.call("workspace_rollback", operation_id=write, revision=first)["previous_revision"], second)
+        # 迁移要换原生的向量库和表格引擎，这里配的是 sqlite：引擎说明差在哪，不是权限问题。
+        self.denied("workspace_migrate", "Configure db.dialect=dolt", operation_id=write)
+        self.call("operation_close", operation_id=write)
+        current = history()
+        self.assertEqual(current["current_revision"], first)
+        self.assertEqual(current["retention"], {"mode": "recent", "keep_last": 3})
+        write = self.begin("write")
+        preview = self.call("workspace_gc", operation_id=write, dry_run=True)
+        self.call("operation_close", operation_id=write)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(set(preview["retained_revisions"]), {first, second})
+        self.assertEqual(preview["pruned_revisions"], [])
+
+        read = self.begin()
+        state = self.call("build_status", operation_id=read, build_id=build)
+        self.call("operation_close", operation_id=read)
+        self.assertEqual(state["status"], "BUILDING")
+        self.assertNotIn("workspace", state)
+        write = self.begin("write")
+        self.assertEqual(self.call("build_freeze", operation_id=write, build_id=build)["status"], "FROZEN")
+        self.call("operation_close", operation_id=write)
+        read = self.begin()
+        verified = self.call("build_verify", operation_id=read, build_id=build)
+        self.call("operation_close", operation_id=read)
+        self.assertTrue(verified["ok"], verified)
+
+        # 另一个团队的管理员动的是自己团队的库，上面写的东西一样都看不到。
+        current_auth.set(identity(workspace="beta", role="admin"))
+        read = self.begin()
+        other = self.call("workspace_history", operation_id=read)
+        self.assertFalse(call_tool("skill_get", {"operation_id": read, "name": "launch-check"})["found"])
+        self.call("operation_close", operation_id=read)
+        self.assertEqual(other["versions"], [])
+        self.assertNotEqual(other["retention"], {"mode": "recent", "keep_last": 3})
+        current_auth.set(identity(role="admin"))
+        self.assertEqual(history()["retention"], {"mode": "recent", "keep_last": 3})
+
+        # 其他角色默认没有这些工具。
+        for role in ("member", "team_bot", "ingestor"):
+            with self.subTest(role=role):
+                current_auth.set(identity(role=role))
+                offered = {tool["name"] for tool in self.server.tool_definitions()}
+                self.assertEqual(ADMIN_MANAGEMENT_TOOLS & offered, set())
+                self.denied("workspace_history", "无权调用", operation_id="any")
 
     def test_real_jwt_http_requests_preserve_operation_ownership_across_calls(self):
         private, _pem, public = generate_keypair()
