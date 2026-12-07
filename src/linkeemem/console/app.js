@@ -720,7 +720,7 @@
 
   function viewGraph(view, ticket) {
     const graph = state.graph;
-    load(view, ticket, [api(library("/admin/graph", { q: graph.q, entity: graph.entity }))], (data) => {
+    load(view, ticket, [api(library("/admin/graph", { q: graph.q, entity: graph.entity, full: 1 }))], (data) => {
       const pick = (id) => {
         state.graph.entity = id;
         render();
@@ -735,19 +735,22 @@
           }
         },
       });
+      const colors = LinkeeGraph.typeColors(data.nodeTypes);
       return [
-        head("图谱", "实体和它们之间的关系。搜一个实体，看它连着什么。"),
+        head("图谱", "实体和它们之间的关系。先看整张图，再搜一个实体，看它连着什么。"),
         h("div", { class: "tiles" },
           tile("节点", data.nodes), tile("关系", data.edges),
           tile("实体类型", Object.keys(data.nodeTypes).length), tile("关系类型", Object.keys(data.relations).length)),
         h("div", { class: "split" },
-          h("section", { class: "panel" }, panelHead("实体类型", "按节点上的 type 数"),
-            h("div", { class: "panel-body" }, h("div", { class: "chips" }, Object.entries(data.nodeTypes).map(([name, count]) => h("span", { class: "chip" }, name, h("b", { text: count })))))),
+          h("section", { class: "panel" }, panelHead("实体类型", "按节点上的 type 数，颜色和全图里的一样"),
+            h("div", { class: "panel-body" }, h("div", { class: "chips" }, Object.entries(data.nodeTypes).map(([name, count]) => h("span", { class: "chip" },
+              h("i", { class: "dot", vars: { "--c": colors[name] || "#64748b" } }), name, h("b", { text: count })))))),
           h("section", { class: "panel" }, panelHead("关系类型", "按边上的 rel 数"),
             h("div", { class: "panel-body" }, h("div", { class: "chips" }, Object.entries(data.relations).map(([name, count]) => h("span", { class: "chip" }, name, h("b", { text: count }))))))),
+        wholeGraphPanel(data, pick),
         h("section", { class: "panel" },
           h("div", { class: "toolbar" }, search, h("button", { class: "btn", type: "button", onclick: () => render(), text: "搜索" }),
-            graph.entity ? h("button", { class: "btn", type: "button", onclick: () => { state.graph = { q: state.graph.q, entity: "" }; render(); }, text: "清除选中" }) : null),
+            graph.entity ? h("button", { class: "btn", type: "button", onclick: () => { state.graph.entity = ""; render(); }, text: "清除选中" }) : null),
           data.missing ? notice(`没有找到标识为 ${data.missing} 的实体`, "warn") : null,
           data.entities.length
             ? h("ul", { class: "rows" }, data.entities.map((entity) => h("li", { class: "is-link", onclick: () => pick(entity.id) },
@@ -807,6 +810,182 @@
       s("text", { x: cx, y: cy - 17, "text-anchor": "middle", text: around.center.label }),
     );
     return picture;
+  }
+
+  /* ---- 图谱全图（可以收起） ---- */
+
+  const ZOOM_MIN = 0.5;
+  const ZOOM_MAX = 4;
+  const HOME = { x: 0, y: 0, k: 1 };
+  // 实体名称的方框这么高；写在圆的下方时，纵坐标是方框顶边，要往下挪半格才居中。
+  const NAME_HEIGHT = 14;
+
+  /** 全图面板。收起后只剩标题行，再点一下展开；收起的状态在这次打开的页面里一直保持着。 */
+  function wholeGraphPanel(data, pick) {
+    const whole = data.graph;
+    if (!whole) return null;
+    const folded = Boolean(state.graph.folded);
+    const shown = whole.nodes.length;
+    const description = shown
+      ? `共 ${data.nodes} 个实体、${data.edges} 条关系${whole.truncated ? `，图中是连接最多的 ${shown} 个实体、${whole.edges.length} 条关系` : ""}。点一个实体看它连着什么；滚轮缩放，拖动平移。`
+      : "图谱里还没有实体和关系";
+    if (!shown) return h("section", { class: "panel" }, panelHead("全图", description));
+    const body = h("div", { class: `whole${folded ? " hidden" : ""}`, id: "whole-graph" }, wholeGraph(whole, data, pick));
+    const toggle = h("button", {
+      class: "btn", type: "button", "aria-expanded": String(!folded), "aria-controls": "whole-graph",
+      onclick: () => {
+        state.graph.folded = !state.graph.folded;
+        body.classList.toggle("hidden", state.graph.folded);
+        toggle.textContent = state.graph.folded ? "展开" : "收起";
+        toggle.setAttribute("aria-expanded", String(!state.graph.folded));
+      },
+      text: folded ? "展开" : "收起",
+    });
+    return h("section", { class: "panel" }, panelHead("全图", description, toggle), body);
+  }
+
+  /** 整张图画在一块 SVG 上。点实体选中它，它的直接关系会高亮；点空白处取消选中。布局在 graph.js 里算。 */
+  function wholeGraph(whole, data, pick) {
+    const { GRAPH_WIDTH: width, GRAPH_HEIGHT: height, layoutGraph, nodeLabel, edgePoint } = LinkeeGraph;
+    const layout = layoutGraph(whole);
+    const colors = LinkeeGraph.typeColors(data.nodeTypes);
+    const names = new Map(layout.nodes.map((node) => [node.id, node.label]));
+    const selected = state.graph.entity;
+    const labelled = new Set(layout.labels.map((label) => label.edge));
+    let hovered = "";
+    let view = HOME;
+
+    const picture = s("svg", { class: "whole-graph", viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "图谱全图" });
+    const mover = s("g");
+    const apply = () => mover.setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
+    apply();
+    const scale = () => {
+      const box = picture.getBoundingClientRect();
+      return box.width ? width / box.width : 0;
+    };
+    const zoom = (clientX, clientY, factor) => {
+      const box = picture.getBoundingClientRect();
+      if (!box.width) return;
+      // SVG 按宽度等比缩放，鼠标位置换算成 viewBox 坐标；缩放前后鼠标指着的那一点不动。
+      const mx = (clientX - box.left) * (width / box.width), my = (clientY - box.top) * (width / box.width);
+      const k = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, view.k * factor));
+      view = { k, x: mx - (mx - view.x) * (k / view.k), y: my - (my - view.y) * (k / view.k) };
+      apply();
+    };
+    const zoomHere = (factor) => {
+      const box = picture.getBoundingClientRect();
+      if (box.width) zoom(box.left + box.width / 2, box.top + box.height / 2, factor);
+    };
+
+    // 滚轮缩放要拦住页面跟着滚，得写明不是被动监听，所以单独挂。
+    picture.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      zoom(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
+    }, { passive: false });
+    let drag = null;
+    picture.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest(".wg-node")) return;
+      drag = { px: event.clientX, py: event.clientY, x: view.x, y: view.y, moved: false };
+      // 拖出面板也继续跟着走。页面上只有这一张全图，抓不住指针也不要紧。
+      try {
+        picture.setPointerCapture(event.pointerId);
+      } catch {
+        // 有些环境里没有活动的指针可以抓，忽略。
+      }
+    });
+    picture.addEventListener("pointermove", (event) => {
+      if (!drag || !scale()) return;
+      if (Math.hypot(event.clientX - drag.px, event.clientY - drag.py) > 4) drag.moved = true;
+      if (!drag.moved) return;
+      view = { ...view, x: drag.x + (event.clientX - drag.px) * scale(), y: drag.y + (event.clientY - drag.py) * scale() };
+      apply();
+    });
+    picture.addEventListener("pointerup", () => {
+      const start = drag;
+      drag = null;
+      // 按下没拖动，就是点了一下空白处：取消选中。
+      if (start && !start.moved) pick("");
+    });
+    picture.addEventListener("pointercancel", () => { drag = null; });
+
+    const arrow = { viewBox: "0 0 10 10", refX: "8.5", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" };
+    picture.append(
+      s("defs", {},
+        s("marker", { ...arrow, id: "graph-arrow" }, s("path", { class: "wg-arrow", d: "M0,0.8 L10,5 L0,9.2 Z" })),
+        s("marker", { ...arrow, id: "graph-arrow-on" }, s("path", { class: "wg-arrow-on", d: "M0,0.8 L10,5 L0,9.2 Z" }))),
+      // 铺满整块的一层，空白处也接得住按下和拖动。
+      s("rect", { class: "wg-hit", width, height }),
+      mover,
+    );
+    const paths = layout.edges.map((edge) => s("path", {
+      class: "wg-edge", "marker-end": "url(#graph-arrow)",
+      d: edge.straight ? `M${edge.x1},${edge.y1} L${edge.x2},${edge.y2}` : `M${edge.x1},${edge.y1} Q${edge.cx},${edge.cy} ${edge.x2},${edge.y2}`,
+    }, s("title", { text: `${names.get(edge.source) ?? edge.source} → ${edge.relation} → ${names.get(edge.target) ?? edge.target}` })));
+    const relation = (label, extra) => ({ extra, node: s("text", {
+      class: `wg-relation${extra ? " wg-extra" : ""}`, x: label.x, y: label.y, "text-anchor": "middle", "dominant-baseline": "central", text: label.text,
+    }) });
+    const relations = layout.edges.map((edge, index) => {
+      const items = layout.labels.filter((label) => label.edge === index).map((label) => relation(label, false));
+      // 放不下的关系名平时不写；和选中、悬停的实体相连时写在线的中点。
+      if (!labelled.has(index)) {
+        const [x, y] = edge.loop ? [edge.cx, edge.cy] : edgePoint(edge, 0.5);
+        items.push(relation({ edge: index, x, y, text: edge.relation }, true));
+      }
+      return items;
+    });
+    const parts = layout.nodes.map((node) => {
+      const spot = nodeLabel(node);
+      const group = s("g", {
+        class: "wg-node", tabindex: "0", role: "button", "aria-label": `${node.label}，${node.type}`,
+        onclick: () => pick(node.id),
+        onkeydown: (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            pick(node.id);
+          }
+        },
+        onpointerenter: () => { hovered = node.id; paint(); },
+        onpointerleave: () => { hovered = ""; paint(); },
+      },
+      s("title", { text: `${node.label}\n${node.type} · ${node.degree ? `${node.degree} 条关系` : "还没有关系"}` }),
+      s("circle", { class: "wg-ring", cx: node.x, cy: node.y, r: node.r + 5 }),
+      s("circle", { class: "wg-dot", cx: node.x, cy: node.y, r: node.r, fill: colors[node.type] || "#64748b" }),
+      // 实体太多时不写名称，只写选中、悬停的和它们连着的；孤立的实体总写，不然不知道它是什么。
+      s("text", {
+        class: `wg-name${layout.showNames || node.degree === 0 ? "" : " wg-optional"}`, x: spot.x,
+        y: spot.y + (spot.anchor === "middle" ? NAME_HEIGHT / 2 : 0), "text-anchor": spot.anchor, "dominant-baseline": "central", text: node.name,
+      }));
+      return { node, group };
+    });
+    mover.append(...paths, ...relations.flat().map((item) => item.node), ...parts.map((part) => part.group));
+
+    /** 选中或悬停某个实体时，和它相连的关系、实体突出出来，其余变淡。 */
+    function paint() {
+      const focus = hovered || selected;
+      const touches = (edge) => edge.source === focus || edge.target === focus;
+      const near = new Set();
+      if (focus) for (const edge of layout.edges) if (touches(edge)) near.add(edge.source === focus ? edge.target : edge.source);
+      layout.edges.forEach((edge, index) => {
+        const on = Boolean(focus) && touches(edge);
+        const tone = `${on ? " is-on" : ""}${focus && !on ? " is-off" : ""}`;
+        paths[index].setAttribute("class", `wg-edge${tone}`);
+        paths[index].setAttribute("marker-end", `url(#graph-arrow${on ? "-on" : ""})`);
+        for (const item of relations[index]) item.node.setAttribute("class", `wg-relation${item.extra ? " wg-extra" : ""}${tone}`);
+      });
+      for (const { node, group } of parts) {
+        const isFocus = node.id === focus;
+        const beside = near.has(node.id);
+        group.setAttribute("class", `wg-node${node.id === selected ? " is-selected" : ""}${isFocus ? " is-focus" : ""}${beside ? " is-near" : ""}${focus && !isFocus && !beside ? " is-off" : ""}`);
+      }
+    }
+    paint();
+
+    return h("div", { class: "whole-canvas" },
+      h("div", { class: "whole-tools" },
+        h("button", { class: "btn", type: "button", "aria-label": "放大", title: "放大", onclick: () => zoomHere(1.3), text: "放大" }),
+        h("button", { class: "btn", type: "button", "aria-label": "缩小", title: "缩小", onclick: () => zoomHere(1 / 1.3), text: "缩小" }),
+        h("button", { class: "btn", type: "button", title: "回到整张图", onclick: () => { view = HOME; apply(); }, text: "复位" })),
+      picture);
   }
 
   /* ---- 技能 ---- */

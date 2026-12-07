@@ -174,7 +174,7 @@ The default MCP address is `http://127.0.0.1:8765/mcp`; that is the MCP endpoint
 
 ### Built-in page
 
-Both entries come with a page that needs no build step and shows what a library contains: memories by type, layer, person and time, plus shortcuts, the knowledge base, tables, the graph and skills. Paste the token once after opening it; the token stays in that tab only. In personal mode use the shared token; in team mode use the admin token and pick a library.
+Both entries come with a page that needs no build step and shows what a library contains: memories by type, layer, person and time, plus shortcuts, the knowledge base, tables, the graph and skills. The graph page has a whole-graph view that can be folded away: click an entity to see what it connects to, scroll to zoom, drag to pan. Paste the token once after opening it; the token stays in that tab only. In personal mode use the shared token; in team mode use the admin token and pick a library.
 
 | Entry | Page address |
 |---|---|
@@ -291,7 +291,7 @@ This single token is the normal MCP access, for local stdio and cloud HTTP alike
 
 The cloud HTTP entry does not offer the tools that read server paths; calling one is rejected with a hint to import the text instead. These 15 tools are in the list on local stdio and absent on cloud HTTP: `kb_add_file`, `kb_add_path`, `kb_delete_file`, `raw_file_read`, `db_import_path`, `db_update_path`, `db_delete_path`, `build_start`, `build_export`, `graph_replace_source`, `graph_forget_source`, `graph_build_lineage`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`. Write file contents with the text tools instead, for example `kb_add_text`, `db_import_records`, `graph_upsert_triples`.
 
-When these tools upload a file from your machine, its absolute path stays in the upload records: the ledger, the receipts, the audit log, and the source file of every row and every indexed chunk, which is how updates and deletes find the file again. The path does not enter sedimentation, and `kb_search` results carry only the in-library relative path or the file name.
+When these tools upload a file from your machine, its absolute path stays in the upload records: the ledger, the receipts, the audit log, and the source file of every row and every indexed chunk, which is how updates and deletes find the file again. The path does not enter sedimentation, and `kb_search` results carry only the in-library relative path or the file name. Graph queries (`graph_neighbors`, `graph_traverse`) follow the same rule: a source file appears by its file name, and the evidence copy the engine keeps for a relation is not located for the caller. The copies and the internal records stay in the data directory, so updates and retractions work as before.
 
 <a id="operations"></a>
 

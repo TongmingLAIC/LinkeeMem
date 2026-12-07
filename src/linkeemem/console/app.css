@@ -163,6 +163,39 @@ input[type="number"] { width: 96px; }
 .graph svg text { font: 12px var(--sans); fill: var(--ink); }
 .graph svg .is-label { fill: var(--faint); font-size: 11px; }
 
+/* ---- 图谱全图（可以收起） ---- */
+.chip .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c, #64748b); }
+.whole { border-top: 1px solid var(--line); background: #fbfcfe; }
+.whole-canvas { position: relative; }
+.whole-tools { position: absolute; top: 8px; right: 10px; display: flex; gap: 4px; }
+.whole-tools .btn { height: 28px; padding: 0 10px; font-size: 12px; background: rgba(255, 255, 255, 0.92); }
+.whole-graph { display: block; width: 100%; height: auto; aspect-ratio: 960 / 600; cursor: grab; user-select: none; touch-action: none; }
+.whole-graph:active { cursor: grabbing; }
+.whole-graph .wg-hit { fill: transparent; }
+.whole-graph .wg-edge { fill: none; stroke: #c2cee4; stroke-width: 1.3; transition: opacity 0.15s, stroke 0.15s; }
+.whole-graph .wg-edge.is-on { stroke: var(--sky); stroke-width: 2.2; }
+.whole-graph .wg-edge.is-off { opacity: 0.16; }
+.whole-graph .wg-arrow { fill: #c2cee4; }
+.whole-graph .wg-arrow-on { fill: var(--sky); }
+.whole-graph .wg-dot { stroke: #fff; stroke-width: 1.5; cursor: pointer; transition: opacity 0.15s; }
+.whole-graph .wg-node { outline: none; }
+.whole-graph .wg-node.is-selected .wg-dot { stroke: var(--primary); stroke-width: 2.5; }
+.whole-graph .wg-node:focus-visible .wg-dot { stroke: var(--primary); stroke-width: 3; }
+.whole-graph .wg-node.is-off { opacity: 0.28; }
+.whole-graph .wg-ring { display: none; fill: none; stroke: var(--sky); stroke-width: 1.5; stroke-dasharray: 3 3; pointer-events: none; }
+.whole-graph .wg-node.is-focus .wg-ring { display: inline; }
+.whole-graph text { font-family: var(--sans); paint-order: stroke; stroke: #fbfcfe; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.whole-graph .wg-name { font-size: 12px; fill: var(--ink); }
+/* 实体太多时名称只在选中、悬停和相邻的实体上写。 */
+.whole-graph .wg-name.wg-optional { display: none; }
+.whole-graph .wg-node.is-focus .wg-name.wg-optional, .whole-graph .wg-node.is-near .wg-name.wg-optional { display: inline; }
+.whole-graph .wg-relation { font-size: 11px; fill: var(--muted); transition: opacity 0.15s; }
+.whole-graph .wg-relation.is-on { fill: var(--primary-text); font-weight: 600; }
+.whole-graph .wg-relation.is-off { opacity: 0.12; }
+/* 放不下的关系名只在和选中、悬停的实体相连时写。 */
+.whole-graph .wg-relation.wg-extra { display: none; }
+.whole-graph .wg-relation.wg-extra.is-on { display: inline; }
+
 .request-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px; }
 .request-table, .request-detail { overflow-x: auto; }
 .request-source-row.is-expanded > td { background: #edf2fa; }

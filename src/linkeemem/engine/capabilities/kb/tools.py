@@ -13,12 +13,12 @@ dispatches tool_use blocks to `registry.get(name).handler(**input)`.
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 from dataclasses import replace
 
 from linkeemem.engine.core.tools import ToolSpec, tool_provider_registry
 from linkeemem.engine.core.context import RequestContext
+from linkeemem.engine.core.local_paths import file_name
 from linkeemem.engine.core.logging import current_context, bind_context
 from linkeemem.engine.core.recovery import recovery_summary
 
@@ -27,8 +27,7 @@ from .service import KBService
 
 def _shown(value: Any) -> Any:
     """库外的文件在上传时没复制进库，索引里拿它的绝对路径当文档编号；交给智能体时只留文件名。"""
-    text = str(value or "")
-    return Path(text).name if Path(text).is_absolute() else value
+    return file_name(value)
 
 
 def _without_local_path(chunk: dict[str, Any]) -> dict[str, Any]:

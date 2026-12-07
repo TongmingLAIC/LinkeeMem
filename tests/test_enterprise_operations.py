@@ -242,6 +242,24 @@ class EnterpriseOperationTests(unittest.TestCase):
         self.assertIn("Launch", json.dumps(self.call("graph_traverse", operation_id=read, start="Alice")))
         self.call("operation_close", operation_id=read)
 
+    def test_graph_queries_do_not_say_where_the_server_keeps_its_files(self):
+        current_auth.set(identity(role="admin"))
+        write = self.begin("write")
+        self.call("graph_upsert_triples", operation_id=write,
+                  triples=[{"subject": "Alice", "relation": "works_on", "object": "Launch", "source": "https://example.org/launch"}])
+        self.call("operation_close", operation_id=write)
+        for role in ("member", "admin", "team_bot"):
+            with self.subTest(role=role):
+                current_auth.set(identity(role=role))
+                read = self.begin()
+                result = json.dumps([self.call("graph_neighbors", operation_id=read, entity="Alice"),
+                                     self.call("graph_traverse", operation_id=read, start="Alice")])
+                self.call("operation_close", operation_id=read)
+                self.assertIn("works_on", result)
+                # 证据还在（编号和版本都带着），只是不说引擎把它存在服务器的哪个目录下。
+                self.assertIn("assertion:", result)
+                self.assertNotIn(self.root.name, result)
+
     def test_catalogue_reads_reach_members_and_bots_and_importers_only_get_their_own_writes(self):
         write = self.begin("write")
         self.call("graph_upsert_triples", operation_id=write,

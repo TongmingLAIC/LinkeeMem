@@ -29,11 +29,12 @@ _HEADER_NAMES = {
     "www-authenticate": "WWW-Authenticate",
 }
 CONSOLE_DIR = Path(__file__).resolve().parent / "console"
-# 页面只有这四个地址，按名字取文件，不按路径拼。
+# 页面只有这五个地址，按名字取文件，不按路径拼。
 CONSOLE_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/console": ("index.html", "text/html; charset=utf-8"),
     "/console/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/console/graph.js": ("graph.js", "text/javascript; charset=utf-8"),
     "/console/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 # 页面不带任何数据，脚本和样式都只从本站加载；数据由页面带着令牌去 /admin 取。

@@ -56,9 +56,10 @@ class ConsolePageTests(unittest.TestCase):
             self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
             self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
             self.assertEqual(response.headers["Cache-Control"], "no-cache")
-        script = transport.handle("GET", "/console/app.js", {}, b"")
-        self.assertEqual((script.status, script.headers["Content-Type"]), (200, "text/javascript; charset=utf-8"))
-        self.assertEqual(script.headers["Content-Security-Policy"], CONSOLE_POLICY)
+        for name in ("app.js", "graph.js"):
+            script = transport.handle("GET", f"/console/{name}", {}, b"")
+            self.assertEqual((script.status, script.headers["Content-Type"]), (200, "text/javascript; charset=utf-8"), name)
+            self.assertEqual(script.headers["Content-Security-Policy"], CONSOLE_POLICY, name)
         style = transport.handle("GET", "/console/app.css", {}, b"")
         self.assertEqual((style.status, style.headers["Content-Type"]), (200, "text/css; charset=utf-8"))
 
@@ -93,11 +94,12 @@ class ConsolePageTests(unittest.TestCase):
     def test_page_only_loads_its_own_files_and_known_routes(self):
         html = (CONSOLE_DIR / "index.html").read_text(encoding="utf-8")
         sources = [source for source in re.findall(r'(?:src|href)="([^"]+)"', html) if not source.startswith("data:")]
-        self.assertEqual(sources, ["/console/app.css", "/console/app.js"])
+        self.assertEqual(sources, ["/console/app.css", "/console/graph.js", "/console/app.js"])
         script = (CONSOLE_DIR / "app.js").read_text(encoding="utf-8")
-        # 页面不拼 HTML：所有文字都走 textContent。
+        # 页面不拼 HTML：所有文字都走 textContent。布局脚本也一样。
         for forbidden in ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write", "eval(", "new Function"):
-            self.assertNotIn(forbidden, script, forbidden)
+            for name in ("app.js", "graph.js"):
+                self.assertNotIn(forbidden, (CONSOLE_DIR / name).read_text(encoding="utf-8"), f"{name} 里有 {forbidden}")
         # 令牌只放在 sessionStorage，不落盘。
         self.assertIn("sessionStorage", script)
         self.assertNotIn("localStorage", script)
