@@ -1011,8 +1011,6 @@ def _material_text(name: str, arguments: dict[str, Any]) -> str:
         records = arguments.get("records")
         preview = json.dumps(records, ensure_ascii=False) if isinstance(records, list) else ""
         return f"{arguments.get('table') or ''} {preview}".strip()
-    if name == "graph_add_triples_from_text":
-        return str(arguments.get("text") or "")
     if name == "graph_upsert_triples":
         triples = arguments.get("triples")
         return json.dumps(triples, ensure_ascii=False) if isinstance(triples, list) else ""
