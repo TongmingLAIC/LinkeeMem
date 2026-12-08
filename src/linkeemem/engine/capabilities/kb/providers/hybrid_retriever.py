@@ -21,6 +21,8 @@ from linkeemem.engine.core.registry import retriever_registry
 from linkeemem.engine.core.recovery import recover_read
 from linkeemem.engine.capabilities.kb.filters import matches_metadata, validate_metadata_filter
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("retriever.hybrid")
 
 
@@ -50,7 +52,7 @@ class HybridRetriever:
         self,
         *,
         vector_store: VectorStore,
-        embedding: EmbeddingProvider,
+        embedding: EmbeddingProvider | None,
         rrf_k: int = 60,
         vector_weight: float = 1.0,
         bm25_weight: float = 1.0,
@@ -81,6 +83,7 @@ class HybridRetriever:
         self._metas: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
 
+    @timed("kb.keyword_index")
     async def _ensure_lexical(self) -> None:
         if self._bm25 is not None:
             return
@@ -99,6 +102,7 @@ class HybridRetriever:
             self._bm25 = BM25Okapi(tokenised)
             _log.info("bm25_built", extra={"docs": len(self._ids)})
 
+    @timed("kb.keyword_snapshot")
     async def _ensure_lexical_at_version(
         self, version: int | None = None,
     ) -> tuple[BM25Okapi, list[str], list[str], list[dict[str, Any]]]:
@@ -146,26 +150,33 @@ class HybridRetriever:
         k_inner = top_k * self._cm
         stage = "kb.embedding"
 
+        @timed("kb.vector_search")
         async def vector_search():
             nonlocal stage
             stage = "kb.embedding"
-            vec = await self._embed.embed_query(query)
+            with span('kb.embedding'):
+                vec = await self._embed.embed_query(query)
             stage = "kb.vector_query"
             kwargs = {"top_k": k_inner, "where": filters}
             if version is not None:
                 kwargs["version"] = version
-            return await self._store.query(vec, **kwargs)
+            with span('kb.vector_query'):
+                return await self._store.query(vec, **kwargs)
 
+        @timed("kb.keyword_search")
         def rank_lexical():
             if bm25 is not None and ids:
-                scores = bm25.get_scores(_tokenize(query))
+                query_tokens = _tokenize(query)
+                scores = bm25.get_scores(query_tokens)
                 eligible = [i for i in range(len(scores)) if matches_metadata(metas[i], filters)]
                 order = sorted(eligible, key=lambda i: -scores[i])[:k_inner]
                 return {
                     ids[i]: (rank, RetrievedChunk(
                         id=ids[i], text=texts[i], score=float(scores[i]),
                         source=metas[i].get("source"), metadata=metas[i],
-                    )) for rank, i in enumerate(order) if scores[i] > 0
+                    )) for rank, i in enumerate(order)
+                    if scores[i] > 0
+                    or any(token and token in texts[i].casefold() for token in query_tokens)
                 }
             else:
                 return {}
@@ -176,13 +187,21 @@ class HybridRetriever:
             fallback_ranked = rank_lexical()
             return None  # Distinct from a successful vector search returning [].
 
-        vec_hits = await recover_read(
-            vector_search, component=lambda: stage, retries=self._vector_retries,
-            attempt_timeout_s=self._vector_timeout,
-            fallback=lexical_fallback if self._fallback == "bm25" else None,
-            fallback_method="bm25",
-        )
-        degraded = vec_hits is None
+        if self._embed is None:
+            # A keyword store has no vector query to attempt.  Keep the same
+            # result metadata as a failed vector request so callers can tell
+            # that semantic ranking is currently unavailable.
+            await lexical_fallback()
+            vec_hits = None
+            degraded = True
+        else:
+            vec_hits = await recover_read(
+                vector_search, component=lambda: stage, retries=self._vector_retries,
+                attempt_timeout_s=self._vector_timeout,
+                fallback=lexical_fallback if self._fallback == "bm25" else None,
+                fallback_method="bm25",
+            )
+            degraded = vec_hits is None
         vec_ranked = {ch.id: (rank, ch) for rank, ch in enumerate(vec_hits or [])}
         bm25_ranked = fallback_ranked if degraded else rank_lexical()
         fused: dict[str, tuple[float, RetrievedChunk]] = {}

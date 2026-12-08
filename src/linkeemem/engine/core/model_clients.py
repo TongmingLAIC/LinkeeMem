@@ -1,6 +1,6 @@
 """Protocol-neutral model clients.
 
-The rest of LinKeeMem never calls ``messages.create`` or an OpenAI endpoint
+The rest of LinkeeMem never calls ``messages.create`` or an OpenAI endpoint
 directly.  Both outer tool loops and internal text generation share these
 clients, which prevents a gateway from working for the agent but failing in
 NL2SQL, multi-query retrieval, memory, or ingest.
@@ -11,6 +11,7 @@ import asyncio
 import json
 import random
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
 import httpx
 from anthropic import AsyncAnthropic
@@ -272,9 +273,11 @@ class OpenAIChatCompletionsModelClient:
         self._default_model = default_model
         self._max_retries = max_retries
         self._backoff_base_s = backoff_base_s
+        host = (urlparse(base).hostname or "").lower()
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            trust_env=host not in {"127.0.0.1", "localhost", "::1"},
         )
         self._closed = False
 

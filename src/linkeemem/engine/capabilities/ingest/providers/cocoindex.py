@@ -1,6 +1,6 @@
 """CocoIndex-backed KB indexer for the store_agent surface.
 
-This module wires `CocoIndex <https://cocoindex.io/>`_ into LinKeeMem as a
+This module wires `CocoIndex <https://cocoindex.io/>`_ into LinkeeMem as a
 drop-in KB backend. It walks a source directory, extracts document text
 via `linkeemem.capabilities.ingest.formats`, splits it into chunks using
 the same helpers as `linkeemem.capabilities.kb.indexer`, embeds each chunk
@@ -20,7 +20,7 @@ Key pieces:
     - `process_chunk`     : per-chunk embed + `declare_row`.
     - `app_main`          : mounts the file walker and the LanceDB target.
     - `CocoIndexBackend`  : async wrapper exposing `update()` to the rest
-                            of LinKeeMem; lazily builds the CocoIndex `App`
+                            of LinkeeMem; lazily builds the CocoIndex `App`
                             on first call.
 
 Path safety: every file is resolved through `_resolve_safe_path` against

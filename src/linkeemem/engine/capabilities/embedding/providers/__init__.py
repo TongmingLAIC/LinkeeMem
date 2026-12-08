@@ -9,6 +9,10 @@ from __future__ import annotations
 # Always-on: only deps are httpx, already required.
 from . import openai_compatible  # noqa: F401
 
+# Local ONNX: onnxruntime and tokenizers are imported only when a model is
+# configured, so importing the module never fails.
+from . import local_onnx  # noqa: F401
+
 # Optional: needs sentence-transformers. We try/except so a base install
 # still loads cleanly and the user gets a clear error only when they
 # actually ask for this provider via config.

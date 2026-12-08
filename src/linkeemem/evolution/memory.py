@@ -17,7 +17,10 @@ class MemoryPort(Protocol):
         scope: str = "profile",
         session_id: str = "",
         metadata: dict[str, Any] | None = None,
+        supersedes: str = "",
     ) -> dict[str, Any]: ...
+
+    def lookup(self, item_id: str) -> dict[str, Any] | None: ...
 
     def recall(self, *, agent_id: str, query: str, exclude_session: str) -> list[dict[str, Any]]: ...
 

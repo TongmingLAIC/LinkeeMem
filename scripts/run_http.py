@@ -1,4 +1,4 @@
-"""Start LinKeeMem over HTTP. JSON-RPC is not written to stdout."""
+"""Start LinkeeMem over HTTP. JSON-RPC is not written to stdout."""
 from __future__ import annotations
 
 import sys
@@ -16,5 +16,5 @@ if __name__ == "__main__":
         prepare_environment()
         main()
     except FileNotFoundError as exc:
-        print(f"LinKeeMem: {exc}", file=sys.stderr)
+        print(f"LinkeeMem: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc

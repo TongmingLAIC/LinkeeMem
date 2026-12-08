@@ -18,6 +18,9 @@ from linkeemem.engine.core.tools import ToolSpec, tool_provider_registry
 
 from .service import MemoryService
 
+# The most memories one recall returns. linkeemem.memory_port.MAX_TOP_K must match it.
+MAX_TOP_K = 100
+
 
 def build_memory_tools(
     memory: MemoryService,
@@ -58,6 +61,32 @@ def build_memory_tools(
         )
         return {"id": item_id, "scope": scope, "kind": kind}
 
+    async def _save_batch(
+        items: list[dict[str, Any]] | None = None,
+        scope: str = "profile",
+        kind: str = "fact",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> dict:
+        ctx_profile, ctx_session = _ctx()
+        effective_profile = profile or ctx_profile if scope == "profile" else profile
+        effective_session = session_id or ctx_session if scope == "session" else session_id
+        rows: list[tuple[str, str, dict | None]] = []
+        for entry in items or []:
+            content = str(entry.get("content") or "").strip()
+            if not content:
+                continue  # the public layer already skips and counts these
+            item_kind = str(entry.get("kind") or kind)
+            metadata = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else None
+            rows.append((content, item_kind, metadata))
+        ids = await memory.save_many(
+            rows,  # type: ignore[arg-type]
+            scope=scope,  # type: ignore[arg-type]
+            profile=effective_profile,
+            session_id=effective_session,
+        )
+        return {"ids": ids, "count": len(ids), "scope": scope}
+
     async def _recall(
         query: str,
         top_k: int = 8,
@@ -65,6 +94,13 @@ def build_memory_tools(
         kinds: list[str] | None = None,
         profile: str | None = None,
         session_id: str | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: list[str] | None = None,
+        include_team: bool = False,
+        exact: bool = False,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -76,15 +112,23 @@ def build_memory_tools(
                 eff_session = None
             if "profile" not in scope_filter:
                 eff_profile = None
+        # One extra hit tells whether more matches exist beyond top_k.
         hits = await memory.recall(
             query,
             profile=eff_profile,
             session_id=eff_session,
-            top_k=top_k,
+            top_k=top_k + 1,
             kinds=kinds,
             scope_filter=scope_filter,
+            person=person or None,
+            layer=layer or None,
+            device_id=device_id or None,
+            device_type=device_type or None,
+            member_persons=member_persons,
+            include_team=include_team,
+            exact=exact,
         )
-        return {"query": query, "count": len(hits), "results": hits}
+        return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
     async def _get(item_id: str) -> dict:
         item = await memory.get(item_id)
@@ -118,7 +162,7 @@ def build_memory_tools(
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["preference", "decision", "workflow", "summary", "skill", "fact"],
+                        "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
                         "default": "fact",
                     },
                     "profile": {"type": "string", "description": "Override the active profile."},
@@ -131,10 +175,59 @@ def build_memory_tools(
             metadata={"group": "memory", "surface": "memory", "access": "write"},
         ),
         ToolSpec(
+            name="memory_save_batch",
+            description=(
+                "Persist many memories in one call: one transaction and one "
+                "embedding pass instead of one per memory. Use for bulk ingest "
+                "(importing history, seeding a library); one-off writes should "
+                "still use memory_save, which also handles supersedes and is "
+                "what agents normally need. Items share scope/profile/session; "
+                "each item is {content, kind?, metadata?}. No exact-duplicate "
+                "suppression happens here — check with memory_recall first when "
+                "duplicates matter."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string", "description": "What to remember."},
+                                "kind": {
+                                    "type": "string",
+                                    "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
+                                },
+                                "metadata": {"type": "object", "additionalProperties": True},
+                            },
+                            "required": ["content"],
+                        },
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["global", "profile", "session"],
+                        "default": "profile",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"],
+                        "default": "fact",
+                        "description": "Default kind for items that don't carry their own.",
+                    },
+                    "profile": {"type": "string", "description": "Override the active profile."},
+                    "session_id": {"type": "string", "description": "Override the active session."},
+                },
+                "required": ["items"],
+            },
+            handler=_save_batch,
+            metadata={"group": "memory", "surface": "memory", "access": "write"},
+        ),
+        ToolSpec(
             name="memory_recall",
             description=(
-                "Look up relevant memories by semantic similarity, automatically "
-                "merging session-, profile-, and global-scope items. Use this when "
+                "Look up relevant memories, ranking session-, profile- and global-scope "
+                "items together and returning up to top_k that match the query. Use this when "
                 "the user references prior context or stable preferences. "
                 "Optional `scope_filter` restricts which scopes contribute (e.g. "
                 "['profile','global'] to ignore session memories)."
@@ -143,7 +236,7 @@ def build_memory_tools(
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
+                    "top_k": {"type": "integer", "minimum": 1, "maximum": MAX_TOP_K, "default": 8},
                     "scope_filter": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["global", "profile", "session"]},
@@ -155,6 +248,18 @@ def build_memory_tools(
                     },
                     "profile": {"type": "string"},
                     "session_id": {"type": "string"},
+                    "person": {"type": "string", "description": "Only memories recorded for this person."},
+                    "layer": {"type": "string", "enum": ["member", "team"],
+                              "description": "Only personal (member) or team memories."},
+                    "device_id": {"type": "string", "description": "Only memories recorded from this device."},
+                    "device_type": {"type": "string", "description": "Only memories recorded from this device type."},
+                    "member_persons": {"type": "array", "items": {"type": "string"},
+                                       "description": "Only personal (member) memories of these people. Applies before top_k. "
+                                                      "An empty list means no personal memories."},
+                    "include_team": {"type": "boolean", "default": False,
+                                     "description": "Also return team memories, alongside those allowed by member_persons."},
+                    "exact": {"type": "boolean", "default": False,
+                              "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
                 },
                 "required": ["query"],
             },

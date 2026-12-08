@@ -17,7 +17,7 @@ Design notes:
 - Path safety: `_resolve_safe_path` guards against ".." traversal AND
   enforces an allow-list of roots (profile data_dir + cwd by default).
 - LLM triple extraction uses the same protocol-neutral model client as the
-  rest of LinKeeMem — no hidden provider-specific endpoint.
+  rest of LinkeeMem — no hidden provider-specific endpoint.
 """
 from __future__ import annotations
 
@@ -52,6 +52,8 @@ from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import GraphEvidence, GraphTriple, TextModelClient
 
 from .formats import DOCUMENT_EXTS, TABLE_EXTS, extract_document, extract_tabular
+
+from linkeemem.request_trace import timed, span
 
 _log = get_logger("ingest")
 
@@ -147,28 +149,10 @@ class IngestService:
         self._chunk_size = chunk_size
         self._chunk_overlap = chunk_overlap
         self.ingest_mode = ingest_mode
-        # Default allow-list: this profile's data dir + cwd + cwd parent
-        # + system temp + macOS-specific /tmp aliases.
-        # The parent-of-cwd entry is what lets users keep demo data in
-        # `~/Desktop/LinKeeMem/demo-uploads/` while running the server from
-        # `~/Desktop/LinKeeMem/LinKeeMem/` — without this they'd have to
-        # either move the files into cwd or pass the basename of an
-        # already-uploaded file. Add more roots via constructor if your
-        # deployment needs a wider blast radius — symlinks resolve before
-        # the prefix check.
-        import tempfile  # local — avoid global import
-        cwd = Path.cwd()
-        self._allowed_roots: list[Path] = [
-            profile_data_dir,
-            cwd,
-            cwd.parent,
-            Path(tempfile.gettempdir()),
-            # On macOS /tmp is a symlink to /private/tmp; resolve()
-            # canonicalises to /private/tmp, so we need that explicit root.
-            Path("/tmp"),
-            Path("/private/tmp"),
-            *(allowed_roots or []),
-        ]
+        # Local stdio includes cwd and its parent so demo files next to the
+        # project can be ingested. HTTP (LINKEE_REMOTE=1) keeps only this
+        # profile's data dir plus any explicitly configured extra roots.
+        self._allowed_roots = default_allowed_roots(profile_data_dir, allowed_roots)
         self._coco_backend = None
 
     def _locate_file(self, raw_path: str) -> Path:
@@ -205,6 +189,7 @@ class IngestService:
         # Re-run resolve on the original to surface the original error.
         return _resolve_safe_path(raw_path, self._allowed_roots)
 
+    @timed("workspace.inspect")
     async def workspace_inspect(
         self,
         *,
@@ -282,6 +267,7 @@ class IngestService:
             "files": files,
         }
 
+    @timed("graph.lineage")
     async def graph_build_lineage(
         self,
         *,
@@ -473,6 +459,7 @@ class IngestService:
             return self._profile_dir.parents[2] / "storage" / self._profile_dir.name
         return self._profile_dir.parent / "storage" / self._profile_dir.name
 
+    @timed("file.read")
     async def raw_file_read(
         self, *, path: str, offset: int = 0, max_chars: int = 20000,
     ) -> dict[str, Any]:
@@ -499,6 +486,7 @@ class IngestService:
                 "total_chars": len(content), "truncated": end < len(content),
                 "warnings": warnings}
 
+    @timed("build.status")
     async def build_status(self, *, build_id: str) -> dict[str, Any]:
         state_path = self._build_dir(build_id) / "state.json"
         if not state_path.is_file():
@@ -510,6 +498,7 @@ class IngestService:
             result["verification"] = await self.build_verify(build_id=build_id)
         return result
 
+    @timed("build.start")
     async def build_start(self, *, path: str) -> dict[str, Any]:
         """Start a build run and record the immutable source inventory."""
         resolved = _resolve_safe_path(path, self._allowed_roots)
@@ -530,6 +519,7 @@ class IngestService:
         )
         return {"build_id": build_id, "status": "BUILDING", "workspace": str(resolved)}
 
+    @timed("build.freeze")
     async def build_freeze(self, *, build_id: str) -> dict[str, Any]:
         """Freeze current profile artifacts and record their content hashes."""
         run_dir = self._build_dir(build_id)
@@ -547,7 +537,14 @@ class IngestService:
             for candidate in sorted(root.rglob("*")):
                 if not candidate.is_file() or "builds" in candidate.parts:
                     continue
-                artifacts[f"{label}/{candidate.relative_to(root)}"] = self._file_hash(candidate)
+                # Tool invocations update these operational records, including
+                # freeze/verify themselves. They are not build artifacts.
+                if label == "storage" and candidate.relative_to(root).as_posix() in {
+                    "audit.jsonl", "operations.sqlite3", "operations.sqlite3-wal",
+                    "operations.sqlite3-shm", "operations.sqlite3-journal",
+                }:
+                    continue
+                artifacts[f"{label}/{candidate.relative_to(root).as_posix()}"] = self._file_hash(candidate)
         manifest = {
             "build_id": build_id,
             "workspace": state["workspace"],
@@ -569,8 +566,9 @@ class IngestService:
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"build_id": build_id, "status": "FROZEN", "artifacts": len(artifacts), "freeze_lock": manifest["freeze_lock"]}
 
+    @timed("build.verify")
     async def build_verify(self, *, build_id: str) -> dict[str, Any]:
-        """Verify that a frozen build's LinKeeMem artifacts have not changed."""
+        """Verify that a frozen build's LinkeeMem artifacts have not changed."""
         run_dir = self._build_dir(build_id)
         manifest_path = run_dir / "manifest.json"
         if not manifest_path.is_file():
@@ -595,6 +593,7 @@ class IngestService:
             "freeze_lock": manifest.get("freeze_lock"),
         }
 
+    @timed("build.export")
     async def build_export(self, *, build_id: str, output_path: str) -> dict[str, Any]:
         """Export a verified frozen build without copying raw source files."""
         verification = await self.build_verify(build_id=build_id)
@@ -625,6 +624,7 @@ class IngestService:
             previous_version=previous_version,
         )
 
+    @timed("kb.import_text")
     async def kb_add_text(
         self,
         *,
@@ -699,6 +699,7 @@ class IngestService:
             "persisted": persist,
         }
 
+    @timed("kb.import_file")
     async def kb_add_file(self, *, path: str, copy_to_profile: bool = True) -> dict[str, Any]:
         """Ingest/Update a single text file into the KB.
 
@@ -845,6 +846,7 @@ class IngestService:
             "note": changes.get("note", ""),
         }
 
+    @timed("kb.import_path")
     async def kb_add_path(
         self,
         *,
@@ -894,6 +896,7 @@ class IngestService:
             "skipped_count": len(skipped),
         }
 
+    @timed("kb.index_write")
     async def _upsert_chunks(
         self,
         chunks: list[Chunk],
@@ -908,6 +911,7 @@ class IngestService:
         if self._kb is None:
             raise CapabilityError("ingest", "KB surface is disabled")
         provider = self._kb.embedding
+        await self._kb.ensure_compatible(allow_corpus_change=True)
         store = self._kb.vector_store
         stale_ids: list[str] = []
         if replace_sources:
@@ -925,7 +929,15 @@ class IngestService:
             await self._kb.record_incremental_ingest()
             return {"chunks_added": 0, "chunks_deleted": len(stale_ids), "note": "file was empty"}
         texts = [c.text for c in chunks]
-        vectors = await provider.embed_texts(texts)
+        if provider is None:
+            vectors = [[] for _ in chunks]
+        else:
+            try:
+                vectors = await provider.embed_texts(texts)
+            except Exception as exc:  # noqa: BLE001 - switch this KB to lexical mode
+                await self._kb.enable_keyword_fallback(str(exc))
+                store = self._kb.vector_store
+                vectors = [[] for _ in chunks]
         await store.add(
             ids=[c.id for c in chunks],
             texts=texts,
@@ -947,6 +959,7 @@ class IngestService:
             "note": "file updated" if stale_ids else "file ingested",
         }
 
+    @timed("kb.delete")
     async def kb_delete_file(self, *, path: str):
         """Delete a file from the workspace and remove its chunks from the KB.
 
@@ -987,14 +1000,18 @@ class IngestService:
 
         # Build chunks identical in shape to indexer's raw path.
         source = str(resolved)
+        source_aliases = {
+            source.replace("\\", "/"),
+            resolved.relative_to(self._profile_dir.resolve()).as_posix(),
+        }
 
         delete_ids = []
         for chunk_id, _text, metadata in await store.get_all_texts():
             recorded_sources = {
-                str(metadata.get("source") or ""),
-                str(metadata.get("source_file") or ""),
+                str(metadata.get("source") or "").replace("\\", "/"),
+                str(metadata.get("source_file") or "").replace("\\", "/"),
             }
-            if recorded_sources & {source, str(resolved)}:
+            if recorded_sources & source_aliases:
                 delete_ids.append(chunk_id)
 
         previous_version = getattr(self._kb.vector_store, "latest_version", None)
@@ -1103,6 +1120,7 @@ class IngestService:
             "delete_parsed_chunks": delete_parsed_chunks
         }
 
+    @timed("kb.update_workspace")
     async def kb_update_workspace(
         self,
     ) -> dict[str, Any]:
@@ -1156,6 +1174,7 @@ class IngestService:
         }
 
     # ------------------------------------------------------------- DB
+    @timed("db.read_csv")
     def _read_from_csv(self, resolved: Path, delimiter: str = ","):
         text = resolved.read_text(encoding="utf-8", errors="replace")
         reader = csv.reader(io.StringIO(text), delimiter=delimiter)
@@ -1210,6 +1229,7 @@ class IngestService:
 
         return safe_cols, rows
 
+    @timed("db.import_rows")
     async def _ingest_rows(
         self,
         *,
@@ -1282,6 +1302,7 @@ class IngestService:
             "commit_hash": commit_hash
         }
 
+    @timed("db.import_csv")
     async def db_import_csv(
         self,
         *,
@@ -1328,6 +1349,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.prepare_records")
     def _read_from_records(self, records: list[dict[str, Any]], source_file: str = None):
         original_cols: list[str] = []
         for row in records:
@@ -1382,6 +1404,7 @@ class IngestService:
 
         return safe_cols, rows
 
+    @timed("db.import_records")
     async def db_import_records(
         self,
         *,
@@ -1425,6 +1448,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.import_file")
     async def db_import_path(
         self,
         *,
@@ -1493,6 +1517,7 @@ class IngestService:
 
         return candidate_tables
 
+    @timed("db.update_csv")
     async def db_update_csv(
         self,
         *,
@@ -1542,6 +1567,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.update_records")
     async def db_update_records(
         self,
         *,
@@ -1622,6 +1648,7 @@ class IngestService:
             **result,
         }
 
+    @timed("db.update_file")
     async def db_update_path(
         self,
         *,
@@ -1687,6 +1714,7 @@ class IngestService:
             "tables_processed": len(results)
         }
 
+    @timed("db.delete_source")
     async def db_delete_path(
         self,
         *,
@@ -1773,6 +1801,7 @@ class IngestService:
             "status": "deleted and committed" if commit_hash else "deleted",
         }
 
+    @timed("workspace.import")
     async def surface_ingest_path(
         self,
         *,
@@ -1814,6 +1843,7 @@ class IngestService:
 
     # ------------------------------------------------------------- Graph
 
+    @timed("graph.extract")
     async def _extract_graph_triples(
         self, *, text: str, max_triples: int, source: str | None,
         source_version: str | None = None, locator: dict[str, Any] | None = None,
@@ -1856,6 +1886,7 @@ class IngestService:
             triples.append(triple)
         return triples
 
+    @timed("graph.persist")
     async def _commit_graph_source(self, source: str | None, triples: list[GraphTriple]) -> None:
         reconcile = getattr(self._graph.store, "reconcile_source_triples", None)
         if source and callable(reconcile):
@@ -1868,6 +1899,7 @@ class IngestService:
             if hasattr(result, "__await__"):
                 await result
 
+    @timed("graph.import_text")
     async def graph_add_triples_from_text(
         self, *, text: str, max_triples: int = 30, source: str | None = None,
         relation_types: list[str] | None = None,
@@ -1888,6 +1920,7 @@ class IngestService:
         return {"triples_added": len(triples), "source": source,
                 "samples": [t.model_dump(mode="json") for t in triples[:8]]}
 
+    @timed("graph.import_file")
     async def graph_add_path(
         self, *, path: str, recursive: bool = True, max_triples_per_file: int = 30,
         relation_types: list[str] | None = None,
@@ -1986,6 +2019,33 @@ class IngestService:
 # ============================================================ DI
 
 
+def default_allowed_roots(profile_data_dir: Path, extra: list[Path] | None = None) -> list[Path]:
+    """Directories path-bearing tools may read.
+
+    HTTP mode must not include the process working directory: a remote client
+    can pass a relative path such as ``.env`` or ``../other-project``.
+    """
+    import os
+    import tempfile
+
+    roots = [profile_data_dir]
+    if os.environ.get("LINKEE_REMOTE", "").strip() != "1":
+        cwd = Path.cwd()
+        roots.extend(
+            [
+                cwd,
+                cwd.parent,
+                Path(tempfile.gettempdir()),
+                # On macOS /tmp is a symlink to /private/tmp; resolve()
+                # canonicalises to /private/tmp, so we need that explicit root.
+                Path("/tmp"),
+                Path("/private/tmp"),
+            ]
+        )
+    roots.extend(extra or [])
+    return roots
+
+
 def build_ingest_service(
     *,
     settings,
@@ -1994,6 +2054,11 @@ def build_ingest_service(
     graph: GraphService | None,
     llm_client: TextModelClient,
 ) -> IngestService:
+    ingest_mode = settings.kb.ingest_mode
+    if kb is not None and getattr(kb.vector_store, "name", "") == "keyword":
+        # CocoIndex writes vector columns and cannot operate without an
+        # embedder; the lexical KB keeps the same tools through direct ingest.
+        ingest_mode = "direct"
     return IngestService(
         kb=kb,
         db=db,
@@ -2003,7 +2068,7 @@ def build_ingest_service(
         profile_data_dir=settings.data.data_dir,
         chunk_size=settings.retrieval.chunk_size,
         chunk_overlap=settings.retrieval.chunk_overlap,
-        ingest_mode=settings.kb.ingest_mode,
+        ingest_mode=ingest_mode,
         allowed_roots=[Path(p).expanduser() for p in settings.hooks.path_allowlist_extra],
     )
 

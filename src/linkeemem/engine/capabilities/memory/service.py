@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
-from linkeemem.engine.capabilities.embedding import build_embedding
+from linkeemem.engine.capabilities.embedding import LOCAL_PROVIDERS, build_embedding
 from linkeemem.engine.config import Settings
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryStore, TextModelClient
@@ -84,6 +84,32 @@ class MemoryService:
             metadata=metadata,
         )
 
+    async def save_many(
+        self,
+        rows: Sequence[tuple[str, Kind, dict[str, Any] | None]],
+        *,
+        scope: Scope = "profile",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> list[str]:
+        """Bulk save: one transaction and one embedding call for all rows."""
+        effective_profile = profile or (self._default_profile if scope == "profile" else None)
+        save_many = getattr(self.long_term, "save_many", None)
+        if callable(save_many):
+            return await save_many(rows, scope=scope, profile=effective_profile, session_id=session_id)
+        # Backends without a native bulk path fall back to per-row saves.
+        return [
+            await self.save(
+                content,
+                scope=scope,
+                profile=effective_profile,
+                session_id=session_id,
+                kind=kind,
+                metadata=metadata,
+            )
+            for content, kind, metadata in rows
+        ]
+
     async def recall(
         self,
         query: str,
@@ -94,6 +120,13 @@ class MemoryService:
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
+        exact: bool = False,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
         effective_profile = (
@@ -104,6 +137,11 @@ class MemoryService:
         effective_session = (
             session_id if allowed is None or "session" in allowed else None
         )
+        extra_filters: dict[str, Any] = {}
+        if device_id:
+            extra_filters["device_id"] = device_id
+        if device_type:
+            extra_filters["device_type"] = device_type
         hits = await self.long_term.recall(
             query,
             profile=effective_profile,
@@ -112,6 +150,12 @@ class MemoryService:
             kinds=kinds,
             scope_filter=scope_filter,
             include_archived=include_archived,
+            person=person,
+            layer=layer,
+            member_persons=member_persons,
+            include_team=include_team,
+            exact=exact,
+            **extra_filters,
         )
         return [h.model_dump() for h in hits]
 
@@ -186,8 +230,10 @@ def build_memory_service(
         # Per-profile default file.
         kwargs["db_path"] = str(settings.data.storage_dir / "memory.db")
 
-    # Embedding (optional — recall still works lexically without it)
-    has_creds = bool(settings.embedding.api_key or settings.llm.api_key)
+    # Embedding (optional — recall still works lexically without it).
+    # Local providers run a model in-process and need no credentials.
+    needs_key = settings.embedding.provider not in LOCAL_PROVIDERS
+    has_creds = not needs_key or bool(settings.embedding.api_key or settings.llm.api_key)
     if auto_embedding and embedding is None and settings.memory.long_term_enabled and has_creds:
         try:
             embedding = build_embedding(settings.embedding, fallback_llm=settings.llm)

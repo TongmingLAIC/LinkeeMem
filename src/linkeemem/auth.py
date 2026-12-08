@@ -25,29 +25,56 @@ current_access: contextvars.ContextVar[AccessStore | None] = contextvars.Context
 
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
-ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit", "dream_configure"}
+# 只有团队管理员能调的工具：别的角色即使 scopes 里写了也不给。
+ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
+# 团队自己的工作区版本、构建冻结和技能库。管理员默认可用；要给别的角色，
+# 签发令牌时把名字写进 scopes。这些工具只动调用者自己团队的数据。
+ADMIN_MANAGEMENT_TOOLS = frozenset(
+    {
+        "workspace_gc",
+        "workspace_history",
+        "workspace_migrate",
+        "workspace_protect",
+        "workspace_retention",
+        "workspace_rollback",
+        "build_freeze",
+        "build_status",
+        "build_verify",
+        # 直接写团队的技能库，不经过经验审批。
+        "skill_upsert",
+    }
+)
+OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
 CLOCK_SKEW = 30
 
 MEMBER_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_save_batch",
+        "memory_import_conversation",
         "memory_recall",
+        "memory_get",
         "memory_forget",
+        "device_list",
         "kb_search",
+        "kb_count",
+        "kb_list_documents",
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
         "db_list_tables",
+        "db_describe_table",
         "db_query_sql",
-        "db_query_nl",
-        "db_import_csv",
         "db_import_records",
         "db_import_path",
+        "graph_schema",
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
         "graph_upsert_triples",
-        "graph_add_triples_from_text",
+        "skill_list",
+        "skill_search",
+        "skill_get",
         "evolution_ingest",
         "evolution_continue",
         "evolution_run",
@@ -62,10 +89,14 @@ MEMBER_SCOPES = frozenset(
 TEAM_BOT_SCOPES = frozenset(
     {
         "memory_recall",
+        "device_list",
         "kb_search",
+        "kb_count",
+        "kb_list_documents",
         "db_list_tables",
+        "db_describe_table",
         "db_query_sql",
-        "db_query_nl",
+        "graph_schema",
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
@@ -77,23 +108,27 @@ TEAM_BOT_SCOPES = frozenset(
 INGESTOR_SCOPES = frozenset(
     {
         "memory_save",
+        "memory_save_batch",
+        "memory_import_conversation",
         "evolution_ingest",
-        "db_import_csv",
         "db_import_records",
         "db_import_path",
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
         "graph_upsert_triples",
-        "graph_add_triples_from_text",
     }
 )
 ROLE_SCOPES = {
-    "member": MEMBER_SCOPES,
-    "admin": MEMBER_SCOPES | ADMIN_TOOLS,
-    "team_bot": TEAM_BOT_SCOPES,
-    "ingestor": INGESTOR_SCOPES,
+    "member": MEMBER_SCOPES | OPERATION_TOOLS,
+    "admin": MEMBER_SCOPES | ADMIN_TOOLS | ADMIN_MANAGEMENT_TOOLS | OPERATION_TOOLS,
+    "team_bot": TEAM_BOT_SCOPES | OPERATION_TOOLS,
+    "ingestor": INGESTOR_SCOPES | OPERATION_TOOLS,
 }
+# 云端入口提供、但团队令牌一律不能调的工具。dream_configure 改的是整个进程的沉淀开关，
+# 只留给未启用团队令牌的本机模式，以及持有平台管理令牌的 /admin/dream。
+# tests/test_role_scopes.py 拿这份名单对照实际开放的工具，新增工具时两边要一起改。
+PROCESS_WIDE_TOOLS = frozenset({"dream_configure"})
 
 
 class AuthError(Exception):
@@ -108,11 +143,22 @@ class AuthContext:
     client: str
     scopes: frozenset[str]
     jti: str
+    device: Any = None
 
     def allows(self, tool: str) -> bool:
+        # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
+        if tool in PROCESS_WIDE_TOOLS:
+            return False
         if self.role != "admin" and tool in ADMIN_TOOLS:
             return False
         return "*" in self.scopes or tool in self.scopes
+
+    def allows_operation_mode(self, mode: str) -> bool:
+        if self.role == "team_bot":
+            return mode == "read"
+        if self.role == "ingestor":
+            return mode == "write"
+        return mode in {"read", "write"}
 
 
 @dataclass
@@ -165,9 +211,43 @@ class AccessStore:
             self._grants.discard((workspace, reader, subject))
             self._write()
 
+    def replace(self, revoked: list[Any], grants: list[Any]) -> None:
+        """用平台记录整份覆盖吊销和授权。过期吊销会在写入时丢掉。"""
+        new_revoked: dict[str, int] = {}
+        for item in revoked:
+            if not isinstance(item, dict):
+                raise ValueError("revoked 格式不正确")
+            jti = str(item.get("jti") or "").strip()
+            exp = item.get("exp")
+            if not jti or isinstance(exp, bool) or not isinstance(exp, int) or exp < 0:
+                raise ValueError("revoked 需要 jti 和 exp")
+            new_revoked[jti] = exp
+        new_grants: set[tuple[str, str, str]] = set()
+        for item in grants:
+            if not isinstance(item, dict):
+                raise ValueError("grants 格式不正确")
+            triple = (
+                str(item.get("workspace") or "").strip(),
+                str(item.get("reader") or "").strip(),
+                str(item.get("subject") or "").strip(),
+            )
+            if not all(triple):
+                raise ValueError("grants 需要 workspace、reader 和 subject")
+            new_grants.add(triple)
+        with self._lock:
+            self._revoked = new_revoked
+            self._grants = new_grants
+            self._prune()
+            self._write()
+
     def can_read(self, workspace: str, reader: str, subject: str) -> bool:
         with self._lock:
             return (workspace, reader, subject) in self._grants
+
+    def readable(self, workspace: str, reader: str) -> list[str]:
+        """People in ``workspace`` whose personal memories ``reader`` may read."""
+        with self._lock:
+            return sorted(subject for owner, who, subject in self._grants if owner == workspace and who == reader)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -228,7 +308,16 @@ class AccessGate:
             raise AuthError("令牌角色不正确")
         client = str(claims.get("client") or person).strip()[:80] or person
         scopes = _scopes(claims.get("scopes"), role)
-        return AuthContext(workspace, person, role, client, scopes, jti)
+        device = None
+        raw_device = claims.get("device")
+        if isinstance(raw_device, dict):
+            from linkeemem.device import DeviceContext
+
+            defaulted = dict(raw_device)
+            if role == "team_bot" and not defaulted.get("layer"):
+                defaulted["layer"] = "team"
+            device = DeviceContext.from_mapping(defaulted, verified=True, source="jwt")
+        return AuthContext(workspace, person, role, client, scopes, jti, device=device)
 
     def admin_ok(self, header: str) -> bool:
         scheme, _, rest = header.strip().partition(" ")
@@ -331,6 +420,25 @@ def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     return layer == "member" and bool(person) and store.can_read(auth.workspace, auth.person, person)
 
 
+def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
+    """Recall filters for the store that match can_see(); None when nothing may be seen.
+
+    Handing these to the store lets it drop what the reader may not see before
+    it ranks and cuts to top_k. Filtering afterwards would let other people's
+    newer memories push the reader's own out of the result.
+    """
+    if auth.role == "admin":
+        return {}
+    if auth.role == "team_bot":
+        return {"include_team": True}
+    if auth.role != "member":
+        return None
+    return {
+        "include_team": True,
+        "member_persons": [auth.person, *store.readable(auth.workspace, auth.person)],
+    }
+
+
 def can_forget(record: dict[str, Any] | None, auth: AuthContext) -> bool:
     if not record:
         return False
@@ -355,6 +463,20 @@ def stamp_save(auth: AuthContext, arguments: dict[str, Any]) -> dict[str, Any]:
     stamped["person"] = auth.person
     stamped["layer"] = "member"
     return stamped
+
+
+def stamp_save_note(requested: dict[str, Any], stamped: dict[str, Any], auth: AuthContext) -> str:
+    """写入身份被改写时的一句话说明，放在返回的 note 里；没改时返回空串。"""
+    wanted_layer = str(requested.get("layer") or "member").strip() or "member"
+    wanted_person = str(requested.get("person") or "").strip()
+    notes: list[str] = []
+    if wanted_layer != stamped["layer"]:
+        notes.append(f"layer={wanted_layer} 没有生效，这条记录写入了 layer={stamped['layer']}")
+        if wanted_layer == "team" and auth.role != "admin":
+            notes.append("团队层由团队管理员写入")
+    if wanted_person and wanted_person != stamped["person"]:
+        notes.append(f"person={wanted_person} 没有生效，记录记在令牌对应的 {stamped['person']} 名下")
+    return "；".join(notes)
 
 
 def _scopes(value: Any, role: str) -> frozenset[str]:

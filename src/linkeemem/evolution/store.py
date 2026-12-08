@@ -1,6 +1,8 @@
 """Shortcuts live here. Generated experiences are written into shared memory."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import json
 import re
 import sqlite3
@@ -8,11 +10,20 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+from linkeemem.request_trace import timed, span
 
 
 def _now() -> int:
     return int(time.time() * 1000)
+
+
+# Background generation retries a conversation or material this many times after
+# a temporary model failure (rate limit, timeout, server error), then gives up.
+MAX_DREAM_ATTEMPTS = 3
+# A claim older than this belongs to a process that died mid-generation.
+STALE_CLAIM_MS = 30 * 60 * 1000
 
 
 def safe_skill_name(raw: str) -> str:
@@ -94,14 +105,56 @@ class EvolutionStore:
             );
             """
         )
+        # Older databases: claimed work is kept until it finishes, so a model
+        # failure or a crash can hand it back instead of losing it.
+        self._add_columns("dream_sessions", {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "claimed_at": "INTEGER",
+            "inflight": "TEXT",
+            # 入队时的身份。后台线程没有请求上下文，靠这几列写回原来的团队和人。
+            "workspace": "TEXT NOT NULL DEFAULT ''",
+            "person": "TEXT NOT NULL DEFAULT ''",
+            "role": "TEXT NOT NULL DEFAULT ''",
+            "visible_persons": "TEXT NOT NULL DEFAULT ''",
+            "caller": "TEXT NOT NULL DEFAULT ''",
+            "device_json": "TEXT NOT NULL DEFAULT ''",
+            # evolution_run 赶上后台正在沉淀同一条会话时，这次提交的轮次先排队，并在当前这一轮结束后
+            # 不等凑轮次、不等空闲，紧接着沉淀。
+            "run_now": "INTEGER NOT NULL DEFAULT 0",
+        })
+        self._add_columns("dream_materials", {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "claimed_at": "INTEGER",
+        })
+        self._db.commit()
+
+    def _add_columns(self, table: str, columns: dict[str, str]) -> None:
+        present = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+        for name, ddl in columns.items():
+            if name not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with span("evolution.lock_wait"):
+            self._lock.acquire()
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     def close(self) -> None:
-        self._db.close()
+        # Take the lock like every other method. The dream thread may be in the middle
+        # of a statement on this connection, and a connection closed underneath a
+        # running statement is a native crash, not an exception. Closing twice is harmless.
+        with self._locked():
+            self._db.close()
 
+    @timed("evolution.pending_write")
     def save_pending(self, *, session_key: str, agent_id: str, step: str, prompt: str, payload: dict[str, Any]) -> None:
         now = _now()
         encoded = json.dumps(payload, ensure_ascii=False)
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 INSERT INTO pending_generations (session_key, agent_id, step, prompt, payload, updated_at)
@@ -117,8 +170,9 @@ class EvolutionStore:
             )
             self._db.commit()
 
+    @timed("evolution.pending_read")
     def load_pending(self, session_key: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT session_key, agent_id, step, prompt, payload FROM pending_generations WHERE session_key = ?",
                 (session_key,),
@@ -133,8 +187,9 @@ class EvolutionStore:
             "payload": json.loads(row["payload"]),
         }
 
+    @timed("evolution.pending_delete")
     def delete_pending(self, session_key: str) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute("DELETE FROM pending_generations WHERE session_key = ?", (session_key,))
             self._db.commit()
 
@@ -145,12 +200,12 @@ class EvolutionStore:
         return self._count("shortcuts")
 
     def _count(self, table: str) -> int:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE status = 'active'").fetchone()
         return int(row["n"])
 
     def list_skills(self, agent_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute(
                 """
                 SELECT id, name, description FROM skills
@@ -162,13 +217,14 @@ class EvolutionStore:
         return [dict(row) for row in rows]
 
     def get_skill_by_name(self, agent_id: str, name: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT * FROM skills WHERE agent_id = ? AND name = ? AND status = 'active'",
                 (agent_id, name),
             ).fetchone()
         return dict(row) if row else None
 
+    @timed("skill.persist")
     def save_skill(
         self,
         *,
@@ -186,7 +242,7 @@ class EvolutionStore:
         existing = self.get_skill_by_name(agent_id, skill_name)
         skill_id = existing["id"] if existing else uuid.uuid4().hex
         action = "update" if existing else "create"
-        with self._lock:
+        with self._locked():
             if existing:
                 self._db.execute(
                     """
@@ -243,8 +299,9 @@ class EvolutionStore:
         if not wrote and directory.exists():
             return
 
+    @timed("shortcut.list")
     def list_shortcuts(self, agent_id: str, limit: int = 200) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute(
                 """
                 SELECT id, description, scene_summary, tags, agent_id, status, created_at, updated_at
@@ -257,15 +314,16 @@ class EvolutionStore:
         return [dict(row) for row in rows]
 
     def shortcut_owner(self, shortcut_id: str) -> str | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 "SELECT agent_id FROM shortcuts WHERE id = ? AND status = 'active'",
                 (shortcut_id,),
             ).fetchone()
         return str(row["agent_id"]) if row else None
 
+    @timed("shortcut.lookup")
     def find_shortcut(self, agent_id: str, description: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._locked():
             row = self._db.execute(
                 """
                 SELECT * FROM shortcuts
@@ -275,6 +333,7 @@ class EvolutionStore:
             ).fetchone()
         return dict(row) if row else None
 
+    @timed("shortcut.create")
     def create_shortcut(
         self,
         *,
@@ -290,7 +349,7 @@ class EvolutionStore:
             return {"id": existing["id"], "description": existing["description"], "created": False}
         now = _now()
         shortcut_id = uuid.uuid4().hex
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 INSERT INTO shortcuts (
@@ -311,6 +370,7 @@ class EvolutionStore:
             self._db.commit()
         return {"id": shortcut_id, "description": text, "created": True}
 
+    @timed("shortcut.update")
     def update_shortcut(self, shortcut_id: str, *, description: str | None = None, scene_summary: str | None = None) -> bool:
         fields: list[str] = []
         values: list[Any] = []
@@ -325,7 +385,7 @@ class EvolutionStore:
         fields.append("updated_at = ?")
         values.append(_now())
         values.append(shortcut_id)
-        with self._lock:
+        with self._locked():
             cursor = self._db.execute(
                 f"UPDATE shortcuts SET {', '.join(fields)} WHERE id = ? AND status = 'active'",
                 values,
@@ -334,7 +394,7 @@ class EvolutionStore:
         return cursor.rowcount > 0
 
     def ensure_dream_timing(self, defaults: dict[str, str]) -> None:
-        with self._lock:
+        with self._locked():
             for key, value in defaults.items():
                 self._db.execute(
                     "INSERT OR IGNORE INTO dream_settings (key, value) VALUES (?, ?)",
@@ -342,21 +402,23 @@ class EvolutionStore:
                 )
             self._db.commit()
 
+    @timed("evolution.config_read")
     def dream_timing(self) -> dict[str, Any]:
-        with self._lock:
+        with self._locked():
             rows = self._db.execute("SELECT key, value FROM dream_settings").fetchall()
         raw = {row["key"]: row["value"] for row in rows}
         return {
             "idleSeconds": int(raw.get("idleSeconds", "60")),
-            "accumulateRounds": int(raw.get("accumulateRounds", "3")),
+            "accumulateRounds": int(raw.get("accumulateRounds", "1")),
             "accumulateMaxChars": int(raw.get("accumulateMaxChars", "16000")),
             "intervalSeconds": int(raw.get("intervalSeconds", "15")),
             "enabled": raw.get("enabled", "1") != "0",
             "lastRunAt": int(raw["lastRunAt"]) if raw.get("lastRunAt") else None,
         }
 
+    @timed("evolution.config_write")
     def update_dream_timing(self, updates: dict[str, str]) -> dict[str, Any]:
-        with self._lock:
+        with self._locked():
             for key, value in updates.items():
                 self._db.execute(
                     """
@@ -368,59 +430,107 @@ class EvolutionStore:
             self._db.commit()
         return self.dream_timing()
 
-    def append_dream_session(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
+    @timed("evolution.enqueue")
+    def append_dream_session(
+        self,
+        *,
+        session_key: str,
+        agent_id: str,
+        messages: list[dict[str, str]],
+        workspace: str = "",
+        person: str = "",
+        role: str = "",
+        visible_persons: str = "",
+        caller: str = "",
+        device_json: str = "",
+        run_now: bool = False,
+    ) -> dict[str, Any]:
+        """Queue turns for the background.
+
+        While the background is settling this conversation, the same turns handed in again (evolution_run
+        with what is already queued or being settled) add nothing and are not queued a second time.
+        Outside a pass every call is a round, as before: the same line sent again is another occurrence.
+        run_now marks the session to be settled as soon as the current pass ends, without waiting
+        for the round threshold or the idle time.
+        """
         now = _now()
-        with self._lock:
+        actor = (workspace, person, role, visible_persons, caller, device_json)
+        with self._locked():
             row = self._db.execute(
-                "SELECT messages, rounds, chars FROM dream_sessions WHERE session_key = ?",
+                "SELECT messages, rounds, chars, inflight, run_now, updated_at FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
             if row:
-                stored = json.loads(row["messages"])
-                stored.extend(messages)
+                queued = json.loads(row["messages"])
+                settling = json.loads(row["inflight"])["messages"] if row["inflight"] else []
+                if settling:
+                    seen = {(item["role"], item["content"]) for item in [*queued, *settling]}
+                    fresh = [item for item in messages if (item["role"], item["content"]) not in seen]
+                else:
+                    fresh = list(messages)
+                if not fresh:
+                    return {"rounds": int(row["rounds"]), "chars": int(row["chars"]), "added": 0, "updatedAt": int(row["updated_at"])}
+                stored = [*queued, *fresh]
                 rounds = int(row["rounds"]) + 1
-                chars = int(row["chars"]) + sum(len(message["content"]) for message in messages)
+                chars = int(row["chars"]) + sum(len(message["content"]) for message in fresh)
                 self._db.execute(
                     """
                     UPDATE dream_sessions
-                    SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending'
+                    SET agent_id = ?, messages = ?, rounds = ?, chars = ?, updated_at = ?, status = 'pending',
+                        workspace = ?, person = ?, role = ?, visible_persons = ?, caller = ?, device_json = ?, run_now = ?
                     WHERE session_key = ?
                     """,
-                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, session_key),
+                    (agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor,
+                     1 if run_now or row["run_now"] else 0, session_key),
                 )
             else:
+                fresh = list(messages)
                 stored = list(messages)
                 rounds = 1
                 chars = sum(len(message["content"]) for message in messages)
                 self._db.execute(
                     """
-                    INSERT INTO dream_sessions (session_key, agent_id, messages, rounds, chars, updated_at, status)
-                    VALUES (?, ?, ?, ?, ?, ?, 'pending')
+                    INSERT INTO dream_sessions (
+                      session_key, agent_id, messages, rounds, chars, updated_at, status,
+                      workspace, person, role, visible_persons, caller, device_json, run_now
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now),
+                    (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, 1 if run_now else 0),
                 )
             self._db.commit()
-        return {"rounds": rounds, "chars": chars, "updatedAt": now}
+        return {"rounds": rounds, "chars": chars, "added": len(fresh), "updatedAt": now}
 
     def claim_due_sessions(self, *, now: int, idle_ms: int, rounds: int, chars: int) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
+            self._recover_stale_sessions(now)
             rows = self._db.execute(
                 """
-                SELECT session_key, agent_id, messages, rounds, chars, updated_at
+                SELECT session_key, agent_id, messages, rounds, chars, updated_at, attempts,
+                       workspace, person, role, visible_persons, caller, device_json, run_now
                 FROM dream_sessions
-                WHERE status = 'pending' AND (? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)
+                WHERE status = 'pending' AND inflight IS NULL
+                  AND (run_now = 1 OR ((? - updated_at) >= ? AND (rounds >= ? OR chars >= ?)))
                 """,
                 (now, idle_ms, rounds, chars),
             ).fetchall()
             claimed: list[dict[str, Any]] = []
             for row in rows:
+                run_now = bool(row["run_now"])
                 updated = self._db.execute(
                     """
                     UPDATE dream_sessions
-                    SET messages = '[]', rounds = 0, chars = 0, status = 'running'
+                    SET inflight = ?, messages = '[]', rounds = 0, chars = 0, status = 'running', claimed_at = ?,
+                        run_now = 0
                     WHERE session_key = ? AND status = 'pending' AND updated_at = ?
                     """,
-                    (row["session_key"], row["updated_at"]),
+                    (
+                        json.dumps({"messages": json.loads(row["messages"]), "rounds": row["rounds"], "chars": row["chars"],
+                                    "runNow": run_now}, ensure_ascii=False),
+                        now,
+                        row["session_key"],
+                        row["updated_at"],
+                    ),
                 )
                 if updated.rowcount != 1:
                     continue
@@ -430,13 +540,21 @@ class EvolutionStore:
                         "agent_id": row["agent_id"],
                         "messages": json.loads(row["messages"]),
                         "updated_at": int(row["updated_at"]),
+                        "attempts": int(row["attempts"] or 0),
+                        "workspace": str(row["workspace"] or ""),
+                        "person": str(row["person"] or ""),
+                        "role": str(row["role"] or ""),
+                        "visible_persons": str(row["visible_persons"] or ""),
+                        "caller": str(row["caller"] or ""),
+                        "device_json": str(row["device_json"] or ""),
+                        "run_now": run_now,
                     }
                 )
             self._db.commit()
         return claimed
 
     def finish_dream_session(self, session_key: str, claimed_updated_at: int) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute(
                 """
                 DELETE FROM dream_sessions
@@ -444,31 +562,111 @@ class EvolutionStore:
                 """,
                 (session_key, claimed_updated_at),
             )
+            # New turns arrived while generating: keep them, drop the finished part.
+            self._db.execute(
+                "UPDATE dream_sessions SET inflight = NULL, attempts = 0, claimed_at = NULL WHERE session_key = ?",
+                (session_key,),
+            )
             self._db.commit()
+
+    def retry_dream_session(self, session_key: str) -> bool:
+        """Hand a claimed conversation back after a temporary model failure.
+
+        Returns False once it has failed MAX_DREAM_ATTEMPTS times; it is then
+        dropped so a permanently failing model does not retry it forever.
+        """
+        with self._locked():
+            kept = self._release_session(session_key)
+            self._db.commit()
+        return kept
+
+    def _release_session(self, session_key: str) -> bool:
+        row = self._db.execute(
+            "SELECT messages, rounds, chars, attempts, inflight, run_now FROM dream_sessions WHERE session_key = ?",
+            (session_key,),
+        ).fetchone()
+        if row is None or not row["inflight"]:
+            return False
+        attempts = int(row["attempts"] or 0) + 1
+        if attempts >= MAX_DREAM_ATTEMPTS:
+            self._db.execute(
+                "UPDATE dream_sessions SET inflight = NULL, claimed_at = NULL, attempts = 0 WHERE session_key = ?",
+                (session_key,),
+            )
+            self._db.execute(
+                "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'running' AND rounds = 0",
+                (session_key,),
+            )
+            return False
+        inflight = json.loads(row["inflight"])
+        messages = [*inflight["messages"], *json.loads(row["messages"])]
+        self._db.execute(
+            """
+            UPDATE dream_sessions
+            SET messages = ?, rounds = ?, chars = ?, status = 'pending', attempts = ?, inflight = NULL, claimed_at = NULL,
+                run_now = ?
+            WHERE session_key = ?
+            """,
+            (
+                json.dumps(messages, ensure_ascii=False),
+                int(row["rounds"]) + int(inflight["rounds"]),
+                int(row["chars"]) + int(inflight["chars"]),
+                attempts,
+                1 if row["run_now"] or inflight.get("runNow") else 0,
+                session_key,
+            ),
+        )
+        return True
+
+    def _recover_stale_sessions(self, now: int) -> None:
+        """Return conversations claimed by a process that died before finishing."""
+        stale = self._db.execute(
+            "SELECT session_key FROM dream_sessions WHERE inflight IS NOT NULL AND claimed_at < ?",
+            (now - STALE_CLAIM_MS,),
+        ).fetchall()
+        for row in stale:
+            self._release_session(row["session_key"])
+        # Claims made before this version kept nothing to hand back.
+        self._db.execute(
+            "DELETE FROM dream_sessions WHERE status = 'running' AND inflight IS NULL AND claimed_at IS NULL AND rounds = 0"
+        )
 
     def take_pending_session(self, session_key: str) -> str:
         """立刻生成前独占这条会话。running 表示后台已经领走，不能再生成一次。"""
-        with self._lock:
+        return self.claim_for_run(session_key)["state"]
+
+    @timed("evolution.claim")
+    def claim_for_run(self, session_key: str) -> dict[str, Any]:
+        """立刻生成前独占这条会话，并把排队的轮次一并取走，让它们和这次提交的一起生成。
+
+        state 是 running（后台已经领走，不能再生成一次）、idle（没有排队）或 taken（已取走）；
+        messages 是取走的轮次，只在 taken 时非空。
+        """
+        with self._locked():
+            self._recover_stale_sessions(_now())
             row = self._db.execute(
-                "SELECT status FROM dream_sessions WHERE session_key = ?",
+                "SELECT status, inflight, messages FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
             if row is None:
-                return "idle"
-            if row["status"] == "running":
-                return "running"
+                return {"state": "idle", "messages": []}
+            if row["status"] == "running" or row["inflight"]:
+                return {"state": "running", "messages": []}
             removed = self._db.execute(
                 "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'pending'",
                 (session_key,),
             )
             self._db.commit()
-            return "taken" if removed.rowcount == 1 else "running"
+            if removed.rowcount != 1:
+                return {"state": "running", "messages": []}
+            return {"state": "taken", "messages": json.loads(row["messages"])}
 
+    @timed("evolution.material_write")
     def enqueue_material(self, *, source: str, content: str, limit: int = 200) -> bool:
         text = content.strip()
         if not text:
             return False
-        with self._lock:
+        with self._locked():
             existing = self._db.execute(
                 """
                 SELECT id FROM dream_materials
@@ -494,7 +692,12 @@ class EvolutionStore:
         return True
 
     def claim_materials(self, limit: int = 5) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._locked():
+            self._db.execute(
+                "UPDATE dream_materials SET status = 'pending', claimed_at = NULL "
+                "WHERE status = 'running' AND (claimed_at IS NULL OR claimed_at < ?)",
+                (_now() - STALE_CLAIM_MS,),
+            )
             rows = self._db.execute(
                 """
                 SELECT id, source, content FROM dream_materials
@@ -504,19 +707,36 @@ class EvolutionStore:
             ).fetchall()
             claimed = [dict(row) for row in rows]
             for item in claimed:
-                self._db.execute("UPDATE dream_materials SET status = 'running' WHERE id = ?", (item["id"],))
+                self._db.execute(
+                    "UPDATE dream_materials SET status = 'running', claimed_at = ? WHERE id = ?", (_now(), item["id"]),
+                )
             self._db.commit()
         return claimed
 
     def finish_material(self, material_id: str) -> None:
-        with self._lock:
+        with self._locked():
             self._db.execute("UPDATE dream_materials SET status = 'done' WHERE id = ?", (material_id,))
             self._db.commit()
 
+    def retry_material(self, material_id: str) -> bool:
+        """Put a material back after a temporary model failure; give up after MAX_DREAM_ATTEMPTS."""
+        with self._locked():
+            row = self._db.execute("SELECT attempts FROM dream_materials WHERE id = ?", (material_id,)).fetchone()
+            attempts = int(row["attempts"] or 0) + 1 if row else MAX_DREAM_ATTEMPTS
+            status = "pending" if attempts < MAX_DREAM_ATTEMPTS else "failed"
+            self._db.execute(
+                "UPDATE dream_materials SET status = ?, attempts = ?, claimed_at = NULL WHERE id = ?",
+                (status, attempts, material_id),
+            )
+            self._db.commit()
+        return status == "pending"
+
     def dream_counts(self) -> dict[str, int]:
-        with self._lock:
+        with self._locked():
+            # A claimed session is still being settled. It stops counting when it is finished, so a
+            # reader waiting for zero is not told "done" the moment the background picks the work up.
             sessions = self._db.execute(
-                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0"
+                "SELECT COUNT(*) AS n FROM dream_sessions WHERE rounds > 0 OR inflight IS NOT NULL"
             ).fetchone()
             materials = self._db.execute(
                 "SELECT COUNT(*) AS n FROM dream_materials WHERE status = 'pending'"
@@ -526,8 +746,9 @@ class EvolutionStore:
     def mark_dream_run(self, now: int | None = None) -> None:
         self.update_dream_timing({"lastRunAt": str(now if now is not None else _now())})
 
+    @timed("shortcut.delete")
     def delete_shortcut(self, shortcut_id: str) -> bool:
-        with self._lock:
+        with self._locked():
             cursor = self._db.execute("DELETE FROM shortcuts WHERE id = ?", (shortcut_id,))
             self._db.commit()
         return cursor.rowcount > 0

@@ -1,4 +1,4 @@
-# Start LinKeeMem. Stdout is reserved for JSON-RPC.
+# Start LinkeeMem. Stdout is reserved for JSON-RPC.
 $ErrorActionPreference = 'Stop'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = (Resolve-Path (Join-Path $ScriptDir '..')).Path
@@ -27,5 +27,5 @@ if ($Py) {
     exit $LASTEXITCODE
 }
 
-[Console]::Error.WriteLine('LinKeeMem: no Python interpreter found. Set LINKEE_PYTHON.')
+[Console]::Error.WriteLine('LinkeeMem: no Python interpreter found. Set LINKEE_PYTHON.')
 exit 1

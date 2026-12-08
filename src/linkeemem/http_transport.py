@@ -1,6 +1,7 @@
-"""把同一套 MCP 工具暴露成 Streamable HTTP。"""
+"""把同一套 MCP 工具暴露成 Streamable HTTP，另外带上内置页面和只读的管理接口。"""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
@@ -27,6 +28,20 @@ _HEADER_NAMES = {
     "mcp-session-id": "Mcp-Session-Id",
     "www-authenticate": "WWW-Authenticate",
 }
+CONSOLE_DIR = Path(__file__).resolve().parent / "console"
+# 页面只有这五个地址，按名字取文件，不按路径拼。
+CONSOLE_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/console": ("index.html", "text/html; charset=utf-8"),
+    "/console/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/console/graph.js": ("graph.js", "text/javascript; charset=utf-8"),
+    "/console/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+# 页面不带任何数据，脚本和样式都只从本站加载；数据由页面带着令牌去 /admin 取。
+CONSOLE_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 
 
 @dataclass
@@ -42,10 +57,16 @@ class HttpTransport:
     token: str
     allowed_origins: set[str] = field(default_factory=set)
     gate: AccessGate | None = None
-    _bridge: "_ProtocolBridge" = field(init=False, repr=False)
+    # stdio 进程顺带开的本机监听只给页面用，不提供 /mcp。
+    allow_mcp: bool = True
+    console_dir: Path = CONSOLE_DIR
+    _bridge: "_ProtocolBridge | None" = field(init=False, repr=False)
+    instance: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._bridge = _ProtocolBridge(self.server)
+        self.console_dir = Path(self.console_dir)
+        self._bridge = _ProtocolBridge(self.server) if self.allow_mcp else None
+        self.instance = instance_id(self.server.profile, self.gate is not None)
 
     def handle(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> HttpResponse:
         header_map = {str(key).lower(): value for key, value in headers.items()}
@@ -53,9 +74,13 @@ class HttpTransport:
         route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
-            return self._json(200, {"ok": True}, origin)
+            return self._json(200, {"ok": True, "instance": self.instance}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
+        if route == "/mcp" and not self.allow_mcp:
+            return self._json(404, {"error": "not found"}, origin)
+        if route in CONSOLE_FILES:
+            return self._console(method, route)
         if route != "/mcp":
             return self._json(404, {"error": "not found"}, origin)
         if origin and not self._origin_allowed(origin):
@@ -73,8 +98,18 @@ class HttpTransport:
         try:
             if method == "POST":
                 return self._post(header_map, body, origin)
-            if method in {"GET", "DELETE"}:
-                return self._forward(method, header_map, body, origin)
+            # 本服务只回 JSON，不提供服务端推送流：同步桥会把整个响应缓冲完才返回，跑不了不结束的 SSE 流。
+            # GET 按规范回 405，客户端据此跳过推送流。不能转给协议桥：桥接层感知不到客户端断开，
+            # SDK 的 SSE 断开监听会空转占满事件循环。
+            if method == "GET":
+                headers_out = self._cors(origin)
+                headers_out["Allow"] = "POST, DELETE, OPTIONS"
+                return self._json(405, {"error": "standalone SSE is not supported"}, origin, headers_out)
+            if method == "DELETE":
+                # 结束会话：SDK 是无状态的，没有会话可删；这里只清掉握手记录并确认。
+                # 客户端之后带着旧会话编号再来也不会被拒绝，只是握手名要重新报。
+                self._forget_handshake(header_map, active)
+                return HttpResponse(200, self._cors(origin), b"")
             return self._json(405, {"error": "method not allowed"}, origin)
         finally:
             current_auth.reset(auth_token)
@@ -83,18 +118,18 @@ class HttpTransport:
     def _post(self, headers: dict[str, str], body: bytes, origin: str) -> HttpResponse:
         if media_type(headers.get("content-type", "")) != "application/json":
             return self._json(415, {"error": "content type must be application/json"}, origin)
-        accepted = accept_types(headers.get("accept", ""))
-        if "*/*" in accepted:
-            accepted.update({"application/json", "text/event-stream"})
-        if not accepted.intersection({"application/json", "text/event-stream"}):
-            return self._json(406, {"error": "accept must include application/json or text/event-stream"}, origin)
-        if "content-length" not in headers:
-            return self._json(411, {"error": "content length required"}, origin)
-        try:
-            length = int(headers["content-length"])
-        except ValueError:
-            return self._json(400, {"error": "invalid content length"}, origin)
-        if length < 0 or length > MAX_BODY or len(body) > MAX_BODY:
+        # 本服务只回 JSON。没带 Accept 的客户端按能收 JSON 处理，不再因为少了这个头就拒绝。
+        if headers.get("accept", "").strip():
+            accepted = accept_types(headers["accept"])
+            if "*/*" in accepted or "application/*" in accepted:
+                accepted.add("application/json")
+            if "application/json" not in accepted:
+                return self._json(406, {"error": "accept must include application/json"}, origin)
+        else:
+            headers = {**headers, "accept": "application/json"}
+        # 请求体由外层 HTTP 服务读完后整体交进来，长度以实际读到的为准；
+        # 分块传输（Transfer-Encoding: chunked）的请求没有 Content-Length，同样能收。
+        if len(body) > MAX_BODY:
             return self._json(413, {"error": "body too large"}, origin)
         return self._forward("POST", headers, body, origin)
 
@@ -108,12 +143,26 @@ class HttpTransport:
                 current_access.get(),
             )
         except Exception as exc:
-            print(f"LinKeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"LinkeeMem: {type(exc).__name__}: {exc}", file=sys.stderr)
             return self._json(500, {"error": "internal error"}, origin)
         extra = self._cors(origin)
         for key, value in response_headers:
+            # 响应长度由外层按实际 body 统一设置；内层的 content-length 透传会形成重复头，
+            # Node/undici 系客户端（如 MCP TypeScript SDK）会以 CONTENT_LENGTH_MISMATCH 拒绝
+            if key.lower() == "content-length":
+                continue
             extra[_HEADER_NAMES.get(key.lower(), key)] = value
         return HttpResponse(status, extra, payload)
+
+    def _forget_handshake(self, headers: dict[str, str], auth: AuthContext | None) -> None:
+        from linkeemem.mcp_adapter import SESSION_HEADER
+
+        bridge = self._bridge
+        if bridge is None:
+            return
+        session_id = str(headers.get(SESSION_HEADER) or "").strip()
+        if session_id:
+            bridge._handshakes.forget(session_id, str(getattr(auth, "jti", "") or ""))
 
     def _authenticate(self, header: str) -> AuthContext | None | bool:
         scheme, _, rest = header.strip().partition(" ")
@@ -135,23 +184,93 @@ class HttpTransport:
         origin: str,
         query: dict[str, list[str]] | None = None,
     ) -> HttpResponse:
-        if self.gate is None:
+        personal = self.gate is None
+        # 沉淀时机是整个进程的设置。个人模式下持有共享令牌的人本来就能通过 dream_configure 改它，
+        # 所以 /admin/dream 在个人模式也开着；团队模式下只有平台管理令牌能改。
+        if personal and route in {
+            "/admin/policy",
+            "/admin/grants",
+            "/admin/revocations",
+            "/admin/experiences",
+            "/admin/experience",
+            "/admin/experiences/approve",
+            "/admin/experiences/update",
+            "/admin/experiences/reject",
+        }:
             return self._json(404, {"error": "not found"}, origin)
-        if not self.gate.admin_ok(headers.get("authorization", "")):
+        if not self._admin_ok(headers.get("authorization", "")):
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
+        from linkeemem import admin_views
+
+        if route in admin_views.ROUTES:
+            # 只读的汇总接口，两种模式都有。
+            if method != "GET":
+                return self._json(405, {"error": "method not allowed"}, origin)
+            try:
+                return self._json(200, admin_views.read(self.server, route, self._workspace(query), query, not personal), origin)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+        if route == "/admin/status" and method == "GET":
+            return self._json(
+                200,
+                {
+                    "mode": "personal" if personal else "enterprise",
+                    "profile": self.server.profile,
+                },
+                origin,
+            )
         if route == "/admin/policy" and method == "GET":
             return self._json(200, self.gate.store.snapshot(), origin)
         if route == "/admin/experiences" and method == "GET":
             from linkeemem.admin_data import list_experiences
 
-            workspace = str((query or {}).get("workspace", [""])[0]).strip()
+            workspace = self._workspace(query)
             try:
                 items = list_experiences(workspace)
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/experience" and method == "GET":
+            from linkeemem.admin_data import get_experience
+
+            try:
+                item = get_experience(self._workspace(query), _query_text(query, "id"))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, item, origin)
+        if route == "/admin/memories" and method == "GET":
+            from linkeemem.admin_data import list_memories
+
+            workspace = self._workspace(query)
+            raw_limit = _query_text(query, "limit") or "200"
+            try:
+                items = list_memories(
+                    workspace,
+                    int(raw_limit) if raw_limit.isdigit() else 200,
+                    query=_query_text(query, "q"),
+                    kind=_query_text(query, "kind"),
+                    person=_query_text(query, "person"),
+                    layer=_query_text(query, "layer"),
+                    device=_query_text(query, "device"),
+                    device_type=_query_text(query, "device_type"),
+                    state=_query_text(query, "state") or "active",
+                    since=_number(query, "since"),
+                    until=_number(query, "until"),
+                    sort=_query_text(query, "sort"),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/memory" and method == "GET":
+            from linkeemem.admin_data import get_memory
+
+            try:
+                item = get_memory(self._workspace(query), _query_text(query, "id"))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, item, origin)
         if route == "/admin/experiences/approve" and method == "POST":
             from linkeemem.admin_data import approve_experience
 
@@ -166,7 +285,7 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, approved, origin)
-        if method in {"POST", "DELETE"}:
+        if method in {"POST", "DELETE", "PUT"}:
             payload = _json_object(body)
             if payload is None:
                 return self._json(400, {"error": "invalid json"}, origin)
@@ -196,7 +315,91 @@ class HttpTransport:
             else:
                 self.gate.store.revoke_grant(workspace, reader, subject)
             return self._json(200, {"ok": True}, origin)
+        if route == "/admin/policy" and method == "PUT" and payload is not None:
+            revoked = payload.get("revoked")
+            grants = payload.get("grants")
+            if not isinstance(revoked, list) or not isinstance(grants, list):
+                return self._json(400, {"error": "revoked and grants must be lists"}, origin)
+            try:
+                self.gate.store.replace(revoked, grants)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, self.gate.store.snapshot(), origin)
+        if route == "/admin/experiences/update" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import update_experience
+
+            try:
+                updated = update_experience(
+                    str(payload.get("workspace") or ""),
+                    str(payload.get("id") or ""),
+                    str(payload.get("content") or ""),
+                    name=None if "name" not in payload else str(payload.get("name") or ""),
+                    description=None if "description" not in payload else str(payload.get("description") or ""),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, updated, origin)
+        if route == "/admin/experiences/reject" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import reject_experience
+
+            try:
+                rejected = reject_experience(str(payload.get("workspace") or ""), str(payload.get("id") or ""))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, rejected, origin)
+        if route == "/admin/memories/update" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import update_memory
+
+            try:
+                updated = update_memory(
+                    self._payload_workspace(payload),
+                    str(payload.get("id") or ""),
+                    str(payload.get("content") or ""),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, updated, origin)
+        if route in {"/admin/memories/archive", "/admin/memories/restore"} and method == "POST" and payload is not None:
+            from linkeemem.admin_data import set_memory_status
+
+            status = "archived" if route.endswith("/archive") else "active"
+            try:
+                changed = set_memory_status(self._payload_workspace(payload), str(payload.get("id") or ""), status)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, changed, origin)
+        if route == "/admin/memories/delete" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import delete_memory
+
+            try:
+                deleted = delete_memory(self._payload_workspace(payload), str(payload.get("id") or ""))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, deleted, origin)
+        if route == "/admin/dream" and method == "GET":
+            return self._json(200, self.server.evolution.status()["dream"], origin)
+        if route == "/admin/dream" and method == "POST" and payload is not None:
+            try:
+                configured = self.server.evolution.configure_dream(payload)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, configured, origin)
         return self._json(404, {"error": "not found"}, origin)
+
+    def _admin_ok(self, header: str) -> bool:
+        scheme, _, rest = header.strip().partition(" ")
+        if scheme.lower() != "bearer" or not rest.strip():
+            return False
+        token = rest.strip()
+        if self.gate is not None:
+            return self.gate.admin_ok(header)
+        return hmac.compare_digest(token, self.token)
+
+    def _workspace(self, query: dict[str, list[str]] | None) -> str:
+        return _query_text(query, "workspace") or self.server.profile
+
+    def _payload_workspace(self, payload: dict[str, Any]) -> str:
+        return str(payload.get("workspace") or "").strip() or self.server.profile
 
     def _origin_allowed(self, origin: str) -> bool:
         key = origin_key(origin)
@@ -215,9 +418,10 @@ class HttpTransport:
         }
         if origin and self._origin_allowed(origin):
             headers["Access-Control-Allow-Origin"] = origin
-            headers["Access-Control-Allow-Methods"] = "POST, DELETE, OPTIONS"
+            headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             headers["Access-Control-Allow-Headers"] = (
-                "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version"
+                "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, "
+                "X-Linkee-Device-Id, X-Linkee-Device-Type, X-Linkee-Device-Name, X-Linkee-Device-Platform, X-Linkee-Agent"
             )
             headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id"
             headers["Vary"] = "Origin"
@@ -228,12 +432,71 @@ class HttpTransport:
         extra["Content-Type"] = "application/json; charset=utf-8"
         return HttpResponse(status, extra, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
+    def _console(self, method: str, route: str) -> HttpResponse:
+        """内置页面。静态文件里没有数据，每次请求都重新读，改了文件不用重启。"""
+        if method != "GET":
+            return self._json(405, {"error": "method not allowed"}, "")
+        name, content_type = CONSOLE_FILES[route]
+        try:
+            body = (self.console_dir / name).read_bytes()
+        except OSError:
+            print(f"LinkeeMem: 内置页面的文件读不到：{self.console_dir / name}", file=sys.stderr)
+            return self._json(404, {"error": "console not found"}, "")
+        return HttpResponse(
+            200,
+            {
+                "Content-Type": content_type,
+                "Cache-Control": "no-cache",
+                "Content-Security-Policy": CONSOLE_POLICY,
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            },
+            body,
+        )
+
+
+def instance_id(profile: str, team_mode: bool) -> str:
+    """哪个进程在为哪一份数据提供页面。数据目录、库名、模式都相同的进程算同一个实例。
+
+    同一个数据目录会同时被几个进程打开（每个智能体客户端各起一个 stdio 进程），它们可以共用一个页面。
+    这里只放哈希，不把路径带到接口上。
+    """
+    root = os.environ.get("LINKEE_DATA_ROOT", "").strip()
+    material = json.dumps(
+        [
+            str(Path(root).expanduser().resolve()) if root else str(product_root() / "data" / "memory"),
+            profile,
+            os.environ.get("SKILL_EVOLUTION_DATA_DIR", "").strip(),
+            bool(team_mode),
+        ],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
 def media_type(value: str) -> str:
     return value.split(";", 1)[0].strip().lower()
 
 
 def accept_types(value: str) -> set[str]:
     return {media_type(part) for part in value.split(",") if part.strip()}
+
+
+def _query_text(query: dict[str, list[str]] | None, key: str) -> str:
+    return str((query or {}).get(key, [""])[0]).strip()
+
+
+def _number(query: dict[str, list[str]] | None, key: str) -> float | None:
+    """查询串里的一个数字；没传就是 None，传了但不是数字就报错。"""
+    raw = _query_text(query, key)
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} 要是数字") from exc
+    if value != value or value in {float("inf"), float("-inf")}:
+        raise ValueError(f"{key} 要是数字")
+    return value
 
 
 def _json_object(body: bytes) -> dict[str, Any] | None:
@@ -259,10 +522,15 @@ class _ProtocolBridge:
     """在一条常驻事件循环里跑官方 SDK，让同步 HTTP 入口也能协商协议版本。"""
 
     def __init__(self, server: Server) -> None:
-        from linkeemem.mcp_adapter import create_server, streamable_http_app
+        import uuid
 
-        sdk = create_server("linkeemem", "0.1.0", INSTRUCTIONS, server.tool_definitions, server.call_tool)
+        from linkeemem.mcp_adapter import HandshakeRegistry, create_mcp_server, streamable_http_app
+
+        # 每个传输实例各记各的握手，测试里多个实例并存时互不串扰。
+        self._handshakes = HandshakeRegistry()
+        sdk = create_mcp_server(server, instructions=INSTRUCTIONS, handshakes=self._handshakes)
         self._app = streamable_http_app(sdk, MAX_BODY, [])
+        self._new_session_id = lambda: uuid.uuid4().hex
         self._ready = threading.Event()
         self._error: BaseException | None = None
         self._portal: Any = None
@@ -309,12 +577,27 @@ class _ProtocolBridge:
         auth: AuthContext | None,
         access: Any,
     ) -> tuple[int, list[tuple[str, str]], bytes]:
+        from linkeemem.mcp_adapter import SESSION_HEADER, parse_client_info
+
         status = 500
         response_headers: list[tuple[str, str]] = []
         chunks: list[bytes] = []
+        credential = str(getattr(auth, "jti", "") or "")
+        session_id = str(headers.get(SESSION_HEADER) or headers.get("Mcp-Session-Id") or "").strip()
+        client_info = parse_client_info(body) if method == "POST" else None
+
+        delivered = False
 
         async def receive() -> dict[str, Any]:
-            return {"type": "http.request", "body": body, "more_body": False}
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            # 请求体只投递一次。之后再被调用，说明 SDK 在等客户端断开（http.disconnect）；
+            # 同步桥感知不到断开，只能挂起等待。每次都立刻返回会把事件循环空转占满。
+            import anyio
+
+            await anyio.sleep_forever()
 
         async def send(message: dict[str, Any]) -> None:
             nonlocal status
@@ -338,15 +621,24 @@ class _ProtocolBridge:
             "raw_path": b"/mcp",
             "query_string": b"",
             "headers": [
-                (str(key).lower().encode("latin-1"), str(value).encode("latin-1")) for key, value in headers.items()
+                (str(key).lower().encode("latin-1", "replace"), str(value).encode("latin-1", "replace"))
+                for key, value in headers.items()
             ],
             "client": ("127.0.0.1", 0),
             "server": ("127.0.0.1", 80),
             "state": {},
             "linkee.auth": auth,
             "linkee.access": access,
+            "linkee.remote": True,
+            "linkee.headers": dict(headers),
         }
         await self._app(scope, receive, send)
+        if status < 400 and client_info is not None:
+            # SDK 是无状态的，不下发会话编号；这里补一个，并记下这次握手报上来的客户端信息。
+            issued = session_id or self._new_session_id()
+            self._handshakes.remember(issued, client_info, credential)
+            if not session_id:
+                response_headers.append((_HEADER_NAMES[SESSION_HEADER], issued))
         return status, response_headers, b"".join(chunks)
 
 
@@ -377,7 +669,7 @@ def load_token(environ: Mapping[str, str]) -> str:
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-    print(f"LinKeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
+    print(f"LinkeeMem: HTTP 令牌文件：{path}（客户端 Bearer 令牌请读取此文件）", file=sys.stderr)
     return token
 
 

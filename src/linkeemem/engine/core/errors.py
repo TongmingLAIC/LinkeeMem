@@ -1,6 +1,6 @@
-"""LinKeeMem error hierarchy.
+"""LinkeeMem error hierarchy.
 
-Every new-code error inherits from LinKeeMemError so callers can filter at a
+Every new-code error inherits from LinkeeMemError so callers can filter at a
 single root. Three subtypes cover the actionable distinctions:
 
     ConfigError          — bad settings, unknown registry name, validation fail.
@@ -13,15 +13,15 @@ single root. Three subtypes cover the actionable distinctions:
 from __future__ import annotations
 
 
-class LinKeeMemError(Exception):
+class LinkeeMemError(Exception):
     """Base for everything raised by the new linkeemem/ stack."""
 
 
-class ConfigError(LinKeeMemError):
+class ConfigError(LinkeeMemError):
     """Invalid configuration, unknown provider name, missing required field."""
 
 
-class CapabilityError(LinKeeMemError):
+class CapabilityError(LinkeeMemError):
     """An internal capability failed."""
 
     def __init__(self, capability: str, message: str, *, cause: Exception | None = None) -> None:
@@ -30,7 +30,7 @@ class CapabilityError(LinKeeMemError):
         self.__cause__ = cause
 
 
-class ExternalServiceError(LinKeeMemError):
+class ExternalServiceError(LinkeeMemError):
     """A remote service (LLM gateway, DB, embedding API, ...) returned an error."""
 
     def __init__(
@@ -48,7 +48,7 @@ class ExternalServiceError(LinKeeMemError):
         self.__cause__ = cause
 
 
-class FinalAnswerContractError(LinKeeMemError):
+class FinalAnswerContractError(LinkeeMemError):
     """The model could not produce a caller-compliant final answer.
 
     The raw provider output is intentionally omitted from the exception so a
@@ -63,3 +63,8 @@ class FinalAnswerContractError(LinKeeMemError):
         super().__init__(f"final answer contract failed ({stop_reason}): {reason}")
         self.reason = reason
         self.stop_reason = stop_reason
+
+
+# The name this class had before the product name was spelled LinkeeMem (2026-11). Kept so code
+# that imports the old name keeps working; new code uses LinkeeMemError.
+LinKeeMemError = LinkeeMemError

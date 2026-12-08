@@ -39,6 +39,8 @@ class StdioTests(unittest.TestCase):
                     "LINKEE_PROFILE": "shared",
                     "LINKEE_DATA_ROOT": str(root / "memory"),
                     "SKILL_EVOLUTION_DATA_DIR": str(root / "evolution"),
+                    # 这里只测协议握手；stdio 进程顺带开的本机页面在 test_local_console.py 里测。
+                    "LINKEE_LOCAL_CONSOLE": "0",
                 },
             )
 

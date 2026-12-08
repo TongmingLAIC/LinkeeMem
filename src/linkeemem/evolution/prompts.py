@@ -17,7 +17,8 @@ def summary_prompt(conversation: str) -> str:
   "summary": "一段不超过200字的摘要，概括用户目标、关键步骤和结果，语言与对话一致",
   "userGoal": "用户的核心目标，一句话",
   "keyContext": "涉及的关键工具、环境或命令",
-  "toolUsage": ["工具或命令"]
+  "toolUsage": ["工具或命令"],
+  "preferences": ["用户在对话中明确表达或改口的长期个人偏好，一句话一条，没有就空数组"]
 }}"""
 
 

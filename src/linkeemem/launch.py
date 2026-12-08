@@ -8,12 +8,9 @@ from pathlib import Path
 PLATFORMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
 PROJECT_TOKEN = "__PROJECT_ROOT__"
 
+# 这里只放 MCP 协议离不开的两项。模型、库名这些设置留给项目目录的 .env：进程环境变量优先于
+# .env，连空值也算，在这里写空值或固定值会让 .env 里的配置不生效。
 ENV = {
-    "LINKEE_PROFILE": "shared",
-    "LINKEE_PYTHON": "",
-    "LINKEE_LLM_BASE_URL": "",
-    "LINKEE_LLM_API_KEY": "",
-    "LINKEE_LLM_MODEL": "",
     "PYTHONUNBUFFERED": "1",
     "PYTHONIOENCODING": "utf-8",
 }
@@ -38,6 +35,7 @@ def launcher(project: Path, platform: str, *, real: bool) -> tuple[str, list[str
 def mcp_config(project: Path, platform: str, *, real: bool, python: str = "") -> dict:
     command, args = launcher(project, platform, real=real)
     env = dict(ENV)
+    # 本机实际使用的那份配置带上解释器的路径；占位模板不带，启动脚本会自己找 .venv 或系统里的 Python。
     if real and python:
         env["LINKEE_PYTHON"] = Path(python).resolve().as_posix()
     return {

@@ -22,6 +22,8 @@ from linkeemem.engine.core.registry import db_registry
 from . import providers  # noqa: F401
 from .nl2sql import generate_sql
 
+from linkeemem.request_trace import timed, span
+
 _log = get_logger("db.service")
 
 
@@ -44,9 +46,11 @@ class DBService:
 
     # --------------------------------------------------------------- public
 
+    @timed("db.list_tables")
     async def list_tables(self) -> list[str]:
         return await self.dialect.list_tables(self.engine)
 
+    @timed("db.describe")
     async def describe(self, table: str) -> TableSchema:
         if table not in self._schema_cache:
             self._schema_cache[table] = await self.dialect.describe(self.engine, table)
@@ -72,6 +76,7 @@ class DBService:
             if hasattr(result, "__await__"):
                 await result
 
+    @timed("db.query_sql")
     async def query_sql(self, sql: str) -> QueryResult:
         return await self.dialect.execute_readonly(
             self.engine,
@@ -80,6 +85,7 @@ class DBService:
             timeout_s=self.db_cfg.query_timeout_s,
         )
 
+    @timed("db.query_nl")
     async def query_nl(
         self,
         question: str,
@@ -130,6 +136,7 @@ class DBService:
         names = await self.list_tables_at_version(version=version)
         return list(await asyncio.gather(*(self.describe_at_version(t, version=version) for t in names)))
 
+    @timed("db.query_snapshot")
     async def query_sql_at_version(self, sql: str, version: str) -> QueryResult:
         if self.dialect.name != "dolt":
             raise CapabilityError("db", "Only Dolt supports query at a specific version",)
@@ -192,6 +199,7 @@ class DBService:
             "elapsed_ms": result.elapsed_ms,
         }
 
+    @timed("db.rollback")
     async def rollback(self, version: str):
         if self.dialect.name != "dolt":
             raise CapabilityError("db", "Only Dolt supports rollback at a specific version")

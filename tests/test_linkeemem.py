@@ -94,6 +94,30 @@ class ReceiptPlane(FakePlane):
         return super().call(name, arguments)
 
 
+class LookupPlane(ReceiptPlane):
+    """ReceiptPlane that can also read one active record directly, like EnginePlane.lookup_memory."""
+
+    def lookup_memory(self, profile, item_id):
+        item = next((item for item in self.saved if item["id"] == item_id), None)
+        if not item or item.get("status", "active") != "active":
+            return None
+        metadata = item.get("metadata") or {}
+        return {"id": item_id, "content": item["content"], "profile": profile, "kind": item.get("kind") or "",
+                "person": metadata.get("person") or metadata.get("agent") or "",
+                "layer": metadata.get("layer") or "member"}
+
+
+class SkippingPlane(ReceiptPlane):
+    """A store that answers a save with a receipt but writes nothing, like the old ingest ledger."""
+
+    def call(self, name, arguments):
+        if name == "lk_memory_save" and arguments.get("content") == "被跳过的内容":
+            self.calls.append((name, dict(arguments)))
+            return {"receipt_id": "r9", "results": [{"surface": "memory", "operation": "memory_save",
+                                                     "status": "unchanged", "details": {"duplicate_of": "r1"}}]}
+        return super().call(name, arguments)
+
+
 class IdleLLM:
     configured = False
 
@@ -125,7 +149,7 @@ def build(tmp, llm=None, rounds=3, plane=None):
     return Server(evolution, memory, plane, "shared"), plane
 
 
-class LinKeeMemTests(unittest.TestCase):
+class LinkeeMemTests(unittest.TestCase):
     def test_agents_write_the_same_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp)
@@ -170,6 +194,26 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertEqual(plane.calls[-1][1]["profile"], "shared")
                 schema = next(tool for tool in listed if tool["name"] == "memory_save")
                 self.assertIn("profile", schema["inputSchema"]["properties"])
+            finally:
+                server.evolution.close()
+
+    def test_data_tools_preserve_explicit_operations_and_required_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp)
+            try:
+                plane.tool_definitions = lambda: [{
+                    "name": "lk_kb_search", "description": "搜索知识库",
+                    "inputSchema": {"type": "object", "properties": {
+                        "query": {"type": "string"}, "operation_id": {"type": "string"}},
+                        "required": ["query", "operation_id"]},
+                }]
+                tool = next(tool for tool in server.tool_definitions() if tool["name"] == "kb_search")
+                self.assertIn("operation_id", tool["inputSchema"]["required"])
+                server.call_tool("kb_search", {"query": "制度", "operation_id": "explicit-operation"})
+                names = [name for name, _arguments in plane.calls]
+                self.assertEqual(names, ["lk_kb_search"])
+                self.assertEqual(plane.calls[-1][1]["operation_id"], "explicit-operation")
+                self.assertEqual(plane.calls[-1][1]["profile"], "shared")
             finally:
                 server.evolution.close()
 
@@ -574,9 +618,10 @@ class LinKeeMemTests(unittest.TestCase):
                 self.assertTrue(again["deduplicated"])
                 self.assertNotIn("deduplicated", first)
                 self.assertEqual(len(plane.saved), 1)
-                # The lookup query is normalized, so a stored "…迁移" is found by a new "…迁移。" too.
-                queries = [args["query"] for name, args in plane.calls if name == "lk_memory_recall"]
-                self.assertEqual(queries[0], "发布前先跑迁移")
+                # The lookup is an exact match in the store, filtered to the same person and layer.
+                lookup = next(args for name, args in plane.calls if name == "lk_memory_recall")
+                self.assertTrue(lookup["exact"])
+                self.assertEqual((lookup["person"], lookup["layer"]), ("张三", "member"))
                 # Same words from another person, another kind or the team layer are kept.
                 server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "decision", "person": "李四"})
                 server.call_tool("memory_save", {"content": "发布前先跑迁移", "kind": "workflow", "person": "张三"})
@@ -619,6 +664,73 @@ class LinKeeMemTests(unittest.TestCase):
                     os.environ.pop("LINKEE_MEMORY_DEDUP", None)
                 else:
                     os.environ["LINKEE_MEMORY_DEDUP"] = previous
+                server.evolution.store.close()
+
+    def test_save_fails_loudly_when_the_store_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=SkippingPlane())
+            try:
+                with self.assertRaisesRegex(RuntimeError, "没有写入"):
+                    server.call_tool("memory_save", {"content": "被跳过的内容", "person": "张三"})
+            finally:
+                server.evolution.store.close()
+
+    def test_supersedes_keeps_the_old_record_when_the_new_one_is_not_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=SkippingPlane())
+            try:
+                old = server.call_tool("memory_save", {"content": "用 A 方案", "kind": "preference", "person": "张三"})
+                with self.assertRaises(RuntimeError):
+                    server.call_tool("memory_save", {"content": "被跳过的内容", "kind": "preference",
+                                                     "person": "张三", "supersedes": old["id"]})
+                self.assertEqual(server.call_tool("memory_get", {"id": old["id"]})["item"]["status"], "active")
+            finally:
+                server.evolution.store.close()
+
+    def _commit_update(self, server, target):
+        draft = {"name": "deploy", "description": "部署步骤", "skillMd": "---\nname: deploy\n---\n先迁移再发布"}
+        return server.evolution._commit_experience(
+            draft, session_key="s1", agent_id="WorkBuddy",
+            payload={"action": "update", "targetId": target, "confidence": 0.9},
+        )
+
+    def test_experience_update_never_retires_a_non_experience(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=LookupPlane())
+            try:
+                fact = server.call_tool("memory_save", {"content": "张三喜欢 A 方案", "kind": "preference",
+                                                        "person": "WorkBuddy"})
+                outcome = self._commit_update(server, fact["id"])
+                self.assertEqual(outcome["action"], "create")
+                self.assertEqual(server.call_tool("memory_get", {"id": fact["id"]})["item"]["status"], "active")
+                self.assertFalse(any(name == "lk_memory_forget" for name, _ in plane.calls))
+            finally:
+                server.evolution.store.close()
+
+    def test_experience_update_supersedes_the_same_persons_experience(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=LookupPlane())
+            try:
+                first = self._commit_update(server, "")
+                second = self._commit_update(server, first["id"])
+                self.assertEqual(second["action"], "update")
+                old = server.call_tool("memory_get", {"id": first["id"]})["item"]
+                self.assertEqual(old["status"], "archived")
+                self.assertEqual(server.call_tool("memory_get", {"id": second["id"]})["item"]["supersedes"], first["id"])
+            finally:
+                server.evolution.store.close()
+
+    def test_experience_update_leaves_another_persons_experience_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server, plane = build(tmp, plane=LookupPlane())
+            try:
+                theirs = server.call_tool("memory_save", {"content": "李四的部署经验", "kind": "experience",
+                                                          "person": "李四"})
+                outcome = self._commit_update(server, theirs["id"])
+                self.assertEqual(outcome["action"], "create")
+                self.assertNotEqual(outcome["id"], theirs["id"])
+                self.assertEqual(server.call_tool("memory_get", {"id": theirs["id"]})["item"]["status"], "active")
+            finally:
                 server.evolution.store.close()
 
     def test_rollup_commit_does_not_duplicate_team_memory(self):

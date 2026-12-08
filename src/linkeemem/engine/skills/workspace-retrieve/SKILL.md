@@ -1,11 +1,11 @@
 ---
 name: workspace-retrieve
-description: Guide Codex to answer from LinKeeMem KB, SQL and graph tools with one pinned workspace revision and traceable source evidence.
+description: Guide Codex to answer from LinkeeMem KB, SQL and graph tools with one pinned workspace revision and traceable source evidence.
 ---
 
 # Workspace retrieval
 
-Codex plans retrieval and writes the answer. LinKeeMem does not invoke a nested
+Codex plans retrieval and writes the answer. LinkeeMem does not invoke a nested
 RetrieveAgent. MCP tools have `lk_` prefixes; Python tools omit them.
 
 Start `operation_begin(mode="read")`, optionally selecting a revision. It pins

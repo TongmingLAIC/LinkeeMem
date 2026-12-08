@@ -1,56 +1,81 @@
-"""SQLite-backed long-term memory with scope-typed recall (v1.0).
+"""SQLite-backed long-term memory: keyword recall, optional vector recall, and their fusion.
 
-Schema (v1.0):
-    CREATE TABLE memory_v2 (
-        id          TEXT PRIMARY KEY,
-        scope       TEXT NOT NULL CHECK(scope IN ('global','profile','session')),
-        profile     TEXT,
-        session_id  TEXT,
-        kind        TEXT NOT NULL DEFAULT 'fact',
-        status      TEXT NOT NULL DEFAULT 'active',
-        content     TEXT NOT NULL,
-        metadata    TEXT,                       -- JSON
-        embedding   BLOB,                       -- float32 packed
-        created_at  REAL NOT NULL,
-        updated_at  REAL NOT NULL,
-        archived_at REAL                        -- NULL unless soft-deleted
-    );
-    CREATE INDEX idx_mem2_scope_profile  ON memory_v2(scope, profile)         WHERE status='active';
-    CREATE INDEX idx_mem2_scope_session  ON memory_v2(scope, session_id)      WHERE status='active';
-    CREATE INDEX idx_mem2_scope_global   ON memory_v2(scope)                  WHERE status='active' AND scope='global';
+Tables:
+    memory_v2   one row per memory: scope, profile, session, kind, status,
+                content, metadata (JSON), created_at (write time), occurred_at
+                (event time), person and layer (owner, for SQL filtering),
+                content_key (exact-duplicate key) and terms (search terms).
+    memory_fts  FTS5 index over ``terms``, kept in sync by triggers.
+    memory_vec  one vector per memory and the model that produced it.
 
-Recall is the union of three scope-conditioned top-k retrievals (session,
-profile, global), with caller-controlled per-scope budgets. The default
-distribution (2 + 4 + 2) gives a balanced 8-item context that fits inside
-typical LLM prompt budgets without bleeding tenant boundaries.
+Recall:
+    keyword     BM25 over memory_fts; a memory must contain a minimum share
+                of the query terms (LINKEE_RECALL_MIN_COVERAGE).
+    vector      cosine similarity against vectors of the configured model;
+                a memory must reach LINKEE_RECALL_MIN_SIMILARITY.
+    fusion      reciprocal rank fusion of both lists when vectors are
+                available; otherwise keyword results alone.
+    exact       normalized-content lookup used by duplicate checks.
 
-Migration: if the legacy v0.2 ``memory`` table exists, rows are copied
-into ``memory_v2`` with ``scope='profile', profile=<old_namespace>`` so
-existing deployments don't lose data on upgrade.
+Vectors are optional and never block a write: a memory is stored first,
+then embedded within LINKEE_MEMORY_EMBED_TIMEOUT seconds; if that fails it
+stays keyword-only until ``backfill_vectors`` runs. Vector search scans the
+filtered rows with numpy, which is fine for tens of thousands of memories.
 
-Recall uses cosine similarity in Python; for tens of thousands of items
-this is fine. Outgrow it ⇒ register a Postgres+pgvector or Qdrant
-provider under ``memory_registry``.
+Older databases are upgraded in place on open: missing columns are added
+and filled, the FTS index is built, and a legacy ``memory`` table is copied
+into ``memory_v2``.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import math
+import os
 import sqlite3
-import struct
+import threading
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal, Sequence
+from typing import Any, Literal, Sequence
+
+import numpy as np
+from filelock import FileLock
 
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryItem
 from linkeemem.engine.core.registry import memory_registry
+from linkeemem.engine.capabilities.memory.search_text import (
+    content_key,
+    fts_match,
+    index_terms,
+    query_terms,
+)
+from linkeemem.engine.timing import report_event
+
+from linkeemem.request_trace import timed, span
 
 _log = get_logger("memory.sqlite")
+
+# How long opening a connection keeps trying the journal-mode switch while another connection
+# is still setting up the same new library (see SQLiteMemoryStore._conn).
+WAL_RETRY_SECONDS = 0.05
+WAL_ATTEMPTS = 100
+# The schema pass looks at what is there and then adds columns and indexes. Two first calls on
+# one new library did that at the same time and the second failed with "duplicate column name".
+# So one pass at a time per library, across threads and across processes. Once this process has
+# brought a library up to date, later opens find everything in place and take no lock.
+SCHEMA_LOCK_TIMEOUT_S = 30.0
+_ready_libraries: set[str] = set()
+_schema_locks: dict[str, threading.Lock] = {}
+_schema_locks_guard = threading.Lock()
+
+
+def _schema_lock(path: Path) -> threading.Lock:
+    with _schema_locks_guard:
+        return _schema_locks.setdefault(str(path), threading.Lock())
 
 Scope = Literal["global", "profile", "session"]
 Kind = Literal["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]
@@ -58,33 +83,120 @@ Kind = Literal["preference", "decision", "workflow", "summary", "experience", "s
 
 # ----------------------------------------------------------------- helpers
 
-
-def _pack(vec: list[float]) -> bytes:
-    return struct.pack(f"{len(vec)}f", *vec)
-
-
-def _unpack(data: bytes) -> list[float]:
-    n = len(data) // 4
-    return list(struct.unpack(f"{n}f", data))
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
-    if na == 0 or nb == 0:
-        return 0.0
-    return dot / (na * nb)
+DEFAULT_MIN_COVERAGE = 0.2
+DEFAULT_MIN_SIMILARITY = 0.4
+DEFAULT_EMBED_TIMEOUT_S = 5.0
+# Reciprocal rank fusion constant, as in Cormack et al. (2009) and most hybrid search engines.
+RRF_K = 60
+_COLUMNS = (
+    "m.id, m.scope, m.profile, m.session_id, m.kind, m.status, m.content, m.metadata, "
+    "m.embedding, m.created_at, m.updated_at, m.archived_at, m.occurred_at, "
+    "m.recall_count, m.last_recalled_at"
+)
+# Positions after _COLUMNS in keyword-recall rows.
+_TERMS = 15
+_STRENGTH = 16
 
 
-def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
-    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived = row
+def min_coverage() -> float:
+    """Share of the query's terms a memory must contain to be returned by keyword recall."""
+    raw = os.environ.get("LINKEE_RECALL_MIN_COVERAGE", "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_MIN_COVERAGE
+    except ValueError:
+        value = DEFAULT_MIN_COVERAGE
+    return min(max(value, 0.0), 1.0)
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = default
+    return min(max(value, low), high)
+
+
+def min_similarity() -> float:
+    """Cosine similarity a memory needs to be returned by vector recall alone."""
+    return _env_float("LINKEE_RECALL_MIN_SIMILARITY", DEFAULT_MIN_SIMILARITY, -1.0, 1.0)
+
+
+def embed_timeout() -> float:
+    """Seconds one embedding request may take during save or recall before it is skipped."""
+    return _env_float("LINKEE_MEMORY_EMBED_TIMEOUT", DEFAULT_EMBED_TIMEOUT_S, 0.1, 120.0)
+
+
+def _model_name(embedding: Any) -> str:
+    """Identifies which model produced a vector, so vectors of another model are never compared."""
+    model = getattr(embedding, "model", None) or getattr(embedding, "_model", None) or ""
+    return f"{getattr(embedding, 'name', type(embedding).__name__)}:{model}"
+
+
+def _load_meta(meta_json: str | None) -> dict[str, Any]:
+    try:
+        meta = json.loads(meta_json) if meta_json else {}
+    except json.JSONDecodeError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _owner(meta: dict[str, Any]) -> tuple[str | None, str]:
+    """Person and layer stored as columns so recall can filter on them in SQL."""
+    person = str(meta.get("person") or meta.get("agent") or "").strip() or None
+    layer = str(meta.get("layer") or "member").strip() or "member"
+    return person, layer
+
+
+def _device_columns(meta: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Device id and type stored as columns so recall and admin views can filter in SQL."""
+    raw = meta.get("device")
+    if isinstance(raw, dict):
+        did = str(raw.get("id") or "").strip() or None
+        dtype = str(raw.get("type") or "").strip() or None
+        return did, dtype
+    did = str(meta.get("deviceId") or meta.get("device_id") or "").strip() or None
+    dtype = str(meta.get("deviceType") or meta.get("device_type") or "").strip() or None
+    return did, dtype
+
+
+def _occurred(meta: dict[str, Any], default: float) -> float:
+    """When the remembered event happened, from ``metadata.occurredAt``; the write time otherwise.
+
+    Accepts epoch seconds or ISO 8601. Text without a timezone is read as UTC.
+    """
+    value = meta.get("occurredAt")
+    if isinstance(value, bool) or value in (None, ""):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return default
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> MemoryItem:
+    rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived, occurred_at = row[:13]
     try:
         meta = json.loads(meta_json) if meta_json else {}
     except json.JSONDecodeError:
         meta = {}
+    # The two counters are the last columns of _COLUMNS, behind any terms or score columns.
+    recall_count = 0
+    last_recalled_at = None
+    if len(row) >= 15:
+        try:
+            recall_count = int(row[13] or 0)
+        except (TypeError, ValueError):
+            recall_count = 0
+        try:
+            last_recalled_at = float(row[14]) if row[14] is not None else None
+        except (TypeError, ValueError):
+            last_recalled_at = None
     return MemoryItem(
         id=rid,
         scope=scope,
@@ -96,6 +208,10 @@ def _row_to_item(row: tuple, *, score: float = 0.0) -> MemoryItem:
         score=score,
         metadata=meta,
         created_at=str(created_at),
+        occurred_at=str(occurred_at if occurred_at is not None else created_at),
+        match_source=match_source,
+        recall_count=recall_count,
+        last_recalled_at=last_recalled_at,
     )
 
 
@@ -123,17 +239,50 @@ class SQLiteMemoryStore:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._embedding = embedding
+        self._model = _model_name(embedding) if embedding is not None else ""
         self._init_schema()
+
+    async def aclose(self) -> None:
+        close = getattr(self._embedding, "aclose", None)
+        if callable(close):
+            await close()
 
     # ------------------------------------------------------------- schema
 
+    @timed("db.connect")
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._path))
-        conn.execute("PRAGMA journal_mode = WAL")
+        # Switching the journal mode needs the file to itself, and unlike other writes SQLite does not
+        # make this statement wait: two first calls on a new library at once, one of them came back
+        # with "database is locked". Give it a moment; once the library is in WAL mode this returns at once.
+        for attempt in range(WAL_ATTEMPTS):
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or attempt == WAL_ATTEMPTS - 1:
+                    raise
+                time.sleep(WAL_RETRY_SECONDS)
         conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
+    @timed("db.schema")
     def _init_schema(self) -> None:
+        started = time.perf_counter()
+        try:
+            key = str(self._path)
+            if key in _ready_libraries:
+                self._init_schema_inner()
+                return
+            with _schema_lock(self._path), FileLock(f"{self._path}.schema.lock", timeout=SCHEMA_LOCK_TIMEOUT_S):
+                self._init_schema_inner()
+            _ready_libraries.add(key)
+        finally:
+            # Every tool call opens a fresh store, so a schema pass that
+            # touches many rows shows up as steady write slowdown.
+            report_event("store_schema_open", (time.perf_counter() - started) * 1000)
+
+    def _init_schema_inner(self) -> None:
         with closing(self._conn()) as conn, conn:
             conn.executescript(
                 """
@@ -168,6 +317,128 @@ class SQLiteMemoryStore:
                 "ON memory_v2(scope) WHERE status='active' AND scope='global'"
             )
             self._migrate_v1_if_needed(conn)
+            self._fts = self._upgrade_search_schema(conn)
+            # Approving an experience used to rewrite only metadata.layer. Bring
+            # the column back in step so that filters see the same layer. Only
+            # experiences can change layer after they are written, and the
+            # index above keeps this off the table scan.
+            conn.execute(
+                "UPDATE memory_v2 SET layer='team' "
+                "WHERE kind='experience' AND layer IS NOT 'team' AND json_extract(metadata,'$.layer')='team'"
+            )
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS memory_vec (
+                    id         TEXT PRIMARY KEY,
+                    model      TEXT NOT NULL,
+                    dim        INTEGER NOT NULL,
+                    vec        BLOB NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS memory_vec_ad AFTER DELETE ON memory_v2 BEGIN
+                    DELETE FROM memory_vec WHERE id = old.id;
+                END;
+                """
+            )
+
+    def _upgrade_search_schema(self, conn: sqlite3.Connection) -> bool:
+        """Add the search columns and the FTS5 index; return whether FTS5 is available.
+
+        Safe to run on every start and on databases written by older versions:
+        missing columns are added, rows without search terms are filled in,
+        and a newly created index is built from the existing rows.
+        """
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
+        for column in ("person", "layer", "content_key", "terms", "device_id", "device_type"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE memory_v2 ADD COLUMN {column} TEXT")
+        if "occurred_at" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN occurred_at REAL")
+        if "recall_count" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+        if "last_recalled_at" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN last_recalled_at REAL")
+        from linkeemem.device import ensure_devices_table
+
+        ensure_devices_table(conn)
+        # The backfill scans below re-run on every store open (a fresh plane is
+        # built per tool call), so they must stay cheap on large databases:
+        # these partial indexes keep them O(log n) once every legacy row is
+        # filled, because new writes always populate both columns and the
+        # indexes stay empty.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_occurred_null "
+            "ON memory_v2(id) WHERE occurred_at IS NULL"
+        )
+        for item_id, meta_json, created in conn.execute(
+            "SELECT id, metadata, created_at FROM memory_v2 WHERE occurred_at IS NULL"
+        ).fetchall():
+            conn.execute(
+                "UPDATE memory_v2 SET occurred_at=? WHERE id=?",
+                (_occurred(_load_meta(meta_json), created), item_id),
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_owner "
+            "ON memory_v2(profile, person, layer) WHERE status='active'"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_device "
+            "ON memory_v2(profile, device_id, device_type) WHERE status='active'"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_content_key "
+            "ON memory_v2(content_key) WHERE status='active'"
+        )
+        # Lets the repair in _init_schema find approved experiences without scanning the table.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_experience_layer "
+            "ON memory_v2(layer) WHERE kind='experience'"
+        )
+        # Same reason as idx_mem2_occurred_null above: the pending-terms scan
+        # re-runs on every open, and the index keeps it off the table rows.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_terms_null "
+            "ON memory_v2(id) WHERE terms IS NULL"
+        )
+        # Fill derived columns before the FTS triggers exist, so the index is
+        # built once from final values instead of updated row by row.
+        had_fts = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_fts'"
+        ).fetchone() is not None
+        pending = conn.execute("SELECT id, content, metadata FROM memory_v2 WHERE terms IS NULL").fetchall()
+        for item_id, content, meta_json in pending:
+            person, layer = _owner(_load_meta(meta_json))
+            conn.execute(
+                "UPDATE memory_v2 SET person=?, layer=?, content_key=?, terms=? WHERE id=?",
+                (person, layer, content_key(content or ""), index_terms(content or ""), item_id),
+            )
+        if pending:
+            _log.info("memory_search_backfill", extra={"rows": len(pending)})
+        try:
+            conn.executescript(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                    terms, content='memory_v2', content_rowid='rowid', tokenize='unicode61'
+                );
+                CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.rowid, new.terms);
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.rowid, old.terms);
+                END;
+                CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE OF terms ON memory_v2 BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.rowid, old.terms);
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.rowid, new.terms);
+                END;
+                """
+            )
+        except sqlite3.OperationalError as exc:
+            # SQLite built without FTS5: recall scans the filtered rows instead.
+            _log.warning("memory_fts_unavailable", extra={"err": repr(exc)})
+            return False
+        if not had_fts:
+            conn.execute("INSERT INTO memory_fts(memory_fts) VALUES ('rebuild')")
+        return True
 
     def _migrate_v1_if_needed(self, conn: sqlite3.Connection) -> None:
         """Copy rows from the legacy ``memory`` table into ``memory_v2``.
@@ -229,6 +500,7 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- save
 
+    @timed("memory.store_save")
     async def save(
         self,
         content: str,
@@ -247,18 +519,19 @@ class SQLiteMemoryStore:
         item_id = uuid.uuid4().hex
         ts = time.time()
         meta_json = json.dumps(metadata or {}, ensure_ascii=False)
-        emb: bytes | None = None
-        if self._embedding is not None and content.strip():
-            vec = await self._embedding.embed_query(content)
-            emb = _pack(vec)
+        person, layer = _owner(metadata or {})
+        device_id, device_type = _device_columns(metadata or {})
+        occurred = _occurred(metadata or {}, ts)
 
+        @timed("db.write_transaction")
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
                 conn.execute(
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
+                    "device_id, device_type"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -268,17 +541,195 @@ class SQLiteMemoryStore:
                         "active",
                         content,
                         meta_json,
-                        emb,
+                        None,
                         ts,
                         ts,
+                        person,
+                        layer,
+                        content_key(content),
+                        index_terms(content),
+                        occurred,
+                        device_id,
+                        device_type,
                     ),
                 )
 
         await asyncio.to_thread(_run)
+        await self._add_vector(item_id, content)
         return item_id
+
+    @timed("memory.vector_write")
+    async def _add_vector(self, item_id: str, content: str) -> bool:
+        """Embed one saved memory; on failure or timeout keep it keyword-only for a later backfill."""
+        if self._embedding is None or not content.strip():
+            return False
+        try:
+            vectors = await asyncio.wait_for(self._embedding.embed_texts([content]), embed_timeout())
+        except Exception as exc:  # noqa: BLE001 - any provider failure leaves the memory keyword-only
+            _log.warning("memory_vector_skipped", extra={"id": item_id, "err": type(exc).__name__})
+            return False
+        await asyncio.to_thread(self._put_vectors, [(item_id, vectors[0])])
+        return True
+
+    @timed("db.vector_write")
+    def _put_vectors(self, pairs: list[tuple[str, list[float]]]) -> None:
+        now = time.time()
+        with closing(self._conn()) as conn, conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO memory_vec (id, model, dim, vec, updated_at) "
+                "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memory_v2 WHERE id=?)",
+                [
+                    (item_id, self._model, len(vec), np.asarray(vec, dtype=np.float32).tobytes(), now, item_id)
+                    for item_id, vec in pairs
+                ],
+            )
+
+    @timed("memory.store_save_batch")
+    async def save_many(
+        self,
+        rows: Sequence[tuple[str, Kind, dict[str, Any] | None]],
+        *,
+        scope: Scope = "profile",
+        profile: str | None = None,
+        session_id: str | None = None,
+    ) -> list[str]:
+        """Save many memories in one transaction and one embedding call.
+
+        Rows are (content, kind, metadata) tuples sharing scope, profile and
+        session. Embedding providers batch internally (LocalOnnx runs ~32
+        texts per session), so one embed_texts call over all contents turns
+        a per-save constant into an amortised one; if it fails or times out,
+        every row stays keyword-only, exactly like a single save.
+        """
+        if scope == "profile" and not profile:
+            raise CapabilityError("memory", "scope='profile' requires profile= argument")
+        if scope == "session" and not session_id:
+            raise CapabilityError("memory", "scope='session' requires session_id= argument")
+
+        item_ids = [uuid.uuid4().hex for _ in rows]
+        ts = time.time()
+        payload = []
+        for item_id, (content, kind, metadata) in zip(item_ids, rows):
+            meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+            person, layer = _owner(metadata or {})
+            device_id, device_type = _device_columns(metadata or {})
+            payload.append(
+                (
+                    item_id,
+                    scope,
+                    profile if scope == "profile" else None,
+                    session_id if scope == "session" else None,
+                    kind,
+                    "active",
+                    content,
+                    meta_json,
+                    None,
+                    ts,
+                    ts,
+                    person,
+                    layer,
+                    content_key(content),
+                    index_terms(content),
+                    _occurred(metadata or {}, ts),
+                    device_id,
+                    device_type,
+                )
+            )
+
+        @timed("db.write_transaction")
+        def _run() -> None:
+            with closing(self._conn()) as conn, conn:
+                conn.executemany(
+                    "INSERT INTO memory_v2 ("
+                    "id, scope, profile, session_id, kind, status, content, metadata, "
+                    "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
+                    "device_id, device_type"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
+                    payload,
+                )
+
+        await asyncio.to_thread(_run)
+        await self._add_vectors(list(zip(item_ids, [row[0] for row in rows])))
+        return item_ids
+
+    @timed("memory.vector_batch")
+    async def _add_vectors(self, items: list[tuple[str, str]]) -> bool:
+        """Embed saved memories in one call; on failure keep them keyword-only for a later backfill."""
+        embeddable = [(item_id, content) for item_id, content in items if content.strip()]
+        if self._embedding is None or not embeddable:
+            return False
+        try:
+            # Providers embed ~32 texts per internal batch, so the single-save
+            # timeout is scaled by how many batches this call needs.
+            batches = max(1, (len(embeddable) + 31) // 32)
+            vectors = await asyncio.wait_for(
+                self._embedding.embed_texts([content for _, content in embeddable]),
+                embed_timeout() * batches,
+            )
+        except Exception as exc:  # noqa: BLE001 - any provider failure leaves the memories keyword-only
+            _log.warning("memory_vector_batch_skipped", extra={"rows": len(embeddable), "err": type(exc).__name__})
+            return False
+        await asyncio.to_thread(self._put_vectors, [(item_id, vec) for (item_id, _), vec in zip(embeddable, vectors)])
+        return True
+
+    # ------------------------------------------------------------- vectors
+
+    async def vector_status(self) -> dict[str, Any]:
+        """How many active memories have a vector from the current model."""
+        def _run() -> dict[str, Any]:
+            with closing(self._conn()) as conn:
+                total = conn.execute("SELECT count(*) FROM memory_v2 WHERE status='active'").fetchone()[0]
+                done = conn.execute(
+                    "SELECT count(*) FROM memory_v2 m JOIN memory_vec v ON v.id=m.id "
+                    "WHERE m.status='active' AND v.model=?",
+                    (self._model,),
+                ).fetchone()[0]
+            return {"model": self._model, "active": int(total), "withVector": int(done), "missing": int(total - done)}
+
+        if self._embedding is None:
+            return {"model": "", "active": 0, "withVector": 0, "missing": 0, "enabled": False}
+        return {**await asyncio.to_thread(_run), "enabled": True}
+
+    async def backfill_vectors(self, *, batch_size: int = 32, limit: int | None = None) -> dict[str, Any]:
+        """Embed active memories that have no vector from the current model, oldest first.
+
+        Stops at the first failed batch and reports it, so it can be run again
+        later and continues where it stopped. Vectors from another model are
+        replaced.
+        """
+        if self._embedding is None:
+            raise CapabilityError("memory", "no embedding model configured for memory")
+        batch_size = max(1, int(batch_size))
+
+        def _missing(n: int) -> list[tuple[str, str]]:
+            with closing(self._conn()) as conn:
+                return conn.execute(
+                    "SELECT m.id, m.content FROM memory_v2 m LEFT JOIN memory_vec v "
+                    "ON v.id=m.id AND v.model=? WHERE m.status='active' AND v.id IS NULL "
+                    "ORDER BY m.created_at LIMIT ?",
+                    (self._model, n),
+                ).fetchall()
+
+        embedded = 0
+        error = ""
+        while limit is None or embedded < limit:
+            want = batch_size if limit is None else min(batch_size, limit - embedded)
+            rows = [(rid, text) for rid, text in await asyncio.to_thread(_missing, want) if (text or "").strip()]
+            if not rows:
+                break
+            try:
+                vectors = await self._embedding.embed_texts([text for _, text in rows])
+            except Exception as exc:  # noqa: BLE001 - report and stop; the next run resumes here
+                error = f"{type(exc).__name__}: {exc}"[:300]
+                break
+            await asyncio.to_thread(self._put_vectors, [(rid, vec) for (rid, _), vec in zip(rows, vectors)])
+            embedded += len(rows)
+        status = await self.vector_status()
+        return {"embedded": embedded, "missing": status["missing"], "model": self._model, "error": error}
 
     # ------------------------------------------------------------- recall
 
+    @timed("memory.store_recall")
     async def recall(
         self,
         query: str,
@@ -289,9 +740,27 @@ class SQLiteMemoryStore:
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
-        # advanced — let callers tune the per-scope budget for ablation
+        # advanced — cap how many items each scope may contribute
         per_scope: dict[str, int] | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
+        exact: bool = False,
     ) -> list[MemoryItem]:
+        """Return up to ``top_k`` memories relevant to ``query``.
+
+        Session, profile and global items are ranked together; ``per_scope``
+        optionally caps each scope. ``person`` and ``layer`` filter in SQL.
+        ``member_persons`` and ``include_team`` narrow the result to what one
+        reader may see, also in SQL, so that ``top_k`` and the candidate
+        lists of both search routes count only memories that will be returned.
+        An empty ``member_persons`` means no personal memories at all.
+        With ``exact`` the query is matched as whole content after
+        normalization, which is what exact-duplicate checks need.
+        """
         valid_scopes = {"session", "profile", "global"}
         allowed_scopes = valid_scopes if scope_filter is None else set(scope_filter)
         invalid_scopes = allowed_scopes - valid_scopes
@@ -299,96 +768,98 @@ class SQLiteMemoryStore:
             raise CapabilityError(
                 "memory", f"unsupported scope filter: {sorted(invalid_scopes)!r}"
             )
-        if not allowed_scopes:
+        top_k = max(int(top_k), 1)
+        scope_clauses: list[str] = []
+        bind: list[Any] = []
+        if "session" in allowed_scopes and session_id:
+            scope_clauses.append("(m.scope='session' AND m.session_id=?)")
+            bind.append(session_id)
+        if "profile" in allowed_scopes and profile:
+            scope_clauses.append("(m.scope='profile' AND m.profile=?)")
+            bind.append(profile)
+        if "global" in allowed_scopes:
+            scope_clauses.append("m.scope='global'")
+        if not scope_clauses:
             return []
-
-        # Default per-scope budget: 2 (session) + 4 (profile) + 2 (global) = 8.
-        budgets: dict[str, int] = {
-            "session": 2 if "session" in allowed_scopes else 0,
-            "profile": 4 if "profile" in allowed_scopes else 0,
-            "global": 2 if "global" in allowed_scopes else 0,
-        }
-        if per_scope:
-            budgets.update({
-                k: v for k, v in per_scope.items()
-                if k in budgets and k in allowed_scopes
-            })
-
-        # If no embedding, fall back to lexical scoring within the same
-        # scope filters so the contract stays identical.
-        scoring = self._score_with_embedding if self._embedding else self._score_lexical
-        qv = await self._embedding.embed_query(query) if self._embedding else None
-
-        merged: list[MemoryItem] = []
-        seen: set[str] = set()
-
-        async def _slice(scope: Scope, where: str, params: list[Any], budget: int) -> list[MemoryItem]:
-            if budget <= 0:
-                return []
-            return await asyncio.to_thread(
-                self._select_and_score,
-                scope=scope,
-                where=where,
-                params=params,
-                budget=budget,
-                kinds=list(kinds) if kinds else None,
-                include_archived=include_archived,
-                qvec=qv,
-                lexical_query=query,
-                scoring=scoring,
+        clauses = ["(" + " OR ".join(scope_clauses) + ")"]
+        if not include_archived:
+            clauses.append("m.status='active'")
+        if kinds:
+            clauses.append(f"m.kind IN ({','.join('?' for _ in kinds)})")
+            bind.extend(kinds)
+        if person:
+            clauses.append("m.person=?")
+            bind.append(person)
+        if layer:
+            clauses.append("m.layer=?")
+            bind.append(layer)
+        if device_id:
+            # 兼容历史旧数据：老库里没有 device_id 时曾把设备/客户端名写在 agent 或 person 上。
+            clauses.append(
+                "(m.device_id=? OR (m.device_id IS NULL AND (json_extract(m.metadata,'$.agent')=? OR m.person=?)))"
             )
+            bind.extend([device_id, device_id, device_id])
+        if device_type:
+            clauses.append("m.device_type=?")
+            bind.append(device_type)
+        visible: list[str] = []
+        if include_team:
+            visible.append("m.layer='team'")
+        if member_persons is not None:
+            people = [str(name).strip() for name in member_persons if str(name).strip()]
+            # An empty list means no personal memories at all.
+            visible.append(
+                "(COALESCE(NULLIF(m.layer,''),'member')='member' AND "
+                + (f"m.person IN ({','.join('?' for _ in people)})" if people else "0")
+                + ")"
+            )
+            bind.extend(people)
+        if visible:
+            clauses.append("(" + " OR ".join(visible) + ")")
+        where = " AND ".join(clauses)
 
-        # session
-        if session_id and budgets["session"] > 0:
-            for item in await _slice(
-                "session",
-                "scope='session' AND session_id=?",
-                [session_id],
-                budgets["session"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
+        if exact:
+            key = content_key(query)
+            if not key:
+                return []
+            scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
+        elif not query_terms(query):
+            # Only spaces or punctuation: nothing to look for, by keywords or by meaning.
+            return []
+        else:
+            keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
+            vector = await self._by_vector(where, bind, query, top_k)
+            scored = _fuse(keyword, vector) if vector else keyword
 
-        # profile
-        if profile and budgets["profile"] > 0:
-            for item in await _slice(
-                "profile",
-                "scope='profile' AND profile=?",
-                [profile],
-                budgets["profile"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
-
-        # global
-        if budgets["global"] > 0:
-            for item in await _slice(
-                "global",
-                "scope='global'",
-                [],
-                budgets["global"],
-            ):
-                if item.id not in seen:
-                    seen.add(item.id)
-                    merged.append(item)
-
-        # Final rank: by score desc, but keep stable scope ordering for ties
-        # so session-level prefs still win over global on equal-score items.
-        merged.sort(key=lambda m: (-m.score, _scope_priority(m.scope)))
-        return merged[:top_k]
+        # Equal scores: the most recent event first, then session before profile before global.
+        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+        caps = dict(per_scope or {})
+        taken: dict[str, int] = {}
+        out: list[MemoryItem] = []
+        for _, item in scored:
+            if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
+                continue
+            taken[item.scope] = taken.get(item.scope, 0) + 1
+            out.append(item)
+            if len(out) >= top_k:
+                break
+        if out:
+            await asyncio.to_thread(self._note_recalled, [item.id for item in out])
+        return out
 
     # ------------------------------------------------------------- get
 
+    @timed("memory.store_get")
     async def get(self, item_id: str) -> MemoryItem | None:
         """Return one item by id, active or archived, or None if it does not exist."""
 
         def _run() -> MemoryItem | None:
             with closing(self._conn()) as conn, conn:
+                columns = {info[1] for info in conn.execute("PRAGMA table_info(memory_v2)")}
+                extras = ", recall_count, last_recalled_at" if "recall_count" in columns else ""
                 row = conn.execute(
                     "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
-                    "embedding, created_at, updated_at, archived_at FROM memory_v2 WHERE id=?",
+                    f"embedding, created_at, updated_at, archived_at, occurred_at{extras} FROM memory_v2 WHERE id=?",
                     (item_id,),
                 ).fetchone()
             return _row_to_item(row) if row else None
@@ -397,9 +868,11 @@ class SQLiteMemoryStore:
 
     # ------------------------------------------------------------- forget
 
+    @timed("memory.store_forget")
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         ts = time.time()
 
+        @timed("db.write_transaction")
         def _run() -> bool:
             with closing(self._conn()) as conn, conn:
                 if hard:
@@ -460,70 +933,154 @@ class SQLiteMemoryStore:
 
     # ----------------------------------------------------------- internals
 
-    def _select_and_score(
-        self,
-        *,
-        scope: Scope,
-        where: str,
-        params: list[Any],
-        budget: int,
-        kinds: list[str] | None,
-        include_archived: bool,
-        qvec: list[float] | None,
-        lexical_query: str,
-        scoring,
-    ) -> list[MemoryItem]:
-        clauses = [where]
-        bind: list[Any] = list(params)
-        if not include_archived:
-            clauses.append("status='active'")
-        if kinds:
-            placeholders = ",".join("?" for _ in kinds)
-            clauses.append(f"kind IN ({placeholders})")
-            bind.extend(kinds)
-        sql = (
-            "SELECT id, scope, profile, session_id, kind, status, content, metadata, "
-            "embedding, created_at, updated_at, archived_at "
-            "FROM memory_v2 WHERE " + " AND ".join(clauses)
-        )
+    @timed("db.query")
+    def _rows(self, sql: str, bind: list[Any]) -> list[tuple]:
         with closing(self._conn()) as conn, conn:
-            rows = conn.execute(sql, bind).fetchall()
+            return conn.execute(sql, bind).fetchall()
+
+    @timed("memory.recall_counter")
+    def _note_recalled(self, item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        now = time.time()
+        with closing(self._conn()) as conn, conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(memory_v2)")}
+            if "recall_count" not in columns:
+                return
+            for item_id in item_ids:
+                conn.execute(
+                    "UPDATE memory_v2 SET recall_count = COALESCE(recall_count, 0) + 1, "
+                    "last_recalled_at = ? WHERE id = ?",
+                    (now, item_id),
+                )
+
+    @timed("memory.exact_search")
+    def _exact(self, where: str, bind: list[Any], key: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        rows = self._rows(
+            f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} AND m.content_key=? "
+            "ORDER BY m.occurred_at DESC, m.created_at DESC LIMIT ?",
+            [*bind, key, top_k],
+        )
+        return [(1.0, _row_to_item(row, score=1.0, match_source="exact")) for row in rows]
+
+    @timed("memory.vector_search")
+    async def _by_vector(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        """Memories whose vector is close enough to the query's; empty when vectors are off or failing."""
+        if self._embedding is None:
+            return []
+        try:
+            qvec = await asyncio.wait_for(self._embedding.embed_query(query), embed_timeout())
+        except Exception as exc:  # noqa: BLE001 - fall back to keyword recall for this call
+            _log.warning("memory_vector_recall_skipped", extra={"err": type(exc).__name__})
+            return []
+        return await asyncio.to_thread(self._nearest, where, bind, qvec, max(top_k * 5, 50))
+
+    @timed("memory.vector_rank")
+    def _nearest(self, where: str, bind: list[Any], qvec: list[float], limit: int) -> list[tuple[float, MemoryItem]]:
+        query = np.asarray(qvec, dtype=np.float32)
+        norm = float(np.linalg.norm(query))
+        if not norm:
+            return []
+        rows = self._rows(
+            f"SELECT {_COLUMNS}, v.vec FROM memory_v2 m JOIN memory_vec v ON v.id = m.id "
+            f"WHERE {where} AND v.model=? AND v.dim=?",
+            [*bind, self._model, len(query)],
+        )
         if not rows:
             return []
-        scored = scoring(rows, qvec=qvec, lexical_query=lexical_query)
-        scored.sort(key=lambda pair: -pair[0])
-        return [item for _, item in scored[:budget]]
+        matrix = np.frombuffer(b"".join(row[-1] for row in rows), dtype=np.float32).reshape(len(rows), len(query))
+        norms = np.linalg.norm(matrix, axis=1)
+        norms[norms == 0] = np.inf
+        similarity = (matrix @ query) / (norms * norm)
+        threshold = min_similarity()
+        order = [int(i) for i in np.argsort(-similarity) if similarity[i] >= threshold][:limit]
+        return [
+            (
+                float(similarity[i]),
+                _row_to_item(rows[i][:-1], score=round(float(similarity[i]), 4), match_source="vector"),
+            )
+            for i in order
+        ]
 
-    @staticmethod
-    def _score_with_embedding(
-        rows: Iterable[tuple],
-        *,
-        qvec: list[float] | None,
-        lexical_query: str,  # unused
-    ) -> list[tuple[float, MemoryItem]]:
-        out: list[tuple[float, MemoryItem]] = []
+    @timed("memory.keyword_search")
+    def _by_keywords(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        """BM25 over the FTS5 index, keeping rows that cover enough of the query.
+
+        The score blends term coverage with BM25 relative to the best hit, both
+        in 0..1, so callers can compare and threshold scores. Rows that match
+        none of the query terms are never returned.
+        """
+        terms = query_terms(query)
+        if not terms:
+            return []
+        if self._fts:
+            # BM25 in SQLite is lower-is-better; negate to get higher-is-better.
+            rows = self._rows(
+                f"SELECT {_COLUMNS}, m.terms, -bm25(memory_fts) FROM memory_fts "
+                f"JOIN memory_v2 m ON m.rowid = memory_fts.rowid "
+                f"WHERE memory_fts MATCH ? AND {where} ORDER BY bm25(memory_fts) LIMIT ?",
+                [fts_match(terms), *bind, max(top_k * 5, 50)],
+            )
+        else:
+            rows = [
+                (*row, None)
+                for row in self._rows(f"SELECT {_COLUMNS}, m.terms FROM memory_v2 m WHERE {where}", bind)
+            ]
+        wanted = set(terms)
+        threshold = min_coverage()
+        candidates: list[tuple[float, float, tuple]] = []
         for row in rows:
-            emb_blob = row[8]
-            score = _cosine(qvec, _unpack(emb_blob)) if (qvec and emb_blob) else 0.0
-            out.append((score, _row_to_item(row, score=score)))
+            have = set((row[_TERMS] or "").split())
+            coverage = len(wanted & have) / len(wanted)
+            if coverage <= 0 or coverage < threshold:
+                continue
+            strength = float(row[_STRENGTH]) if row[_STRENGTH] is not None else coverage
+            candidates.append((coverage, strength, row[:_TERMS]))
+        if not candidates:
+            return []
+        best = max(strength for _, strength, _ in candidates) or 1.0
+        out: list[tuple[float, MemoryItem]] = []
+        for coverage, strength, row in candidates:
+            score = round(0.5 * coverage + 0.5 * max(strength, 0.0) / best, 4)
+            out.append((score, _row_to_item(row, score=score, match_source="keyword")))
         return out
 
-    @staticmethod
-    def _score_lexical(
-        rows: Iterable[tuple],
-        *,
-        qvec: list[float] | None,  # unused
-        lexical_query: str,
-    ) -> list[tuple[float, MemoryItem]]:
-        terms = [t for t in lexical_query.lower().split() if t]
-        out: list[tuple[float, MemoryItem]] = []
-        for row in rows:
-            content = row[6]
-            lc = content.lower()
-            hits = sum(1 for t in terms if t in lc)
-            score = hits / max(len(terms), 1)
-            out.append((score, _row_to_item(row, score=score)))
-        return out
+
+def _fuse(*ranked: list[tuple[float, MemoryItem]]) -> list[tuple[float, MemoryItem]]:
+    """Reciprocal rank fusion of keyword and vector results, scaled to 0..1.
+
+    Ranks, not raw scores, are combined, so BM25 and cosine values never need
+    to be on the same scale. A memory first in every list scores 1.0; one
+    found by only one list can still rank high.
+    """
+    total: dict[str, float] = {}
+    items: dict[str, MemoryItem] = {}
+    sources: dict[str, set[str]] = {}
+    for results in ranked:
+        ordered = sorted(results, key=lambda pair: (-pair[0], -_when(pair[1])))
+        for rank, (_, item) in enumerate(ordered, start=1):
+            total[item.id] = total.get(item.id, 0.0) + 1.0 / (RRF_K + rank)
+            items.setdefault(item.id, item)
+            bucket = sources.setdefault(item.id, set())
+            for part in str(item.match_source or "").split("+"):
+                if part.strip():
+                    bucket.add(part.strip())
+    best = len(ranked) / (RRF_K + 1)
+    out: list[tuple[float, MemoryItem]] = []
+    for item_id, value in total.items():
+        score = round(value / best, 4)
+        route = "+".join(sorted(sources.get(item_id) or ()))
+        out.append((score, items[item_id].model_copy(update={"score": score, "match_source": route})))
+    return out
+
+
+def _when(item: MemoryItem) -> float:
+    for value in (item.occurred_at, item.created_at):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return 0.0
 
 
 def _scope_priority(scope: str) -> int:

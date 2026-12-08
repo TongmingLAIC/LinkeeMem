@@ -4,7 +4,7 @@ from .context import RequestContext
 from .errors import (
     CapabilityError,
     ConfigError,
-    LinKeeMemError,
+    LinkeeMemError,
     ExternalServiceError,
 )
 from .logging import bind_context, current_context, get_logger, setup_logging
@@ -36,7 +36,7 @@ from .contracts import (
 
 __all__ = [
     # Errors
-    "LinKeeMemError",
+    "LinkeeMemError",
     "ConfigError",
     "CapabilityError",
     "ExternalServiceError",

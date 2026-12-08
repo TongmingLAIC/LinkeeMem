@@ -18,10 +18,34 @@ from dataclasses import replace
 
 from linkeemem.engine.core.tools import ToolSpec, tool_provider_registry
 from linkeemem.engine.core.context import RequestContext
+from linkeemem.engine.core.local_paths import file_name
 from linkeemem.engine.core.logging import current_context, bind_context
 from linkeemem.engine.core.recovery import recovery_summary
 
 from .service import KBService
+
+
+def _shown(value: Any) -> Any:
+    """库外的文件在上传时没复制进库，索引里拿它的绝对路径当文档编号；交给智能体时只留文件名。"""
+    return file_name(value)
+
+
+def _without_local_path(chunk: dict[str, Any]) -> dict[str, Any]:
+    """搜索结果交给智能体时不带本机路径。
+
+    source_file 只留在库里的索引上，更新和删除靠它认文件；这里不改库，只改交给出去的那一份。
+    """
+    shown = dict(chunk)
+    metadata = shown.get("metadata")
+    if isinstance(metadata, dict):
+        shown["metadata"] = {
+            key: _shown(value) if key == "source" else value
+            for key, value in metadata.items()
+            if key != "source_file"
+        }
+    if "source" in shown:
+        shown["source"] = _shown(shown["source"])
+    return shown
 
 
 def build_kb_tools(kb: KBService) -> list[ToolSpec]:
@@ -42,7 +66,7 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
         return {
             "query": query,
             "top_k": top_k,
-            "results": chunks,
+            "results": [_without_local_path(chunk) if isinstance(chunk, dict) else chunk for chunk in chunks],
             "count": len(chunks),
             "total_count": None,
             "truncated": len(chunks) >= top_k,
@@ -77,7 +101,9 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
         ToolSpec(
             name="kb_search",
             description=(
-                "Search the knowledge base (vector RAG). "
+                "Search the knowledge base. When an embedding model is available, "
+                "this uses vector or hybrid RAG; otherwise it automatically falls "
+                "back to keyword/BM25 search and marks results as degraded. "
                 "Use this for any question about the documents you have indexed. "
                 "Returns the top-k most relevant chunks with their text, source path, and relevance score."
             ),
@@ -123,6 +149,7 @@ def build_kb_tools(kb: KBService) -> list[ToolSpec]:
                 "Rebuild the knowledge base index from scratch. "
                 "Expensive; use only when incremental sync is broken "
                 "(corrupted state, manual DB edits, or embedding model change). "
+                "Without an embedding model, this rebuilds the keyword/BM25 index."
             ),
             input_schema={"type": "object", "properties": {}},
             handler=_reindex,

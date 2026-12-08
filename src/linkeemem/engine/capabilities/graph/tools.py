@@ -1,11 +1,61 @@
 """Graph tools exposed to the agent."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from linkeemem.engine.core.local_paths import file_name, is_local_path
 from linkeemem.engine.core.tools import ToolSpec, tool_provider_registry
 
 from .service import GraphService
+
+# 这几项是引擎自己认文件、认工作区用的，和来源的真实路径是一回事，不交给智能体；来源由 source 带着。
+_INTERNAL_SOURCE_KEYS = frozenset({"_source_path", "_lineage_root", "source_file"})
+
+
+def _stored_copy(value: Any, evidence_dir: Path | None) -> bool:
+    """是不是引擎自己存下来的那份证据（资料目录下 triplets/evidence 里的副本）。"""
+    if evidence_dir is None:
+        return False
+    try:
+        Path(value).resolve().relative_to(evidence_dir)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def _shown_locator(locator: dict[str, Any], evidence_dir: Path | None) -> dict[str, Any]:
+    """证据的位置：来源文件只留文件名，引擎自己存的那份副本不提，字符位置这些照旧。"""
+    return {
+        key: file_name(value) for key, value in locator.items()
+        if not (is_local_path(value) and _stored_copy(value, evidence_dir))
+    }
+
+
+def _shown_edge(edge: dict[str, Any], evidence_dir: Path | None) -> dict[str, Any]:
+    """图谱查询交给智能体的一条关系：不带路径。
+
+    路径照旧留在库里的记录上（证据文件、_source_path，更新和撤回靠它们认文件），这里只改交出去的这一份。
+    """
+    shown = dict(edge)
+    properties = shown.get("properties")
+    if isinstance(properties, dict):
+        shown["properties"] = {
+            key: file_name(value) for key, value in properties.items() if key not in _INTERNAL_SOURCE_KEYS
+        }
+    evidence = shown.get("evidence")
+    if isinstance(evidence, list):
+        shown["evidence"] = [
+            {**item, "locator": _shown_locator(item["locator"], evidence_dir)}
+            if isinstance(item, dict) and isinstance(item.get("locator"), dict) else item
+            for item in evidence
+        ]
+    return shown
+
+
+def _evidence_dir(graph: Any) -> Path | None:
+    data_dir = getattr(graph, "data_dir", None)
+    return (data_dir / "triplets" / "evidence").resolve() if data_dir is not None else None
 
 
 def build_graph_tools(graph: GraphService) -> list[ToolSpec]:
@@ -25,10 +75,13 @@ def build_graph_tools(graph: GraphService) -> list[ToolSpec]:
         )
         truncated = len(paths) > max_results
         visible = paths[:max_results]
+        evidence_dir = _evidence_dir(graph)
         return {
             "start": start, "max_hops": max_hops, "count": len(visible),
             "total_count": len(paths), "truncated": truncated,
-            "next_cursor": max_results if truncated else None, "paths": visible,
+            "next_cursor": max_results if truncated else None,
+            "paths": [{**path, "edges": [_shown_edge(edge, evidence_dir) for edge in path["edges"]]}
+                      for path in visible],
         }
 
     async def _neighbors(
@@ -42,10 +95,12 @@ def build_graph_tools(graph: GraphService) -> list[ToolSpec]:
         )
         truncated = len(edges) > limit
         visible = edges[:limit]
+        evidence_dir = _evidence_dir(graph)
         return {
             "entity": entity, "direction": direction, "count": len(visible),
             "total_count": len(edges), "truncated": truncated,
-            "next_cursor": limit if truncated else None, "edges": visible,
+            "next_cursor": limit if truncated else None,
+            "edges": [_shown_edge(edge, evidence_dir) for edge in visible],
         }
 
     async def _upsert(triples: list[dict]) -> dict:

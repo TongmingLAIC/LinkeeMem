@@ -17,6 +17,7 @@ import asyncio
 import math
 import random
 from typing import Any, Sequence
+from urllib.parse import urlparse
 
 import httpx
 
@@ -24,6 +25,8 @@ from linkeemem.engine.core.errors import ExternalServiceError
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.registry import embedding_registry
 from linkeemem.engine.core.recovery import read_retry_budget_active
+
+from linkeemem.request_trace import timed, span
 
 _log = get_logger("embedding.openai_compatible")
 
@@ -76,13 +79,20 @@ class OpenAICompatibleEmbedding:
         self._max_batch_tokens = max_batch_tokens
         # Resolve dimension: explicit arg > known default > probe on first call.
         self.dimension = dimension or _KNOWN_DIMS.get(model, 0)
+        headers = {"Content-Type": "application/json"}
+        # Local endpoints often need no key; an empty "Bearer " header is rejected by httpx.
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        host = (urlparse(base).hostname or "").lower()
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_s, connect=connect_timeout_s),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers=headers,
+            trust_env=host not in {"127.0.0.1", "localhost", "::1"},
         )
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -130,6 +140,7 @@ class OpenAICompatibleEmbedding:
 
     # -------------------------------------------------------------- private
 
+    @timed("embedding.request")
     async def _call(self, inputs: list[str]) -> list[list[float]]:
         url = f"{self._api_base}/embeddings"
         payload = {"model": self._model, "input": inputs}

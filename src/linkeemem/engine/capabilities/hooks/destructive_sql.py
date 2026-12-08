@@ -130,7 +130,7 @@ class DestructiveSqlHook:
                     reason=(
                         f"DROP {kind} is a blanket destructive operation "
                         "and is never allowed via the agent. If you really "
-                        "need this, run it manually outside LinKeeMem."
+                        "need this, run it manually outside LinkeeMem."
                     )
                 )
             return AskUser(

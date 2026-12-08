@@ -213,6 +213,11 @@ class MemoryItem(BaseModel):
     score: float = 0.0
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: str | None = None
+    occurred_at: str | None = None  # when the remembered event happened; created_at by default
+    # Not stored: which search route produced this hit (keyword / vector / exact / keyword+vector).
+    match_source: str = ""
+    recall_count: int = 0
+    last_recalled_at: float | None = None
 
     # ---- v0.2 compat shim ------------------------------------------------
     namespace: str | None = None  # populated by providers that still use it
@@ -400,6 +405,11 @@ class MemoryStore(Protocol):
         kinds: Sequence[str] | None = None,
         scope_filter: Sequence[str] | None = None,
         include_archived: bool = False,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        exact: bool = False,
     ) -> list[MemoryItem]: ...
 
     async def get(self, item_id: str) -> MemoryItem | None: ...
