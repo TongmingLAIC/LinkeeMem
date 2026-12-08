@@ -127,7 +127,14 @@ def team(replies=()):
             return sign_rs256(private_key, claims)
 
         try:
-            yield SimpleNamespace(server=server, transport=transport, member=token("zhangsan"), admin=token("boss", "admin"))
+            yield SimpleNamespace(
+                server=server,
+                transport=transport,
+                root=root,
+                member=token("zhangsan"),
+                admin=token("boss", "admin"),
+                issue=token,
+            )
         finally:
             server.evolution.close()
 

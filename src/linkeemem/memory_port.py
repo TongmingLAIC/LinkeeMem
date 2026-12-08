@@ -54,6 +54,10 @@ class RecallPage(NamedTuple):
     has_more: bool
 
 
+class CrossLayerReplacement(ValueError):
+    """supersedes 指向另一层的记忆：个人记忆和团队记忆不能互相替换。"""
+
+
 class DataPlane(Protocol):
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -131,6 +135,8 @@ class EnginePlane:
             "kind": str(row[3] or ""),
             "person": str(metadata.get("person") or metadata.get("agent") or ""),
             "layer": str(metadata.get("layer") or "member"),
+            "reviewStatus": str(metadata.get("status") or ""),
+            "skillName": str(metadata.get("skillName") or ""),
         }
 
     def tool_definitions(self) -> list[dict[str, Any]]:
@@ -532,7 +538,9 @@ class SharedMemory:
         """Only an active memory of the same person and layer in this profile may be replaced.
 
         The library is shared by every agent, so a wrong or foreign id must not
-        silently archive someone else's memory.
+        silently archive someone else's memory. One replacement does cross
+        layers: an approved experience, which sits in the team layer, replaced
+        by a new version its author writes into their own layer for review.
         """
         found = self.plane.call(
             "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": old_id},
@@ -545,13 +553,20 @@ class SharedMemory:
         if item.get("profile") not in (None, self.profile):
             raise ValueError("supersedes 指向的记忆不在当前共享库里")
         metadata = _meta(item)
-        if str(metadata.get("layer") or "member") != layer:
-            raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
+        old_layer = str(metadata.get("layer") or "member")
         owner = str(metadata.get("person") or metadata.get("agent") or "")
+        # Whose it is comes before which layer it is in: another person's memory is refused as such,
+        # whatever layer it is in, and only the owner's own records get as far as the layer rule.
         if owner != person:
             if allow_legacy_personal and _is_legacy_personal_record(item):
                 return f"已兼容替换历史记录（原记录按旧规则记在 {owner} 名下，新记录归属 {person}）"
             raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
+        if old_layer != layer:
+            # An approved experience sits in the team layer. Its author revising it writes the new version
+            # into their own layer to be reviewed again: the one replacement that crosses layers.
+            revised_experience = item.get("kind") == "experience" and str(metadata.get("status") or "") == "approved"
+            if not revised_experience:
+                raise CrossLayerReplacement("supersedes 不能跨个人记忆和团队记忆替换")
         return ""
 
     @timed("memory.save_turns")

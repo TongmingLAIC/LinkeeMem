@@ -21,9 +21,12 @@ from linkeemem.evolution.prompts import (
     summary_prompt,
 )
 from linkeemem.evolution.store import EvolutionStore, _now
-from linkeemem.memory_port import current_agent
+from linkeemem.engine.core.logging import get_logger
+from linkeemem.memory_port import CrossLayerReplacement, current_agent
 
 from linkeemem.request_trace import timed, span
+
+_log = get_logger("evolution.pipeline")
 
 HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
 # close() waits this long for the background thread. The thread leaves at its next check;
@@ -1093,6 +1096,8 @@ class EvolutionService:
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
         replace = self._replaceable_experience(target) if action == "update" else ""
+        # 旧版一归档就查不到了。先记下它发布出去的技能，写完新版再撤下。
+        retired_skill = str((self.memory.lookup(replace) or {}).get("skillName") or "") if replace else ""
         record = {
             "content": content,
             "kind": "experience",
@@ -1113,11 +1118,17 @@ class EvolutionService:
             # supersedes keeps the old experience readable and refuses to
             # retire one that belongs to another person or layer.
             saved = self.memory.save_record(**record, supersedes=replace, origin="model")
-        except ValueError:
-            if not replace:
+        except ValueError as exc:
+            # Another person's experience cannot be revised here, so what this conversation worked out is
+            # written as the author's own new one instead. A revision that was refused for crossing layers
+            # is not turned into a second experience: it is reported.
+            if not replace or isinstance(exc, CrossLayerReplacement):
                 raise
             replace = ""
+            retired_skill = ""
             saved = self.memory.save_record(**record, origin="model")
+        if replace and retired_skill:
+            self._unpublish_experience_skill(replace, retired_skill)
         try:
             confidence = float(payload.get("confidence") or 0)
         except (TypeError, ValueError):
@@ -1132,6 +1143,16 @@ class EvolutionService:
             "skillMd": content,
             "confidence": confidence,
         }
+
+    def _unpublish_experience_skill(self, experience_id: str, skill: str) -> None:
+        """旧版归档后，它发布出去的技能也从团队的技能库里撤下。撤不下不影响这次修订，只记一笔。"""
+        from linkeemem.experience_skills import unpublish
+
+        try:
+            if not unpublish(self.memory.profile, skill, experience_id=experience_id):
+                _log.warning("experience_skill_not_withdrawn", extra={"experience": experience_id, "skill": skill})
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("experience_skill_withdraw_failed", extra={"experience": experience_id, "err": repr(exc)})
 
     def _commit_shortcut_draft(
         self,

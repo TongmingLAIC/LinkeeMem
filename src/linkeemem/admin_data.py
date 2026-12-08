@@ -75,6 +75,10 @@ def get_experience(workspace: str, item_id: str) -> dict[str, Any]:
         "scripts": metadata.get("scripts") if isinstance(metadata.get("scripts"), list) else [],
         "references": metadata.get("references") if isinstance(metadata.get("references"), list) else [],
         "recordStatus": row["status"],
+        # 修订关系：这条替换了哪一条（supersedes），哪一条有效记录接着替换了它（replacedBy）。
+        "supersedes": str(metadata.get("supersedes") or ""),
+        "replacedBy": row["replaced_by"],
+        "skillName": str(metadata.get("skillName") or ""),
         "createdAt": row["created_at"],
     }
 
@@ -101,23 +105,45 @@ def update_experience(
     return get_experience(workspace, item_id)
 
 
-def approve_experience(workspace: str, item_id: str) -> dict[str, Any]:
+def approve_experience(workspace: str, item_id: str, publish_skill: bool = True) -> dict[str, Any]:
+    """评测通过：经验升到团队层，全员可召回。
+
+    默认同时把它写进团队的技能库（publish_skill）。写不写得成都在返回的 skill 里说明，不影响通过：
+    发布是审批之外多做的事。
+    """
+    from linkeemem import experience_skills
+
     database = memory_database(workspace)
     if not item_id.strip() or not database.exists():
         raise ValueError("经验不存在")
     connection = sqlite3.connect(database)
+    skill: dict[str, Any] = {"published": False, "skipped": True}
+    planned = ""
     try:
         row = connection.execute(
-            "SELECT metadata, kind, status FROM memory_v2 WHERE id = ?",
+            "SELECT content, metadata, kind, status FROM memory_v2 WHERE id = ?",
             (item_id,),
         ).fetchone()
-        if not row or row[1] != "experience" or row[2] != "active":
+        if not row or row[2] != "experience" or row[3] != "active":
             raise ValueError("经验不存在")
-        metadata = _object(row[0])
+        content = str(row[0] or "")
+        metadata_before = _object(row[1])
+        metadata = dict(metadata_before)
         if str(metadata.get("status") or "pending") == "rejected":
             raise ValueError("已驳回的经验不能通过")
         metadata["status"] = "approved"
         metadata["layer"] = "team"
+        if publish_skill:
+            skill = {"published": False}
+            # 再通过一次时沿用上次的技能名，不会另起一个。
+            wanted = str(metadata.get("skillName") or metadata.get("name") or "experience")
+            try:
+                planned = experience_skills.free_name(workspace, experience_id=item_id, wanted=wanted)
+            except Exception as exc:  # noqa: BLE001 - said in the answer, never raised past the approval
+                skill["reason"] = _reason(exc)
+        if planned:
+            # 记下技能名：以后这条经验被修订时，靠它找回并撤下这个技能。
+            metadata["skillName"] = planned
         # The engine filters by the layer column, so it has to move with the metadata.
         columns = _columns(connection)
         assignments = ["metadata = ?", "updated_at = ?"]
@@ -129,7 +155,43 @@ def approve_experience(workspace: str, item_id: str) -> dict[str, Any]:
             (*params, item_id),
         )
         connection.commit()
-        return {"id": item_id, "status": "approved", "layer": "team"}
+    finally:
+        connection.close()
+    if planned:
+        try:
+            experience_skills.write_skill(
+                workspace, planned, experience_id=item_id,
+                description=str(metadata.get("description") or ""), body=content,
+                keywords=_shortcut_keywords(metadata),
+            )
+            skill = {"published": True, "name": planned}
+        except Exception as exc:  # noqa: BLE001 - the approval stands; only the skill is missing
+            skill = {"published": False, "reason": _reason(exc)}
+            if str(metadata_before.get("skillName") or "") != planned:
+                # Nothing was written under this name, so do not leave it looking as if something was.
+                metadata.pop("skillName", None)
+                _write_metadata(workspace, item_id, metadata)
+    return {"id": item_id, "status": "approved", "layer": "team", "skill": skill}
+
+
+def _reason(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"[:300]
+
+
+def _shortcut_keywords(metadata: dict[str, Any]) -> list[str]:
+    """经验上记的触发说法，给技能当检索词；没有就不给，技能文件里再用正文 frontmatter 里的。"""
+    shortcut = str(metadata.get("shortcut") or "").strip()
+    return [shortcut] if shortcut else []
+
+
+def _write_metadata(workspace: str, item_id: str, metadata: dict[str, Any]) -> None:
+    connection = sqlite3.connect(memory_database(workspace))
+    try:
+        connection.execute(
+            "UPDATE memory_v2 SET metadata = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(metadata, ensure_ascii=False), time.time(), item_id),
+        )
+        connection.commit()
     finally:
         connection.close()
 
@@ -487,11 +549,13 @@ def set_memory_status(workspace: str, item_id: str, status: str) -> dict[str, An
         raise ValueError("状态只能是 active 或 archived")
     row = _load(workspace, item_id)
     _set_status(workspace, item_id, status, row["metadata"])
+    _follow_experience_skill(workspace, row, active=status == "active")
     return get_memory(workspace, item_id)
 
 
 def delete_memory(workspace: str, item_id: str) -> dict[str, Any]:
     row = _load(workspace, item_id)
+    _follow_experience_skill(workspace, row, active=False)
     connection = sqlite3.connect(memory_database(workspace))
     try:
         connection.execute("DELETE FROM memory_v2 WHERE id = ?", (row["id"],))
@@ -501,6 +565,27 @@ def delete_memory(workspace: str, item_id: str) -> dict[str, Any]:
     finally:
         connection.close()
     return {"id": row["id"], "deleted": True, "hard": True}
+
+
+def _follow_experience_skill(workspace: str, row: dict[str, Any], *, active: bool) -> None:
+    """技能跟着通过的经验走：归档或删除时撤下，恢复时再写回去。做不到也不影响这一步。"""
+    from linkeemem import experience_skills
+
+    metadata = row["metadata"]
+    skill = str(metadata.get("skillName") or "")
+    if row["kind"] != "experience" or str(metadata.get("status") or "") != "approved" or not skill:
+        return
+    try:
+        if active:
+            experience_skills.write_skill(
+                workspace, skill, experience_id=row["id"],
+                description=str(metadata.get("description") or ""), body=row["content"],
+                keywords=_shortcut_keywords(metadata),
+            )
+        else:
+            experience_skills.unpublish(workspace, skill, experience_id=row["id"])
+    except Exception:  # noqa: BLE001 - the memory is what was asked for; the skill is kept in step on a good day
+        pass
 
 
 def _require_pending(workspace: str, item_id: str) -> dict[str, Any]:

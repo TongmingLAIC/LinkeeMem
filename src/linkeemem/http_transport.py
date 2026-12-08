@@ -280,9 +280,11 @@ class HttpTransport:
             if approved_body is None:
                 return self._json(400, {"error": "invalid json"}, origin)
             try:
+                # publishSkill 缺省为 true：评测通过的经验默认写进团队的技能库。
                 approved = approve_experience(
                     str(approved_body.get("workspace") or ""),
                     str(approved_body.get("id") or ""),
+                    approved_body.get("publishSkill", True) is not False,
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
