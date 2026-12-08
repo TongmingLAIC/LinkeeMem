@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from linkeemem.auth import _profile_name
+from linkeemem.evolution.store import STALE_CLAIM_MS
 from linkeemem.engine.capabilities.memory.search_text import content_key, index_terms
 from linkeemem.paths import product_root
 
@@ -142,6 +143,167 @@ def reject_experience(workspace: str, item_id: str) -> dict[str, Any]:
     return {"id": item_id, "status": "rejected", "recordStatus": "archived"}
 
 
+def evolution_database() -> Path:
+    """后台沉淀的库，素材队列在里面。团队模式只用默认的那一份。"""
+    from linkeemem.evolution.config import load_settings
+
+    return load_settings().data_dir / "evolution.sqlite"
+
+
+def _material_source(workspace: str) -> str:
+    if not _profile_name(workspace):
+        raise ValueError("团队名不正确")
+    return f"ws:{workspace}:"
+
+
+def list_materials(workspace: str, limit: int = 200) -> list[dict[str, Any]]:
+    """一个团队里交给后台抽事实的资料。正文不在这里，只有它是什么、处理到哪一步、抽出了几条记忆。"""
+    prefix = _material_source(workspace)
+    store = evolution_database()
+    if not store.exists():
+        return []
+    wanted = max(1, min(int(limit), 1000))
+    connection = sqlite3.connect(store)
+    try:
+        # 旧版本的库里还没有这三列，后台下次打开时才会补上。
+        present = _material_columns(connection)
+        label, chars, sha = (
+            name if name in present else fallback
+            for name, fallback in (("label", "''"), ("content_chars", "0"), ("content_sha256", "''"))
+        )
+        rows = connection.execute(
+            f"""
+            SELECT id, source, status, created_at, {label}, {chars}, {sha}
+            FROM dream_materials
+            WHERE substr(source, 1, ?) = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT ?
+            """,
+            (len(prefix), prefix, wanted),
+        ).fetchall()
+    finally:
+        connection.close()
+    derived = _derived_counts(workspace, [str(row[0]) for row in rows])
+    items = []
+    for material_id, source, status, created_at, shown, size, digest in rows:
+        counts = derived.get(str(material_id), {"active": 0, "total": 0})
+        items.append(
+            {
+                "id": str(material_id),
+                "tool": str(source)[len(prefix):],
+                "label": str(shown or ""),
+                "status": str(status or ""),
+                "chars": int(size or 0),
+                "sha256": str(digest or ""),
+                "createdAt": created_at,
+                "memories": counts["active"],
+                "memoriesTotal": counts["total"],
+            }
+        )
+    return items
+
+
+def withdraw_material(workspace: str, material_id: str, hard: bool = False) -> dict[str, Any]:
+    """撤回一份资料：它抽出的记忆默认归档，hard 为真时彻底删除（归档过的也删）；素材标为已撤回。
+
+    还在排队的素材直接作废，不会被处理；正在处理的要等它处理完。memories 是这次动了几条。
+    """
+    if not material_id.strip():
+        raise ValueError("缺少 id")
+    prefix = _material_source(workspace)
+    store = evolution_database()
+    if not store.exists():
+        raise ValueError("素材不存在")
+    connection = sqlite3.connect(store)
+    try:
+        # 认定和修改在同一把写锁里：读出来是待处理，改的时候就不会已经被人认领走。
+        connection.execute("BEGIN IMMEDIATE")
+        claimed = "claimed_at" if "claimed_at" in _material_columns(connection) else "NULL"
+        row = connection.execute(
+            f"SELECT source, status, {claimed} FROM dream_materials WHERE id = ?",
+            (material_id,),
+        ).fetchone()
+        if not row or not str(row[0] or "").startswith(prefix):
+            raise ValueError("素材不存在")
+        # 认领超过 30 分钟的，是处理到一半进程没了，和后台重新认领时用的同一条界线。
+        busy = (
+            row[1] == "running"
+            and row[2] is not None
+            and int(row[2]) >= int(time.time() * 1000) - STALE_CLAIM_MS
+        )
+        if busy:
+            raise ValueError("这份资料正在处理，处理完再撤回")
+        if row[1] != "withdrawn":
+            connection.execute(
+                "UPDATE dream_materials SET status = 'withdrawn', content = '' WHERE id = ?",
+                (material_id,),
+            )
+            connection.commit()
+    finally:
+        connection.close()
+    changed = 0
+    database = memory_database(workspace)
+    if database.exists():
+        now = time.time()
+        connection = sqlite3.connect(database)
+        try:
+            # 彻底删除时连已经归档的一起删：撤回过一次的人再要求删干净，不该扑空。
+            state_clause = "" if hard else " AND status = 'active'"
+            rows = connection.execute(
+                "SELECT id FROM memory_v2 WHERE json_extract(metadata, '$.dreamMaterialId') = ?" + state_clause,
+                (material_id,),
+            ).fetchall()
+            ids = [str(item[0]) for item in rows]
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                if hard:
+                    connection.execute(f"DELETE FROM memory_v2 WHERE id IN ({marks})", ids)
+                    if _has_table(connection, "memory_vec"):
+                        connection.execute(f"DELETE FROM memory_vec WHERE id IN ({marks})", ids)
+                else:
+                    columns = _columns(connection)
+                    assignments = ["status = 'archived'", "updated_at = ?"]
+                    if "archived_at" in columns:
+                        assignments.append("archived_at = ?")
+                    connection.executemany(
+                        f"UPDATE memory_v2 SET {', '.join(assignments)} WHERE id = ? AND status = 'active'",
+                        [((now, now, item_id) if "archived_at" in columns else (now, item_id)) for item_id in ids],
+                    )
+                connection.commit()
+            changed = len(ids)
+        finally:
+            connection.close()
+    return {"id": material_id, "status": "withdrawn", "memories": changed, "hard": bool(hard)}
+
+
+def _material_columns(connection: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in connection.execute("PRAGMA table_info(dream_materials)")}
+
+
+def _derived_counts(workspace: str, material_ids: list[str]) -> dict[str, dict[str, int]]:
+    """每份素材抽出了几条记忆：还在用的几条、一共几条。"""
+    counts: dict[str, dict[str, int]] = {}
+    database = memory_database(workspace)
+    if not material_ids or not database.exists():
+        return counts
+    connection = sqlite3.connect(database)
+    try:
+        marks = ",".join("?" for _ in material_ids)
+        rows = connection.execute(
+            f"""
+            SELECT json_extract(metadata, '$.dreamMaterialId'), SUM(status = 'active'), COUNT(*)
+            FROM memory_v2
+            WHERE json_extract(metadata, '$.dreamMaterialId') IN ({marks})
+            GROUP BY 1
+            """,
+            material_ids,
+        ).fetchall()
+    finally:
+        connection.close()
+    for material_id, active, total in rows:
+        counts[str(material_id)] = {"active": int(active or 0), "total": int(total)}
+    return counts
+
+
 SORTS = {"created": "created_at DESC", "updated": "updated_at DESC", "recall": "recalls DESC, created_at DESC"}
 
 
@@ -251,6 +413,7 @@ def list_memories(
             "status": str(metadata.get("status") or ""),
             "recordStatus": str(row_status or "active"),
             "supersedes": str(metadata.get("supersedes") or ""),
+            "origin": str(metadata.get("origin") or "agent"),
             "excerpt": str(content or "").replace("\n", " ")[:240],
             "createdAt": created_at,
             "occurredAt": str(metadata.get("occurredAt") or ""),
@@ -279,6 +442,7 @@ def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
         "recordStatus": row["status"],
         "supersedes": str(metadata.get("supersedes") or ""),
         "replacedBy": row["replaced_by"],
+        "origin": str(metadata.get("origin") or "agent"),
         "content": row["content"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],

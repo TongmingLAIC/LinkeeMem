@@ -126,6 +126,7 @@ class MemoryService:
         device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
         include_team: bool = False,
+        origins: Sequence[str] | None = None,
         exact: bool = False,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
@@ -154,6 +155,7 @@ class MemoryService:
             layer=layer,
             member_persons=member_persons,
             include_team=include_team,
+            origins=origins,
             exact=exact,
             **extra_filters,
         )

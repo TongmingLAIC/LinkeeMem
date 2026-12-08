@@ -53,9 +53,9 @@ class StoreRecallTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def save(self, content, *, person="张三", layer="member", kind="fact", scope="profile"):
+    def save(self, content, *, person="张三", layer="member", kind="fact", scope="profile", origin="agent"):
         return run(self.store.save(content, scope=scope, profile="shared", kind=kind,
-                                   metadata={"person": person, "layer": layer}))
+                                   metadata={"person": person, "layer": layer, "origin": origin}))
 
     def recall(self, query, **kwargs):
         kwargs.setdefault("profile", "shared")
@@ -133,6 +133,47 @@ class StoreRecallTests(unittest.TestCase):
         self.assertEqual(len(both), 51)
         still_mine = self.recall("项目发布", top_k=60, member_persons=["张三", "李四"], person="张三", layer="member")
         self.assertEqual(len(still_mine), 25)
+
+    def _column(self, item_id, column):
+        with closing(sqlite3.connect(self.path)) as conn:
+            return conn.execute(f"SELECT {column} FROM memory_v2 WHERE id=?", (item_id,)).fetchone()[0]
+
+    def test_origin_is_stored_reported_and_filtered(self):
+        ids = {
+            "agent": self.save("张三决定用深色主题"),
+            "model": self.save("发布决定先跑数据库迁移", origin="model"),
+            "import": self.save("梅兰妮决定去看画展", origin="import"),
+            # A value that is not an origin is not kept: the column and the metadata both say agent.
+            "agent again": self.save("来路不明的决定", origin="god"),
+        }
+        self.assertEqual(
+            [(run(self.store.get(item_id)).metadata["origin"], self._column(item_id, "origin")) for item_id in ids.values()],
+            [("agent", "agent"), ("model", "model"), ("import", "import"), ("agent", "agent")],
+        )
+
+        def found(*origins):
+            hits = self.recall("决定", origins=list(origins))
+            return sorted(hit.content for hit in hits)
+
+        self.assertEqual(len(found()), 4)
+        self.assertEqual(found("model"), ["发布决定先跑数据库迁移"])
+        self.assertEqual(found("model", "import"), ["发布决定先跑数据库迁移", "梅兰妮决定去看画展"])
+        self.assertEqual(found("agent"), sorted(["张三决定用深色主题", "来路不明的决定"]))
+        # Nothing that is an origin filters nothing out.
+        self.assertEqual(len(found("bogus")), 4)
+        self.store._fts = False  # the scan without the FTS5 index filters the same way
+        self.assertEqual(found("import"), ["梅兰妮决定去看画展"])
+
+    def test_origin_filter_runs_before_top_k(self):
+        for i in range(8):
+            self.save(f"项目 {i} 的发布决定", origin="model")
+        self.save("项目 A 的发布决定", origin="agent")
+        hits = self.recall("项目发布", top_k=3, origins=["agent"])
+        self.assertEqual([hit.content for hit in hits], ["项目 A 的发布决定"])
+        self.assertEqual(
+            [hit.content for hit in self.recall("项目发布", top_k=3, origins=[])],
+            [hit.content for hit in self.recall("项目发布", top_k=3)],
+        )
 
     def test_layer_approved_in_metadata_is_copied_to_the_column(self):
         # Approving an experience used to rewrite only the metadata.
@@ -239,6 +280,60 @@ class MigrationTests(unittest.TestCase):
                 conn.execute("INSERT INTO memory_fts(memory_fts) VALUES ('integrity-check')")
                 missing = conn.execute("SELECT count(*) FROM memory_v2 WHERE terms IS NULL").fetchone()[0]
             self.assertEqual(missing, 0)
+
+    def test_memories_written_before_origins_were_recorded_get_one_from_what_they_carry(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = Path(tmp) / "memory.db"
+            written = {
+                "old-agent": ("fact", {"source": "linkeemem", "person": "王五", "layer": "member"}),
+                "old-dream": ("fact", {"source": "dream", "person": "team", "layer": "team"}),
+                "old-turn": ("summary", {"source": "linkeemem", "person": "王五", "role": "user"}),
+                "old-import": ("summary", {"source": "conversation", "person": "梅兰妮"}),
+                "old-experience": ("experience", {"source": "linkeemem", "person": "王五", "status": "approved", "layer": "team"}),
+                "old-rollup": ("fact", {"source": "linkeemem", "person": "team", "layer": "team", "people": ["王五"]}),
+            }
+            expected = {
+                "old-agent": "agent", "old-dream": "model", "old-turn": "import",
+                "old-import": "import", "old-experience": "model", "old-rollup": "model",
+            }
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute(
+                    "CREATE TABLE memory_v2 (id TEXT PRIMARY KEY, scope TEXT NOT NULL, profile TEXT, session_id TEXT, "
+                    "kind TEXT NOT NULL DEFAULT 'fact', status TEXT NOT NULL DEFAULT 'active', content TEXT NOT NULL, "
+                    "metadata TEXT, embedding BLOB, created_at REAL NOT NULL, updated_at REAL NOT NULL, archived_at REAL)"
+                )
+                for item_id, (kind, metadata) in written.items():
+                    conn.execute(
+                        "INSERT INTO memory_v2 VALUES (?,'profile','shared',NULL,?,'active',?,?,NULL,1,1,NULL)",
+                        (item_id, kind, f"{item_id} 的发布决定", json.dumps(metadata)),
+                    )
+                # A row whose metadata cannot be read keeps it as it is.
+                conn.execute(
+                    "INSERT INTO memory_v2 VALUES ('old-unreadable','profile','shared',NULL,'fact','active',"
+                    "' unreadable 的发布决定','not json',NULL,1,1,NULL)"
+                )
+            store = SQLiteMemoryStore(db_path=path)
+            with closing(sqlite3.connect(path)) as conn:
+                for item_id, origin in expected.items():
+                    stored = conn.execute("SELECT origin, metadata FROM memory_v2 WHERE id=?", (item_id,)).fetchone()
+                    self.assertEqual((stored[0], json.loads(stored[1])["origin"]), (origin, origin), item_id)
+                    # The rest of the metadata is as it was.
+                    self.assertEqual(
+                        {key: value for key, value in json.loads(stored[1]).items() if key != "origin"}, written[item_id][1]
+                    )
+                unreadable = conn.execute("SELECT origin, metadata FROM memory_v2 WHERE id='old-unreadable'").fetchone()
+                self.assertEqual(unreadable, ("agent", "not json"))
+                self.assertEqual(conn.execute("SELECT count(*) FROM memory_v2 WHERE origin=''").fetchone()[0], 0)
+            # With everything filled in, the check on open is a lookup in an empty index, not a walk over the rows.
+            SQLiteMemoryStore(db_path=path)
+            with closing(sqlite3.connect(path)) as conn:
+                plan = " ".join(str(part) for row in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT id, kind, layer, metadata FROM memory_v2 WHERE origin=''"
+                ).fetchall() for part in row)
+                self.assertIn("idx_mem2_origin_empty", plan)
+            hits = run(store.recall("发布决定", profile="shared", origins=["model"]))
+            self.assertEqual(sorted(hit.id for hit in hits), ["old-dream", "old-experience", "old-rollup"])
+            self.assertEqual({hit.metadata["origin"] for hit in hits}, {"model"})
 
 
 class RecallPersonFilterTests(unittest.TestCase):

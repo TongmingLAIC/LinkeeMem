@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -40,6 +41,10 @@ def safe_filename(raw: str) -> str | None:
     if not re.fullmatch(r"[A-Za-z0-9._-]+", raw):
         return None
     return raw
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 class EvolutionStore:
@@ -125,7 +130,13 @@ class EvolutionStore:
         self._add_columns("dream_materials", {
             "attempts": "INTEGER NOT NULL DEFAULT 0",
             "claimed_at": "INTEGER",
+            # 一份资料是什么（文档名、表名），以及它的长度和哈希。正文在处理完或放弃时清掉，
+            # 抽出来的记忆靠素材编号找回来源，所以撤回不需要正文。
+            "label": "TEXT NOT NULL DEFAULT ''",
+            "content_sha256": "TEXT NOT NULL DEFAULT ''",
+            "content_chars": "INTEGER NOT NULL DEFAULT 0",
         })
+        self._forget_processed_materials()
         self._db.commit()
 
     def _add_columns(self, table: str, columns: dict[str, str]) -> None:
@@ -133,6 +144,19 @@ class EvolutionStore:
         for name, ddl in columns.items():
             if name not in present:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+    def _forget_processed_materials(self) -> None:
+        """Older databases kept the text of materials that were already processed. Drop it now."""
+        rows = self._db.execute(
+            "SELECT id, content, content_sha256 FROM dream_materials "
+            "WHERE status IN ('done', 'failed', 'withdrawn') AND content != ''"
+        ).fetchall()
+        for row in rows:
+            self._db.execute(
+                "UPDATE dream_materials SET content = '', content_sha256 = ?, content_chars = ? WHERE id = ?",
+                (_content_hash(row["content"]) if not row["content_sha256"] else row["content_sha256"],
+                 len(row["content"]), row["id"]),
+            )
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -662,7 +686,7 @@ class EvolutionStore:
             return {"state": "taken", "messages": json.loads(row["messages"])}
 
     @timed("evolution.material_write")
-    def enqueue_material(self, *, source: str, content: str, limit: int = 200) -> bool:
+    def enqueue_material(self, *, source: str, content: str, label: str = "", limit: int = 200) -> bool:
         text = content.strip()
         if not text:
             return False
@@ -683,10 +707,11 @@ class EvolutionStore:
                 return False
             self._db.execute(
                 """
-                INSERT INTO dream_materials (id, source, content, created_at, status)
-                VALUES (?, ?, ?, ?, 'pending')
+                INSERT INTO dream_materials
+                  (id, source, content, created_at, status, label, content_sha256, content_chars)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
-                (uuid.uuid4().hex, source, text[:4000], _now()),
+                (uuid.uuid4().hex, source, text[:4000], _now(), label[:200], _content_hash(text), len(text)),
             )
             self._db.commit()
         return True
@@ -714,8 +739,14 @@ class EvolutionStore:
         return claimed
 
     def finish_material(self, material_id: str) -> None:
+        """The material has been used: keep its length and hash, drop its text."""
         with self._locked():
-            self._db.execute("UPDATE dream_materials SET status = 'done' WHERE id = ?", (material_id,))
+            # A material withdrawn while it was being processed stays withdrawn.
+            self._db.execute(
+                "UPDATE dream_materials SET status = 'done', content = '' WHERE id = ? AND status != 'withdrawn'",
+                (material_id,),
+            )
+            self._db.execute("UPDATE dream_materials SET content = '' WHERE id = ?", (material_id,))
             self._db.commit()
 
     def retry_material(self, material_id: str) -> bool:
@@ -728,6 +759,9 @@ class EvolutionStore:
                 "UPDATE dream_materials SET status = ?, attempts = ?, claimed_at = NULL WHERE id = ?",
                 (status, attempts, material_id),
             )
+            if status == "failed":
+                # Nobody will read this text again.
+                self._db.execute("UPDATE dream_materials SET content = '' WHERE id = ?", (material_id,))
             self._db.commit()
         return status == "pending"
 

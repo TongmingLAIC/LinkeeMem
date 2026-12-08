@@ -409,6 +409,7 @@ class MemoryStore(Protocol):
         layer: str | None = None,
         device_id: str | None = None,
         device_type: str | None = None,
+        origins: Sequence[str] | None = None,
         exact: bool = False,
     ) -> list[MemoryItem]: ...
 

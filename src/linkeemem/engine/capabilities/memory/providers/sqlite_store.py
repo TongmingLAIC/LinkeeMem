@@ -179,6 +179,36 @@ def _occurred(meta: dict[str, Any], default: float) -> float:
     return parsed.timestamp()
 
 
+ORIGINS = ("agent", "model", "import")
+
+
+def _origin(meta: dict[str, Any]) -> str:
+    """Where a memory came from, stored as a column so recall can filter on it in SQL.
+
+    memory_port sets ``origin`` by the path that writes. A record without one was
+    written straight to the store, which is what an agent's own save amounts to.
+    """
+    value = str(meta.get("origin") or "").strip()
+    return value if value in ORIGINS else "agent"
+
+
+def _legacy_origin(kind: str, layer: str, meta: dict[str, Any]) -> str:
+    """The origin of a memory written before origins were recorded, read off what it carries.
+
+    A fact or preference the background model drew from a document or a conversation has
+    ``source=dream``; an imported conversation has ``source=conversation`` and the user's own
+    words ``role=user``. Experiences and team summaries are always a model's output.
+    """
+    source = str(meta.get("source") or "")
+    if source == "dream":
+        return "model"
+    if source == "conversation" or str(meta.get("role") or "") == "user":
+        return "import"
+    if kind == "experience" or (layer == "team" and isinstance(meta.get("people"), list)):
+        return "model"
+    return "agent"
+
+
 def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> MemoryItem:
     rid, scope, profile, session_id, kind, status, content, meta_json, _emb, created_at, _updated, _archived, occurred_at = row[:13]
     try:
@@ -358,6 +388,8 @@ class SQLiteMemoryStore:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
         if "last_recalled_at" not in columns:
             conn.execute("ALTER TABLE memory_v2 ADD COLUMN last_recalled_at REAL")
+        if "origin" not in columns:
+            conn.execute("ALTER TABLE memory_v2 ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
         from linkeemem.device import ensure_devices_table
 
         ensure_devices_table(conn)
@@ -377,6 +409,34 @@ class SQLiteMemoryStore:
                 "UPDATE memory_v2 SET occurred_at=? WHERE id=?",
                 (_occurred(_load_meta(meta_json), created), item_id),
             )
+        # Same arrangement for origins: every write sets one, so after the rows an earlier version
+        # left behind are filled in, this index stays empty and the scan finds nothing.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mem2_origin_empty "
+            "ON memory_v2(id) WHERE origin=''"
+        )
+        unoriginated = conn.execute(
+            "SELECT id, kind, layer, metadata FROM memory_v2 WHERE origin=''"
+        ).fetchall()
+        for item_id, kind, _layer, meta_json in unoriginated:
+            meta = _load_meta(meta_json)
+            # The layer column of a very old row is only filled further down, so read it off the metadata.
+            origin = _legacy_origin(str(kind or ""), _owner(meta)[1], meta)
+            try:
+                raw: Any = json.loads(meta_json) if meta_json else None
+            except (TypeError, ValueError):
+                raw = None  # not JSON: leave the text as it is and only set the column
+            if isinstance(raw, dict):
+                # Also written into the metadata, where recall results and the admin platform read it.
+                raw["origin"] = origin
+                conn.execute(
+                    "UPDATE memory_v2 SET origin=?, metadata=? WHERE id=?",
+                    (origin, json.dumps(raw, ensure_ascii=False), item_id),
+                )
+            else:
+                conn.execute("UPDATE memory_v2 SET origin=? WHERE id=?", (origin, item_id))
+        if unoriginated:
+            _log.info("memory_origin_backfill", extra={"rows": len(unoriginated)})
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mem2_owner "
             "ON memory_v2(profile, person, layer) WHERE status='active'"
@@ -518,7 +578,9 @@ class SQLiteMemoryStore:
 
         item_id = uuid.uuid4().hex
         ts = time.time()
-        meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+        meta = dict(metadata or {})
+        meta["origin"] = _origin(meta)
+        meta_json = json.dumps(meta, ensure_ascii=False)
         person, layer = _owner(metadata or {})
         device_id, device_type = _device_columns(metadata or {})
         occurred = _occurred(metadata or {}, ts)
@@ -530,8 +592,8 @@ class SQLiteMemoryStore:
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
                     "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
-                    "device_id, device_type"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
+                    "device_id, device_type, origin"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -551,6 +613,7 @@ class SQLiteMemoryStore:
                         occurred,
                         device_id,
                         device_type,
+                        _origin(metadata or {}),
                     ),
                 )
 
@@ -610,7 +673,9 @@ class SQLiteMemoryStore:
         ts = time.time()
         payload = []
         for item_id, (content, kind, metadata) in zip(item_ids, rows):
-            meta_json = json.dumps(metadata or {}, ensure_ascii=False)
+            meta = dict(metadata or {})
+            meta["origin"] = _origin(meta)
+            meta_json = json.dumps(meta, ensure_ascii=False)
             person, layer = _owner(metadata or {})
             device_id, device_type = _device_columns(metadata or {})
             payload.append(
@@ -633,6 +698,7 @@ class SQLiteMemoryStore:
                     _occurred(metadata or {}, ts),
                     device_id,
                     device_type,
+                    _origin(metadata or {}),
                 )
             )
 
@@ -643,8 +709,8 @@ class SQLiteMemoryStore:
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
                     "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
-                    "device_id, device_type"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)",
+                    "device_id, device_type, origin"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
                     payload,
                 )
 
@@ -748,12 +814,13 @@ class SQLiteMemoryStore:
         device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
         include_team: bool = False,
+        origins: Sequence[str] | None = None,
         exact: bool = False,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
         Session, profile and global items are ranked together; ``per_scope``
-        optionally caps each scope. ``person`` and ``layer`` filter in SQL.
+        optionally caps each scope. ``person``, ``layer`` and ``origins`` filter in SQL.
         ``member_persons`` and ``include_team`` narrow the result to what one
         reader may see, also in SQL, so that ``top_k`` and the candidate
         lists of both search routes count only memories that will be returned.
@@ -793,6 +860,10 @@ class SQLiteMemoryStore:
         if layer:
             clauses.append("m.layer=?")
             bind.append(layer)
+        wanted_origins = sorted({str(name).strip() for name in (origins or ()) if str(name).strip() in ORIGINS})
+        if wanted_origins:
+            clauses.append(f"m.origin IN ({','.join('?' for _ in wanted_origins)})")
+            bind.extend(wanted_origins)
         if device_id:
             # 兼容历史旧数据：老库里没有 device_id 时曾把设备/客户端名写在 agent 或 person 上。
             clauses.append(

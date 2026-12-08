@@ -305,10 +305,10 @@ class EvolutionService:
         timing = self._default_store.update_dream_timing(stored)
         return {"ok": True, "dream": self.status()["dream"], "timing": timing}
 
-    def note_material(self, *, source: str, content: str) -> bool:
+    def note_material(self, *, source: str, content: str, label: str = "") -> bool:
         if not self.llm.configured:
             return False
-        return self.store.enqueue_material(source=source, content=content)
+        return self.store.enqueue_material(source=source, content=content, label=label)
 
     def start_dreaming(self) -> None:
         if not self.llm.configured or (self._dream_thread is not None and self._dream_thread.is_alive()):
@@ -492,11 +492,12 @@ class EvolutionService:
                 if not content or kind not in _MATERIAL_KINDS:
                     continue
                 # 资料来自团队公共库。抽出来的事实写成团队层，避免 person=shared 的个人记录谁也召不回。
+                # 带上素材编号：以后撤回这份资料抽出的东西，靠它找回，不需要资料正文。
                 recorded: dict[str, Any] = {
                     "content": content[:4000],
                     "kind": kind,
                     "scope": "profile",
-                    "metadata": {"source": "dream", "dreamSource": source},
+                    "metadata": {"source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"])},
                 }
                 if workspace:
                     recorded["person"] = "team"
@@ -509,7 +510,7 @@ class EvolutionService:
                         metadata=dict(recorded["metadata"]),
                     ) else 0
                 else:
-                    self.memory.save_record(**recorded)
+                    self.memory.save_record(**recorded, origin="model")
                     saved += 1
         finally:
             if profile_token is not None:
@@ -980,11 +981,11 @@ class EvolutionService:
         if person:
             record["person"] = person
         try:
-            self.memory.save_record(**record, supersedes=replace)
+            self.memory.save_record(**record, supersedes=replace, origin="model")
         except ValueError:
             if not replace:
                 raise
-            self.memory.save_record(**record)
+            self.memory.save_record(**record, origin="model")
         return True
 
     def _conflicting_preference(self, content: str, *, person: str, layer: str) -> str:
@@ -1111,12 +1112,12 @@ class EvolutionService:
         try:
             # supersedes keeps the old experience readable and refuses to
             # retire one that belongs to another person or layer.
-            saved = self.memory.save_record(**record, supersedes=replace)
+            saved = self.memory.save_record(**record, supersedes=replace, origin="model")
         except ValueError:
             if not replace:
                 raise
             replace = ""
-            saved = self.memory.save_record(**record)
+            saved = self.memory.save_record(**record, origin="model")
         try:
             confidence = float(payload.get("confidence") or 0)
         except (TypeError, ValueError):

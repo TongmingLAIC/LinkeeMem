@@ -196,6 +196,8 @@ class HttpTransport:
             "/admin/experiences/approve",
             "/admin/experiences/update",
             "/admin/experiences/reject",
+            "/admin/materials",
+            "/admin/materials/withdraw",
         }:
             return self._json(404, {"error": "not found"}, origin)
         if not self._admin_ok(headers.get("authorization", "")):
@@ -347,6 +349,28 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, rejected, origin)
+        if route == "/admin/materials" and method == "GET":
+            from linkeemem.admin_data import list_materials
+
+            workspace = self._workspace(query)
+            raw_limit = _query_text(query, "limit") or "200"
+            try:
+                items = list_materials(workspace, int(raw_limit) if raw_limit.isdigit() else 200)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, {"workspace": workspace, "items": items}, origin)
+        if route == "/admin/materials/withdraw" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import withdraw_material
+
+            try:
+                withdrawn = withdraw_material(
+                    str(payload.get("workspace") or ""),
+                    str(payload.get("id") or ""),
+                    bool(payload.get("hard")),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, withdrawn, origin)
         if route == "/admin/memories/update" and method == "POST" and payload is not None:
             from linkeemem.admin_data import update_memory
 

@@ -31,9 +31,11 @@ from linkeemem.evolution.config import load_settings
 from linkeemem.evolution.llm import ChatClient
 from linkeemem.evolution.pipeline import EvolutionService, normalize_messages
 from linkeemem.evolution.store import EvolutionStore
+from linkeemem.engine.core.local_paths import file_name
 from linkeemem.memory_port import (
     MAX_BATCH_ITEMS,
     MAX_TOP_K,
+    ORIGINS,
     DataPlane,
     EnginePlane,
     SharedMemory,
@@ -259,7 +261,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。",
+        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。每条结果带 origin：agent 是智能体写的，model 是模型生成的，import 是导入的对话和用户原话；只想要其中某几种时传 origin。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -279,6 +281,15 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "deviceType": {
                     "type": "string",
                     "description": "可选。按设备类型筛选，如 phone、watch、pc、tablet、speaker、car、server。",
+                },
+                "origin": {
+                    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": (
+                        "可选。只召回某几种来源的记忆，可以给一个值或一组值：agent 是智能体用 memory_save 写的；"
+                        "model 是模型生成的（后台从资料和对话里抽出的偏好和事实、经验、团队汇总）；"
+                        "import 是导入的对话原文和用户原话。不认识的值会被忽略，并在返回的 note 里说明。"
+                        "结果里每条记忆都带 origin。"
+                    ),
                 },
                 "scope_filter": {"type": "array", "items": {"type": "string"}},
             },
@@ -579,7 +590,7 @@ class Server:
             internal = self._internal_tool(name)
             if internal:
                 result = self._forward(internal, arguments)
-                self._queue_material(name, arguments)
+                self._queue_material(name, arguments, result)
                 return _without_server_paths(name, result) if auth is not None else result
             raise ValueError(f"未知工具 {name}")
         finally:
@@ -652,12 +663,13 @@ class Server:
             raise PermissionError("无权修改这条常用语")
 
     @timed("evolution.queue_material")
-    def _queue_material(self, name: str, arguments: dict[str, Any]) -> None:
+    def _queue_material(self, name: str, arguments: dict[str, Any], result: Any = None) -> None:
         text = _material_text(name, arguments)
-        if text:
-            auth = current_auth.get()
-            source = f"ws:{auth.workspace}:{name}" if auth is not None else name
-            self.evolution.note_material(source=source, content=text)
+        if not text or _write_failed(result):
+            return
+        auth = current_auth.get()
+        source = f"ws:{auth.workspace}:{name}" if auth is not None else name
+        self.evolution.note_material(source=source, content=text, label=_material_label(name, arguments))
 
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -784,6 +796,9 @@ class Server:
             if not query:
                 raise ValueError("缺少 query")
             top_k, note = _top_k(arguments, 8)
+            origins, origin_note = _origins(arguments)
+            if origin_note:
+                note = f"{note}；{origin_note}" if note else origin_note
             scope_filter = arguments.get("scope_filter")
             layer = str(arguments.get("layer") or "").strip() or None
             store = current_access.get()
@@ -801,6 +816,7 @@ class Server:
                 person=str(arguments.get("person") or ""),
                 device=str(arguments.get("device") or ""),
                 device_type=str(arguments.get("deviceType") or ""),
+                origins=origins,
                 **allowed,
             )
             hits, has_more = page.hits, page.has_more
@@ -992,6 +1008,31 @@ def _top_k(arguments: dict[str, Any], default: int) -> tuple[int, str]:
     return value, ""
 
 
+def _origins(arguments: dict[str, Any]) -> tuple[list[str], str]:
+    """The origins memory_recall is limited to, and a sentence about it when that is not what the caller sent.
+
+    Nothing about origin fails the call, the same as top_k. One value or a list is read, case is ignored,
+    values that are not origins are dropped, and the caller is told what was dropped.
+    """
+    raw = arguments.get("origin")
+    if raw is None or raw == "":
+        return [], ""
+    values = [raw] if not isinstance(raw, list) else raw
+    kept: list[str] = []
+    dropped: list[str] = []
+    for value in values:
+        text = str(value).strip().lower()
+        if text in ORIGINS:
+            if text not in kept:
+                kept.append(text)
+        else:
+            dropped.append(json.dumps(value, ensure_ascii=False))
+    if not dropped:
+        return kept, ""
+    note = f"origin {'、'.join(dropped)} 不是 agent、model、import 之一，已忽略"
+    return kept, note if kept else f"{note}，本次没有按来源筛选"
+
+
 def _recall_answer(profile: str, hits: list[dict[str, Any]], has_more: bool, top_k: int, note: str) -> dict[str, Any]:
     answer: dict[str, Any] = {
         "profile": profile,
@@ -1024,6 +1065,33 @@ def _material_text(name: str, arguments: dict[str, Any]) -> str:
         triples = arguments.get("triples")
         return json.dumps(triples, ensure_ascii=False) if isinstance(triples, list) else ""
     return ""
+
+
+def _material_label(name: str, arguments: dict[str, Any]) -> str:
+    """这份资料是什么：文档名或表名，管理平台上靠它认出一份素材。本机的绝对路径只留文件名。"""
+    if name == "kb_add_text":
+        return str(file_name(str(arguments.get("source") or "")))[:200]
+    if name == "db_import_records":
+        return str(arguments.get("table") or "")[:200]
+    if name == "graph_upsert_triples":
+        return "triples"
+    return ""
+
+
+def _write_failed(result: Any) -> bool:
+    """回执里一项都没写进去（库满、写入被拒）。这样的正文不拿去抽事实：库里没有这份资料，抽出来的东西没有来源。
+
+    部分写成功的回执不算失败，照旧入队。
+    """
+    if not isinstance(result, dict):
+        return False
+    results = result.get("results")
+    if not isinstance(results, list) or not results:
+        return False
+    return all(
+        isinstance(item, dict) and item.get("status") == "failed" and not item.get("items_written")
+        for item in results
+    )
 
 
 def _without_server_paths(name: str, result: Any) -> Any:

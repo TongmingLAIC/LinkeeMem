@@ -20,6 +20,12 @@ Secret redaction: arg values whose KEY matches a redaction regex
 text are redacted as well because provider and transport errors commonly
 include the rejected request detail.
 
+Request bodies (the text a memory, document, table row or graph triple is
+made of) are not written to the log either: by default a body is recorded as
+its length and hash, so forgetting a memory leaves no copy of it here. Set
+`LINKEE_AUDIT_CONTENT=full` to log bodies verbatim. Paths, ids, kinds and
+other short arguments are logged as before.
+
 Concurrency: writes are serialised via an asyncio.Lock per AuditLogHook
 instance. For multi-process deployments use one process per profile
 (profile is the natural sharding boundary anyway).
@@ -91,6 +97,66 @@ def _redact_text(value: str) -> str:
         value,
     )
     return _RAW_SECRET_RE.sub(_REDACTED, value)
+
+
+# Arguments that carry what a call wrote: the text of a memory, a document, a
+# table's rows, graph triples, a conversation. They are kept as a length and a
+# hash unless LINKEE_AUDIT_CONTENT=full.
+_BODY_KEYS = frozenset(
+    {
+        "content",
+        "text",
+        "items",
+        "records",
+        "triples",
+        "messages",
+        "output",
+        "rows",
+        "chunks",
+        "evidence",
+        "markdown",
+        "body",
+        "documents",
+    }
+)
+# A string this long under any other key is treated as a body as well.
+_BODY_MIN_CHARS = 512
+
+
+def keep_audit_content() -> bool:
+    """True when request bodies should be logged verbatim (LINKEE_AUDIT_CONTENT=full)."""
+    return os.environ.get("LINKEE_AUDIT_CONTENT", "").strip().lower() == "full"
+
+
+def _body_summary(value: Any) -> dict[str, Any]:
+    """Length and hash of a request body, in place of the body itself."""
+    if isinstance(value, str):
+        encoded = value
+    else:
+        try:
+            encoded = _canonical(value)
+        except Exception:
+            encoded = str(value)
+    return {"redacted": True, "chars": len(encoded), "sha256": _short_hash(encoded)}
+
+
+def _without_bodies(value: Any, *, is_body: bool = False) -> Any:
+    """Copy of the arguments where every request body is replaced by its length and hash."""
+    if is_body:
+        return None if value is None else _body_summary(value)
+    if isinstance(value, dict):
+        return {k: _without_bodies(v, is_body=str(k) in _BODY_KEYS) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_bodies(v) for v in value]
+    if isinstance(value, str) and len(value) >= _BODY_MIN_CHARS:
+        return _body_summary(value)
+    return value
+
+
+def _audit_args(args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments as they go into the log: secrets redacted, bodies summarized unless asked for."""
+    redacted = _redact(args)
+    return redacted if keep_audit_content() else _without_bodies(redacted)
 
 
 def _decision_to_record(decision: HookDecision) -> dict[str, Any]:
@@ -176,7 +242,7 @@ class AuditLogHook:
             "session_id": ctx.session_id,
             "profile": ctx.profile,
             "tool": tool_name,
-            "args": _redact(args),
+            "args": _audit_args(args),
             "decision": decision_kind,
             "result": _result_summary(result if error is None else None),
             "error": (

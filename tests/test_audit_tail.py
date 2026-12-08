@@ -1,9 +1,12 @@
-"""审计日志链尾读取：固定窗口取尾、半行残留、窗口不足时回退全扫。"""
+"""审计日志：链尾读取（固定窗口取尾、半行残留、窗口不足时回退全扫），以及请求正文默认不进日志。"""
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +14,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from linkeemem.engine.capabilities.hooks.audit import (
+    _HASH_HEX_LEN,
+    _body_summary,
     _load_tail_hash,
     verify_audit_log,
 )
@@ -96,6 +101,90 @@ class TailLoadTests(unittest.TestCase):
         self.assertIsNone(_load_tail_hash(self.path))
         self.path.write_text("", encoding="utf-8")
         self.assertIsNone(_load_tail_hash(self.path))
+
+
+def logged(hook, args):
+    """Run one call through the hook the way the data plane does and return its audit record."""
+    context = types.SimpleNamespace(trace_id="trace-1", session_id="session-1", profile="shared")
+    asyncio.run(hook.post_tool_use(context, "lk_memory_save", args, {"id": "m1"}, None))
+    lines = [line for line in hook._path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return json.loads(lines[-1])
+
+
+class BodySummaryTests(unittest.TestCase):
+    """请求正文默认不写进审计日志：只记长度和哈希。删掉一条记忆后，这里不留它的正文。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "audit.jsonl"
+        self.hook = fresh_hook(self.path)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_a_body_is_kept_as_its_length_and_hash(self):
+        record = logged(
+            self.hook,
+            {"operation_id": "op-1", "profile": "shared", "content": "我对花生过敏", "kind": "preference"},
+        )
+        self.assertEqual(
+            record["args"]["content"],
+            {"redacted": True, "chars": 6, "sha256": audit_module._short_hash("我对花生过敏")},
+        )
+        # Everything that is not a body is logged as before.
+        self.assertEqual(record["args"]["kind"], "preference")
+        self.assertEqual(record["args"]["operation_id"], "op-1")
+        self.assertNotIn("花生", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(verify_audit_log(self.path), (True, None, 1))
+
+    def test_lists_of_content_are_summarized_as_a_whole(self):
+        text = "发布前必须先在测试环境验证数据库迁移"
+        record = logged(
+            self.hook,
+            {
+                "items": [{"content": text, "kind": "decision"}],
+                "records": [{"table": "os_operations", "row": {"person": "张三"}}],
+                "triples": [{"subject": "张三", "relation": "uses_printer", "object": "HP"}],
+                "messages": [{"role": "user", "content": text}],
+                "output": '{"items":[{"content":"' + text + '"}]}',
+                "table": "os_operations",
+            },
+        )
+        for key in ("items", "records", "triples", "messages", "output"):
+            self.assertEqual(record["args"][key]["redacted"], True, key)
+            self.assertIsInstance(record["args"][key], dict, key)
+        self.assertEqual(record["args"]["items"], _body_summary([{"content": text, "kind": "decision"}]))
+        self.assertEqual(record["args"]["table"], "os_operations")
+        self.assertNotIn("张三", self.path.read_text(encoding="utf-8"))
+
+    def test_a_long_string_under_any_other_key_is_treated_as_a_body(self):
+        long_text = "很长的内容" * 200
+        record = logged(self.hook, {"path": "D:/data/notes/a.md", "note": "短", "comment": long_text})
+        self.assertEqual(record["args"]["path"], "D:/data/notes/a.md")
+        self.assertEqual(record["args"]["note"], "短")
+        self.assertEqual(record["args"]["comment"], _body_summary(long_text))
+
+    def test_full_mode_logs_bodies_but_still_hides_secrets(self):
+        with mock.patch.dict(os.environ, {"LINKEE_AUDIT_CONTENT": "full"}):
+            record = logged(
+                self.hook,
+                {"content": "我对花生过敏", "api_key": "sk-should-not-appear-anywhere", "kind": "preference"},
+            )
+        self.assertEqual(record["args"]["content"], "我对花生过敏")
+        self.assertEqual(record["args"]["api_key"], "[REDACTED]")
+        self.assertNotIn("sk-should-not", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(verify_audit_log(self.path), (True, None, 1))
+
+    def test_an_absent_body_stays_absent_and_the_hash_is_short(self):
+        record = logged(self.hook, {"content": None})
+        self.assertIsNone(record["args"]["content"])
+        self.assertEqual(len(_body_summary("x")["sha256"]), _HASH_HEX_LEN)
+
+    def test_mixed_records_still_form_one_chain(self):
+        append(self.hook, args={"content": "写在前面的记录"})
+        logged(self.hook, {"content": "后来的一条", "kind": "fact"})
+        ok, bad, total = verify_audit_log(self.path)
+        self.assertEqual((ok, bad, total), (True, None, 2))
 
 
 if __name__ == "__main__":

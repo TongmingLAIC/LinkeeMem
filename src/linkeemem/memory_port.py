@@ -23,6 +23,9 @@ current_recall_scope: contextvars.ContextVar[dict[str, Any] | None] = contextvar
 )
 
 KINDS = {"preference", "decision", "workflow", "summary", "skill", "experience", "fact"}
+# 一条记忆是从哪条路写下来的。agent：智能体调用 memory_save 写的；model：模型生成的（后台从资料或对话里抽出的
+# 偏好和事实、经验、团队汇总）；import：导入的对话原文和用户原话。由写入路径决定，不是工具参数。
+ORIGINS = {"agent", "model", "import"}
 SCOPES = {"global", "profile", "session"}
 LAYERS = {"member", "team"}
 MAX_IMPORT_TURNS = 100
@@ -156,13 +159,17 @@ class SharedMemory:
         layer: str = "member",
         supersedes: str = "",
         occurred_at: Any = "",
+        origin: str = "agent",
     ) -> dict[str, Any]:
+        """Write one memory. ``origin`` is which path wrote it (ORIGINS); no tool argument can set it."""
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
         if scope not in SCOPES:
             raise ValueError(f"不支持的 scope：{scope}")
         if layer not in LAYERS:
             raise ValueError(f"不支持的 layer：{layer}")
+        if origin not in ORIGINS:
+            raise ValueError(f"不支持的 origin：{origin}")
         agent = current_agent.get()
         device = current_device.get()
         who, inferred_owner = _resolve_owner(person, device, agent)
@@ -188,12 +195,14 @@ class SharedMemory:
                 if old_id:
                     self._archive(operation_id, old_id)
                 return {"id": duplicate, "deduplicated": True}
+            # origin comes after the caller's metadata on purpose: a caller cannot claim another path wrote this.
             record = {
                 **extra,
                 "source": "linkeemem",
                 "agent": agent,
                 "person": who,
                 "layer": layer,
+                "origin": origin,
             }
             if device is not None:
                 record["device"] = device.to_metadata()
@@ -228,6 +237,7 @@ class SharedMemory:
             "agent": agent,
             "person": who,
             "layer": layer,
+            "origin": origin,
         }
         if device is not None:
             body["device"] = device.to_public()
@@ -252,6 +262,7 @@ class SharedMemory:
         person: str = "",
         layer: str = "member",
         occurred_at: Any = "",
+        origin: str = "agent",
     ) -> dict[str, Any]:
         """Write many memories through one storage operation.
 
@@ -260,7 +271,7 @@ class SharedMemory:
         transaction and one embedding pass. There is no exact-duplicate
         suppression and no supersedes here — callers that care check with
         recall first or update with single saves. Items carry their own
-        kind and metadata; person/layer/occurredAt apply to all of them.
+        kind and metadata; person/layer/origin apply to all of them.
         """
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
@@ -268,6 +279,8 @@ class SharedMemory:
             raise ValueError(f"不支持的 scope：{scope}")
         if layer not in LAYERS:
             raise ValueError(f"不支持的 layer：{layer}")
+        if origin not in ORIGINS:
+            raise ValueError(f"不支持的 origin：{origin}")
         if not isinstance(items, list) or not items:
             raise ValueError("items 不能为空")
         if len(items) > MAX_BATCH_ITEMS:
@@ -293,6 +306,7 @@ class SharedMemory:
                     "agent": agent,
                     "person": who,
                     "layer": layer,
+                    "origin": origin,
                 }
                 if device is not None:
                     record["device"] = device.to_metadata()
@@ -322,6 +336,7 @@ class SharedMemory:
             "profile": self.profile,
             "person": who,
             "layer": layer,
+            "origin": origin,
         }
         if device is not None:
             body["device"] = device.to_public()
@@ -372,6 +387,7 @@ class SharedMemory:
                 "agent": agent,
                 "person": who,
                 "layer": layer,
+                "origin": "import",
                 "sessionKey": key,
                 "turn": index,
             }
@@ -566,6 +582,7 @@ class SharedMemory:
                     "agent": agent,
                     "person": who,
                     "layer": "member",
+                    "origin": "import",
                     "sessionKey": session_key,
                     "role": "user",
                 }
@@ -635,6 +652,7 @@ class SharedMemory:
         device_type: str = "",
         member_persons: list[str] | None = None,
         include_team: bool = False,
+        origins: list[str] | None = None,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -664,6 +682,9 @@ class SharedMemory:
                 arguments["member_persons"] = list(member_persons)
             if include_team:
                 arguments["include_team"] = True
+            if origins:
+                # Also applied in the store, so top_k counts only memories of these origins.
+                arguments["origins"] = list(origins)
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
@@ -725,6 +746,7 @@ class SharedMemory:
                     person="team",
                     layer="team",
                     metadata={"people": [str(name) for name in people if str(name).strip()]},
+                    origin="model",
                 )
             )
         return {"layer": "team", "count": len(saved), "results": saved}
@@ -955,6 +977,7 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "agent": str(metadata.get("agent") or ""),
         "person": str(metadata.get("person") or metadata.get("agent") or ""),
         "layer": str(metadata.get("layer") or "member"),
+        "origin": str(metadata.get("origin") or "agent"),
         "sessionKey": hit["sessionId"],
         "createdAt": _iso(_timestamp(item.get("created_at"))),
         "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
