@@ -295,8 +295,23 @@
     }
   }
 
-  function go(section, filters) {
+  function sectionFromHash() {
+    const section = window.location.hash.slice(1);
+    return SECTIONS.some(([key]) => key === section) ? section : "overview";
+  }
+
+  function restoreSection() {
+    const section = sectionFromHash();
+    if (section === state.section) return;
     state.section = section;
+    closeDrawer();
+    render();
+  }
+
+  function go(section, filters) {
+    state.section = SECTIONS.some(([key]) => key === section) ? section : "overview";
+    const hash = `#${state.section}`;
+    if (window.location.hash !== hash) window.location.hash = hash;
     if (filters) state.filters = { ...state.filters, ...filters };
     closeDrawer();
     render();
@@ -1213,6 +1228,8 @@
 
   /* ---- 启动 ---- */
 
+  state.section = sectionFromHash();
+  window.addEventListener("hashchange", restoreSection);
   try {
     state.token = sessionStorage.getItem(TOKEN_KEY) || "";
   } catch {
