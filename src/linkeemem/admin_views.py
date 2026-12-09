@@ -217,8 +217,59 @@ def shortcuts(server: Any, workspace: str, team_mode: bool) -> dict[str, Any]:
     return {"workspace": workspace, "scope": "team" if team_mode else "shared", "items": items}
 
 
+def _kb_index_counts(storage: Path, backend: str) -> tuple[int, int]:
+    """只读统计现有索引，不创建集合，不加载向量模型。"""
+    if backend == "keyword":
+        with closing(_readonly(storage / "keyword" / "kb_default.sqlite3")) as connection:
+            row = connection.execute("SELECT COUNT(*), COUNT(DISTINCT document) FROM chunks").fetchone()
+    elif backend == "chroma":
+        # Chroma 的元数据在 SQLite；不启动 PersistentClient，避免初始化或迁移数据库。
+        with closing(_readonly(storage / "chroma" / "chroma.sqlite3")) as connection:
+            row = connection.execute("""
+                SELECT COUNT(*), COUNT(DISTINCT source) FROM (
+                    SELECT e.id, COALESCE(
+                        MAX(CASE WHEN m.key='_source' THEN NULLIF(m.string_value, '') END),
+                        MAX(CASE WHEN m.key='source' THEN NULLIF(m.string_value, '') END),
+                        MAX(CASE WHEN m.key='source_file' THEN NULLIF(m.string_value, '') END)
+                    ) AS source
+                    FROM embeddings e
+                    JOIN segments s ON s.id=e.segment_id AND s.scope='METADATA'
+                    JOIN collections c ON c.id=s.collection
+                    JOIN databases d ON d.id=c.database_id
+                    LEFT JOIN embedding_metadata m ON m.id=e.id
+                        AND m.key IN ('source', '_source', 'source_file')
+                    WHERE c.name='kb_default' AND d.name='default_database'
+                        AND d.tenant_id='default_tenant'
+                    GROUP BY e.id
+                )
+            """).fetchone()
+    elif backend == "lancedb":
+        import lancedb
+
+        database = lancedb.connect(storage / "lancedb")
+        try:
+            table = database.open_table("kb_default")
+            sources: set[str] = set()
+            chunks = int(table.count_rows())
+            # 只取来源元数据，分页读取，不把正文或向量载入页面进程。
+            for offset in range(0, chunks, 1000):
+                for item in table.search().select(["metadata"]).offset(offset).limit(1000).to_list():
+                    metadata = item.get("metadata") or {}
+                    if isinstance(metadata, str):
+                        metadata = json.loads(metadata)
+                    source = metadata.get("source") or metadata.get("_source") or metadata.get("source_file")
+                    if source:
+                        sources.add(str(source))
+            return chunks, len(sources)
+        finally:
+            database.close()
+    else:
+        raise ValueError("unsupported index storage")
+    return int(row[0]), int(row[1])
+
+
 def kb(workspace: str) -> dict[str, Any]:
-    """知识库：资料目录里的文件清单，加上索引里的分块数。索引在向量库里时不读分块数。"""
+    """资料清单与现有索引统计；向量提供方和索引存储分别展示。"""
     root = library_root()
     documents = [
         {**item, "path": str(item.get("path") or "").replace("\\", "/")}
@@ -228,13 +279,37 @@ def kb(workspace: str) -> dict[str, Any]:
     document_count = sum(1 for item in documents if item.get("kind") == "docs")
     by_kind: Counter[str] = Counter(str(item.get("kind") or "docs") for item in documents)
     storage = root / "storage" / workspace
-    manifest = _read_json(storage / "keyword_index_manifest.json") or _read_json(storage / "kb_index_manifest.json") or {}
-    provider = str(manifest.get("embedding_provider") or "")
+    keyword_manifest = _read_json(storage / "keyword_index_manifest.json")
+    manifest = keyword_manifest or _read_json(storage / "kb_index_manifest.json") or {}
+    embedding_provider = str(manifest.get("embedding_provider") or "")
+    candidates = [name for name, path in (
+        ("keyword", storage / "keyword" / "kb_default.sqlite3"),
+        ("chroma", storage / "chroma" / "chroma.sqlite3"),
+        ("lancedb", storage / "lancedb" / "kb_default.lance"),
+    ) if path.exists()]
+    backend = ""
+    if embedding_provider == "keyword":
+        backend = "keyword"
+    elif keyword_manifest:
+        # 不把损坏或不认识的清单当成一个可用的关键词索引。
+        backend = "unknown"
+    else:
+        configured = os.environ.get("LINKEE__KB__VECTOR_STORE", "").strip()
+        if configured and (candidates or manifest):
+            backend = configured
+        elif len(candidates) == 1:
+            backend = candidates[0]
+        elif candidates or manifest:
+            backend = "unknown"
     result: dict[str, Any] = {
         "workspace": workspace,
         "available": True,
         "reason": "",
-        "provider": provider,
+        "provider": backend,
+        "embeddingProvider": embedding_provider,
+        "embeddingModel": str(manifest.get("embedding_model") or ""),
+        "indexStatus": "missing",
+        "statisticsAvailable": True,
         "documentCount": document_count,
         "fileCount": len(documents),
         "byKind": dict(by_kind.most_common()),
@@ -242,16 +317,16 @@ def kb(workspace: str) -> dict[str, Any]:
         "chunks": 0,
         "indexedDocuments": 0,
     }
-    if provider and provider != "keyword":
-        # 向量库（Chroma、LanceDB）要起各自的客户端才能数，这里不碰它。
-        result.update(available=False, chunks=None, indexedDocuments=None, reason=f"索引在向量库（{provider}）里，页面暂不读取分块数量")
-        return result
-    database = storage / "keyword" / "kb_default.sqlite3"
-    if database.exists():
-        result["provider"] = "keyword"
-        with closing(_readonly(database)) as connection:
-            chunks, indexed = connection.execute("SELECT COUNT(*), COUNT(DISTINCT document) FROM chunks").fetchone()
-        result.update(chunks=int(chunks), indexedDocuments=int(indexed))
+    if backend or manifest:
+        try:
+            if backend not in candidates:
+                raise ValueError("index storage unavailable")
+            chunks, indexed = _kb_index_counts(storage, backend)
+            result.update(chunks=chunks, indexedDocuments=indexed, indexStatus="ready" if chunks else "empty")
+        except Exception:
+            # 统计失败不等于没有索引；也不把异常里的本地路径或配置返回给页面。
+            result.update(available=False, statisticsAvailable=False, chunks=None, indexedDocuments=None,
+                          indexStatus="unknown", reason=f"暂无法统计 {backend or '未知类型'} 索引；请检查存储是否可读及对应依赖是否可用")
     elif not documents:
         result["reason"] = "还没有导入过文档"
     return result
