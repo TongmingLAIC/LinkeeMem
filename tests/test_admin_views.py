@@ -361,7 +361,9 @@ class ViewTests(unittest.TestCase):
             )
             knowledge = get(transport, "/admin/kb?workspace=alpha")[1]
             self.assertEqual((knowledge["available"], knowledge["chunks"], knowledge["documentCount"]), (False, None, 2))
-            self.assertIn("chroma", knowledge["reason"])
+            self.assertEqual(knowledge["indexStatus"], "unknown")
+            self.assertEqual(knowledge["embeddingProvider"], "chroma")
+            self.assertIn("暂无法统计", knowledge["reason"])
             # 别的维度照常。
             self.assertEqual(get(transport, "/admin/graph?workspace=alpha")[1]["nodes"], 3)
         with library(LINKEE__DB__DSN="mysql://db.example/x") as (_root, server):

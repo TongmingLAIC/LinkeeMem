@@ -29,7 +29,6 @@
     phone: "手机", watch: "手表", pc: "电脑", tablet: "平板",
     speaker: "音箱", car: "车机", server: "服务端", unknown: "设备",
   };
-  const PROVIDERS = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
   const SCOPES = { profile: "本库", global: "所有库", session: "会话" };
   const DREAM_FIELDS = [
     ["idleSeconds", "空闲多少秒后开始", 0],
@@ -680,12 +679,25 @@
   function viewKb(view, ticket) {
     load(view, ticket, [api(library("/admin/kb"))], (data) => {
       const KIND_LABEL = { docs: "资料", chunks: "分块", triplets: "三元组", tables: "数据", images: "图片" };
+      const searchState = tile("检索状态",
+        ({ ready: "已建立索引", empty: "索引为空", missing: "尚未建立索引", unknown: "状态待确认" })[data.indexStatus] || "状态待确认",
+        data.indexStatus === "ready" && data.chunks !== null && data.indexedDocuments !== null
+          ? `${data.indexedDocuments} 份文档 · ${data.chunks} 个分块可供检索`
+          : ({ empty: "暂无可检索分块", missing: "导入文档后建立索引", unknown: "暂无法确认检索状态" })[data.indexStatus]);
+      searchState.append(h("details", { class: "kb-index-details" },
+        h("summary", { text: "技术详情" }),
+        h("dl", {},
+          h("dt", { text: "检索方式" }), h("dd", { text: data.provider === "keyword" ? "关键词检索" : ["chroma", "lancedb"].includes(data.provider) ? "向量检索" : "未知" }),
+          h("dt", { text: "索引存储" }), h("dd", { text: ({ keyword: "关键词索引", chroma: "Chroma", lancedb: "LanceDB" })[data.provider] || "未知" }),
+          data.embeddingProvider && data.embeddingProvider !== "keyword"
+            ? [h("dt", { text: "向量接口" }), h("dd", { text: data.embeddingProvider === "openai" ? "OpenAI 兼容接口" : data.embeddingProvider })] : null,
+          data.embeddingModel ? [h("dt", { text: "向量模型" }), h("dd", { text: data.embeddingModel })] : null)));
       return [
         head("知识库", "放进这个库的文档，以及索引里的分块。"),
         h("div", { class: "tiles" },
           tile("文档", data.documentCount, data.fileCount > data.documentCount ? `另有 ${data.fileCount - data.documentCount} 个分块和证据文件` : "资料目录里的文件"),
-          tile("分块", data.chunks === null ? "—" : data.chunks, data.chunks === null ? "暂不读取" : `来自 ${data.indexedDocuments} 份文档`),
-          tile("索引", PROVIDERS[data.provider] || "未建索引")),
+          tile("分块", data.chunks === null ? "—" : data.chunks, data.chunks === null ? "暂无法统计" : `来自 ${data.indexedDocuments} 份文档`),
+          searchState),
         !data.available ? notice(data.reason, "warn") : data.reason ? h("p", { class: "note", text: data.reason }) : null,
         data.documents.length
           ? h("section", { class: "panel" }, panelHead("文件", "路径相对这个库的资料目录"),
