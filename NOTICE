@@ -1,3 +1,9 @@
 src/linkeemem/engine/ 中的存储实现包含来自 DataMind 2.1.0 的代码（https://github.com/OpenDCAI/DataMind）。
 该部分以 Apache License 2.0 授权，许可证全文见 src/linkeemem/engine/LICENSE。
 版权归原作者所有。
+
+src/linkeemem/benchmark/_vendor/longmemeval.py contains the
+get_anscheck_prompt function from LongMemEval (https://github.com/xiaowu0162/LongMemEval).
+Copyright (c) 2024 Di Wu. Licensed under the MIT License; see the adjacent
+LICENSE.txt and SOURCE.json for the license and pinned source revision.
+Local changes are limited to removing trailing whitespace and a terminal blank line.
