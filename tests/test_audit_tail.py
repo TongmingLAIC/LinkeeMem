@@ -186,6 +186,71 @@ class BodySummaryTests(unittest.TestCase):
         ok, bad, total = verify_audit_log(self.path)
         self.assertEqual((ok, bad, total), (True, None, 2))
 
+    def test_the_text_a_memory_is_looked_up_by_is_not_logged(self):
+        # Before it writes, the server recalls the same text with exact to see whether it exists already.
+        # That query is the memory itself, so it is kept as a length and a hash like any other body.
+        lookup = logged(self.hook, {"operation_id": "op-1", "query": "我对花生过敏", "exact": True, "top_k": 20})
+        self.assertEqual(lookup["args"]["query"], _body_summary("我对花生过敏"))
+        self.assertEqual((lookup["args"]["top_k"], lookup["args"]["exact"]), (20, True))
+        # A question someone asked on purpose is not a stored memory and is logged as it was asked.
+        asked = logged(self.hook, {"operation_id": "op-1", "query": "用户对什么过敏", "top_k": 8})
+        self.assertEqual(asked["args"]["query"], "用户对什么过敏")
+        self.assertNotIn("花生过敏", self.path.read_text(encoding="utf-8"))
+
+    def test_a_long_string_in_the_callers_metadata_is_treated_as_a_body(self):
+        note = "这是调用方放进 metadata 的一段很长的备注，不算短字段。" * 4
+        record = logged(
+            self.hook,
+            {"content": "对花生过敏", "metadata": {"person": "张三", "layer": "member", "origin": "agent", "note": note}},
+        )
+        metadata = record["args"]["metadata"]
+        self.assertEqual({key: metadata[key] for key in ("person", "layer", "origin")},
+                         {"person": "张三", "layer": "member", "origin": "agent"})
+        self.assertEqual(metadata["note"], _body_summary(note))
+        self.assertNotIn("很长的备注", self.path.read_text(encoding="utf-8"))
+
+
+class AuditOfRealWritesTests(unittest.TestCase):
+    """在真实库上把几条写入路径走一遍，再拿整份日志找正文。
+
+    每条写入在库里都还有别的调用跟着，查重的那次内部召回带着记忆全文。单看 memory_save 那一行
+    看不出问题，所以这里查的是整份日志里有没有留下这段文字。
+    """
+
+    def test_no_copy_of_a_memory_stays_in_the_log_after_writing_it(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_device_awareness import isolated_env, make_server
+
+        saved, replacement, turn = "我对花生过敏，外出吃饭要先问店家", "后来查明我对花生不过敏", "下周三记得去买花生酱"
+        with isolated_env() as root:
+            server = make_server(root)
+            try:
+                first = server.call_tool("memory_save", {"content": saved, "kind": "preference"}, caller="WorkBuddy")
+                # The same line again, a replacement, and an import: each one checks for a duplicate first.
+                server.call_tool("memory_save", {"content": saved, "kind": "preference"}, caller="WorkBuddy")
+                server.call_tool(
+                    "memory_save", {"content": replacement, "kind": "preference", "supersedes": first["id"]}, caller="WorkBuddy"
+                )
+                server.call_tool(
+                    "memory_import_conversation",
+                    {"sessionKey": "s1", "person": "张三", "messages": [{"role": "user", "content": turn}]},
+                    caller="WorkBuddy",
+                )
+                server.call_tool("memory_recall", {"query": "花生"}, caller="WorkBuddy")
+            finally:
+                server.evolution.close()
+            log_path = root / "memory" / "storage" / "shared" / "audit.jsonl"
+            log = log_path.read_text(encoding="utf-8")
+            self.assertEqual(verify_audit_log(log_path)[:2], (True, None))
+        for text in ("花生过敏", "不过敏", "花生酱"):
+            self.assertNotIn(text, log, text)
+        records = [json.loads(line) for line in log.splitlines() if line.strip()]
+        lookups = [record for record in records if record["tool"] == "memory_recall" and record["args"].get("exact")]
+        self.assertTrue(lookups)
+        self.assertEqual(lookups[0]["args"]["query"], _body_summary(saved))
+        asked = [record for record in records if record["tool"] == "memory_recall" and not record["args"].get("exact")]
+        self.assertEqual([record["args"]["query"] for record in asked], ["花生"])
+
 
 if __name__ == "__main__":
     unittest.main()

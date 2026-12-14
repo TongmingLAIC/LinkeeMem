@@ -325,7 +325,7 @@ uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.j
 - `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
 - `restore` 和 `reset` 前先停掉智能体或 HTTP 服务。`backup` 可以在服务运行时做，数据库用 SQLite 在线备份。
 - 备份目录默认是 `data/backups`，可用 `LINKEE_BACKUP_DIR` 改。
-- 审计日志在 `storage/<库名>/audit.jsonl`，每次工具调用追加一行，记下会话、时间、工具、参数和结果。默认不记正文：`content`、`text`、`items` 这类字段只记长度和哈希，其他字符串达到 512 字的也一样；路径、id、类别照旧记。这样删掉一条记忆后，日志里不留它的副本。设 `LINKEE_AUDIT_CONTENT=full` 恢复记录正文，只影响之后的记录。
+- 审计日志在 `storage/<库名>/audit.jsonl`，每次工具调用追加一行，记下会话、时间、工具、参数和结果。默认不记正文：`content`、`text`、`items` 这类字段只记长度和哈希，其他字符串达到 512 字的也一样，`metadata` 里的字符串达到 64 字的也一样；路径、id、类别照旧记。写入前服务会按记忆全文做一次查重，那次内部召回的 `query` 就是记忆本身，同样只记长度和哈希。这样删掉一条记忆后，日志里不留它的副本。设 `LINKEE_AUDIT_CONTENT=full` 恢复记录正文，只影响之后的记录。
 
 把项目交给别人时，打包整个目录，不要带 `.venv/`、`data/` 和 `.env`：`.env` 里有模型密钥和令牌，`data/` 里有记忆。对方按[快速开始](#quick-start)在自己的机器上安装和配置。
 

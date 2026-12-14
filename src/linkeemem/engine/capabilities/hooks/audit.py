@@ -24,7 +24,10 @@ Request bodies (the text a memory, document, table row or graph triple is
 made of) are not written to the log either: by default a body is recorded as
 its length and hash, so forgetting a memory leaves no copy of it here. Set
 `LINKEE_AUDIT_CONTENT=full` to log bodies verbatim. Paths, ids, kinds and
-other short arguments are logged as before.
+other short arguments are logged as before. Two more count as bodies: the
+query of an exact lookup, which is how the server checks whether a memory
+already exists and so carries the memory's whole text, and a string of 64
+characters or more inside `metadata`.
 
 Concurrency: writes are serialised via an asyncio.Lock per AuditLogHook
 instance. For multi-process deployments use one process per profile
@@ -121,6 +124,9 @@ _BODY_KEYS = frozenset(
 )
 # A string this long under any other key is treated as a body as well.
 _BODY_MIN_CHARS = 512
+# What the server itself puts in a memory's metadata is names, ids and flags, all short. A caller
+# can put anything there, so a string in metadata counts as a body from this length on.
+_METADATA_MIN_CHARS = 64
 
 
 def keep_audit_content() -> bool:
@@ -140,15 +146,27 @@ def _body_summary(value: Any) -> dict[str, Any]:
     return {"redacted": True, "chars": len(encoded), "sha256": _short_hash(encoded)}
 
 
-def _without_bodies(value: Any, *, is_body: bool = False) -> Any:
+def _without_bodies(
+    value: Any, *, is_body: bool = False, min_chars: int = _BODY_MIN_CHARS
+) -> Any:
     """Copy of the arguments where every request body is replaced by its length and hash."""
     if is_body:
         return None if value is None else _body_summary(value)
     if isinstance(value, dict):
-        return {k: _without_bodies(v, is_body=str(k) in _BODY_KEYS) for k, v in value.items()}
+        # Before it writes a memory the server looks the same text up to see whether it already
+        # exists (memory_recall with exact). That query is the memory, not a question someone asked.
+        exact_lookup = bool(value.get("exact"))
+        return {
+            k: _without_bodies(
+                v,
+                is_body=str(k) in _BODY_KEYS or (exact_lookup and k == "query"),
+                min_chars=_METADATA_MIN_CHARS if str(k) == "metadata" else min_chars,
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
-        return [_without_bodies(v) for v in value]
-    if isinstance(value, str) and len(value) >= _BODY_MIN_CHARS:
+        return [_without_bodies(v, min_chars=min_chars) for v in value]
+    if isinstance(value, str) and len(value) >= min_chars:
         return _body_summary(value)
     return value
 
