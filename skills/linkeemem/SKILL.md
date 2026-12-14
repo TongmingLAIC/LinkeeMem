@@ -1,6 +1,6 @@
 ---
 name: linkeemem
-description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeemem-enterprise MCP）共享记忆。回答依赖历史信息时按内容召回，保存长期事实、偏好和决定，沉淀待评测经验。按内容选择个人域或企业工作空间，并按当前身份处理成员记忆、团队汇总和企业经验审批。
+description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeemem-enterprise MCP）共享记忆。对话开始时用 memory_brief 取回最近的偏好和决定，回答依赖历史信息时按内容召回，保存长期事实、偏好和决定，沉淀待评测经验。按内容选择个人域或企业工作空间，并按当前身份处理成员记忆、团队汇总和企业经验审批。
 ---
 
 # LinkeeMem
@@ -26,9 +26,9 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 | 角色 | 默认能力 |
 | --- | --- |
-| `member` | 召回团队汇总和自己的原始记忆。读取其他成员的原始记忆需要单独授权。`memory_save` 和 `memory_import_conversation` 写入本人 `member` 层。 |
+| `member` | 召回团队汇总和自己的原始记忆，也可以用 `memory_brief` 取最近的偏好和决定。读取其他成员的原始记忆需要单独授权。`memory_save` 和 `memory_import_conversation` 写入本人 `member` 层。 |
 | `admin` | 可召回当前工作空间的全部记忆，执行团队汇总。还可以管理本团队的资料：查看、回滚和保护工作区版本，调整保留策略和清理（`workspace_history`、`workspace_rollback`、`workspace_protect`、`workspace_retention`、`workspace_gc`、`workspace_migrate`），查看和冻结构建（`build_status`、`build_freeze`、`build_verify`），直接写技能库（`skill_upsert`）。日常原始记录仍写入本人 `member` 层。 |
-| `team_bot` | 记忆召回限团队层。默认可使用获准的文档、表格和图谱查询工具。 |
+| `team_bot` | 记忆召回和 `memory_brief` 限团队层。默认可使用获准的文档、表格和图谱查询工具。 |
 | `ingestor` | 默认有写入和导入工具，包含 `evolution_ingest`。默认缺少召回和经验续跑工具。 |
 
 企业成员写入原始记忆时可省略 `person` 和 `layer`，服务端按令牌身份写入 `member` 层。`memory_get` 默认只给 `member` 和 `admin`，`team_bot` 和 `ingestor` 没有，按 ID 查看前先确认工具可用。
@@ -39,6 +39,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 检索：
 
+- 对话开始、需要知道这位用户有什么长期有效的偏好和决定：先在同一连接调一次 `memory_brief`。它不需要查询词，按时间从新到旧列出，只含当前身份有权看的。默认不列模型从资料里抽出的内容，也不列待评测的经验。一段对话里调一次就够，后面要查某件具体的事再用 `memory_recall`。
 - 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
 - 记忆条目和经验：`memory_recall`。
 - 文档：`kb_search`。
@@ -72,6 +73,16 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 召回结果按相关度排序，相关度相同时事件较新的在前。每条带 `createdAt`（写入时间）和 `occurredAt`（事件发生时间），都是 UTC。回答「什么时候」用 `occurredAt`。两条内容矛盾时，以 `occurredAt` 较新的为准。
 
 召回只返回相关的记录，可能为空。服务未配置向量时只认字面，换了说法可能找不到。为空时换用记忆里可能出现的原词（人名、项目名、关键名词）再查一次，不要因为一次为空就断定没有记录。
+
+每条结果带 `origin`：`agent` 是智能体用 `memory_save` 写的，`model` 是模型生成的（后台从资料和对话里抽出的偏好和事实、经验、团队汇总），`import` 是导入的对话原文和用户原话。模型生成的内容没有人确认过，引用前多看一眼。只想要其中某几种时传 `origin`，可以给一个值或一组值。
+
+取最近的偏好和决定：
+
+```json
+{ "limit": 20 }
+```
+
+`memory_brief` 默认列 `preference` 和 `decision` 两类，需要时用 `kinds` 换。每条内容超过 160 字的会截断，并带 `truncated: true`，全文用 `memory_get` 按 ID 取。`hasMore` 为 true 说明还有更早的没有列出。
 
 个人版写入时带上 `person`。省略 `layer` 时写入 `member` 层。下方写入示例适用于个人版，企业原始记录按上文的令牌规则填写。
 
@@ -134,7 +145,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 要立刻生成时，在当前连接有权限的情况下调用 `evolution_run`。服务已配置 `LINKEE_LLM_*` 时，由服务完成模型步骤。若返回 `needsModel` 但当前身份缺少 `evolution_continue`（例如 `ingestor`），把 `sessionKey` 和提交人的名字交给团队管理员，或已获授权阅读这位成员记忆的成员：对方用同一个 `sessionKey` 调用 `evolution_continue`，并填 `person` 为提交人的名字，生成的经验记在提交人名下。
 
-企业经验评测后，由有权限的人员在 LinkeeMemAdmin 管理平台审批。审批通过后，经验进入 `team` 层。MCP 中的 `evolution_*` 负责生成，`memory_rollup*` 负责团队汇总。
+企业经验评测后，由有权限的人员在 LinkeeMemAdmin 管理平台审批。审批通过后，经验进入 `team` 层，并写进团队的技能库，用 `skill_search` 能找到；平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。MCP 中的 `evolution_*` 负责生成，`memory_rollup*` 负责团队汇总。
 
 ## 不要做的事
 

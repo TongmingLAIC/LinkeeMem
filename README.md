@@ -71,7 +71,7 @@ All five parts live in the same `data/memory` directory. The default profile is 
 
 | Content | Write | Search | Location |
 | --- | --- | --- | --- |
-| Memory entries: facts, preferences, decisions, workflows, summaries | `memory_save`, `memory_save_batch` | `memory_recall` | `storage/shared/memory.db` |
+| Memory entries: facts, preferences, decisions, workflows, summaries | `memory_save`, `memory_save_batch` | `memory_recall`; `memory_brief` for the latest preferences and decisions | `storage/shared/memory.db` |
 | Experiences: a SKILL.md with `status=pending` | Written after `evolution_ingest` or `evolution_run` | `memory_recall` with `kind` `experience` | Same file |
 | Documents | `kb_add_text`; `kb_add_file`, `kb_add_path` (local stdio only) | `kb_search` | `storage/shared/chroma` |
 | Tables | `db_import_records`, `db_import_path` | `db_list_tables`, `db_describe_table`, `db_query_sql` | `storage/shared/demo.db` |
@@ -81,7 +81,7 @@ Tools are grouped by prefix:
 
 | Prefix | Purpose |
 | --- | --- |
-| `memory_*` | Memory entries and experiences: save, batch save, import conversations, read, recall, replace, forget, and roll several people's memories up into team memory |
+| `memory_*` | Memory entries and experiences: save, batch save, import conversations, read, recall, list the latest preferences and decisions, replace, forget, and roll several people's memories up into team memory |
 | `evolution_*`, `dream_*`, `shortcut_*` | Experience settling: submit a conversation, generate immediately, hand the prompt back to the agent's own model, check status; settling schedule; shortcuts |
 | `kb_*` | Write, search and manage documents |
 | `db_*` | Import, query and delete tables |
@@ -92,7 +92,7 @@ Tools are grouped by prefix:
 A few conventions:
 
 - `kind` of `memory_save` can be `fact`, `preference`, `decision`, `workflow`, `summary`, `experience` or `skill`. To roll several people's records up into team memory, call `memory_rollup` and then `memory_rollup_commit`; the result is written with `layer=team`.
-- By default an experience is generated after the same task (the same `sessionKey`) has been handed to `evolution_ingest` once and the service has been idle for 60 seconds; each call counts as one round, and `dream_configure` can raise the number of rounds to accumulate (the change survives a restart). With background settling switched off, `evolution_ingest` only stores the raw turns and says so. Without a configured model, `evolution_ingest` returns `needsModel` and a `prompt`; the agent answers with its own model and hands the result back through `evolution_continue`. Call `evolution_run` to generate immediately; it settles the turns queued so far together with the new ones. Until it passes evaluation, an experience is not yet a skill that can be used directly.
+- By default an experience is generated after the same task (the same `sessionKey`) has been handed to `evolution_ingest` once and the service has been idle for 60 seconds; each call counts as one round, and `dream_configure` can raise the number of rounds to accumulate (the change survives a restart). With background settling switched off, `evolution_ingest` only stores the raw turns and says so. Without a configured model, `evolution_ingest` returns `needsModel` and a `prompt`; the agent answers with its own model and hands the result back through `evolution_continue`. Call `evolution_run` to generate immediately; it settles the turns queued so far together with the new ones. Until it passes evaluation, an experience is not yet a skill that can be used directly. Once it passes, it moves to the team layer and is written into the team's skill library, where `skill_search` finds it; the admin platform can skip that step. When the author revises an approved experience, the old version is archived and its skill withdrawn, and the new version is evaluated again.
 - Shortcuts are managed with `shortcut_list`, `shortcut_create`, `shortcut_update` and `shortcut_delete`, and stored separately in `data/evolution/evolution.sqlite`.
 - Model errors never block reading or writing memory; only experiences and facts are temporarily not generated. Timeouts, rate limits and server errors go back into the queue for up to 3 retries; `lastModelError` in `evolution_status` records the time and reason of the latest failure.
 
@@ -216,6 +216,12 @@ The names a client gives the two connections stay the client's decision, and too
 
 Memory can be read and written without any model or embedding configuration. For vector recall see [Recall](#recall).
 
+### Tool list profile
+
+The model reads the tool list on every turn. The default is the `full` profile: every tool with its full description. When a conversation mostly reads and writes memory and has no use for documents, tables or the graph, set `LINKEE_TOOL_PROFILE=compact`: the list then carries 14 everyday tools, each described in one line. The tools left out can still be called by name, with the same input schema and the same role permissions.
+
+The handshake instructions are a piece of text handed to the client at handshake, which clients usually put into the system prompt. With `LINKEE_BRIEF_IN_INSTRUCTIONS=1` the end of that text carries the latest 10 preferences and decisions, only those the caller may see. They are then in the system prompt on every turn: if something that should not be obeyed slips into memory, it affects every later answer, far more than with recall on demand, so this is off by default. Without it the agent calls `memory_brief` once at the start of a conversation, as `SKILL.md` says, and gets the same content at the cost of one more call. Restart the service after changing either setting.
+
 <a id="recall"></a>
 
 ## Recall
@@ -230,6 +236,8 @@ A few conventions:
 
 - **Count**: at most `top_k` memories are returned (default 8, range 1 to 100). `hasMore: true` means more matches exist. `top_k` never fails the call: out-of-range values are brought to the boundary, non-numbers fall back to the default, and a correction is explained in the `note` of the result.
 - **Filters**: `person` and `layer` are applied in the database first; both routes search only the filtered memories. `person` takes effect together with `layer=member`.
+- **Origin**: every result carries an `origin`. `agent` means an agent wrote it with `memory_save`; `model` means a model produced it, including the preferences and facts the background process draws from documents and conversations, experiences, and team summaries; `import` means an imported conversation turn or the user's own words. The server fills it in from the path that wrote the memory; no tool argument can change it, and `memory_get` returns it too. Pass `origin` to keep only some of them, one value or a list; it is applied in the database first as well. Values that are not origins are dropped and mentioned in the `note`; the call does not fail. Memories written before the upgrade get their origin filled in from what they already carry the first time the existing store is opened.
+- **Latest preferences and decisions**: `memory_brief` needs no query. It lists memories newest first, within the same range the caller can see with `memory_recall`. By default it returns the `preference` and `decision` kinds, at most 20, with `limit` going up to 50; only `origin` `agent` and `import` are listed, and of experiences only the approved ones. Use `kinds` and `origin` for others. Each entry shows at most 160 characters; a longer one is cut and marked `truncated: true`, and `memory_get` returns the full text. One answer shows at most 4000 characters, and `hasMore` is `true` when older ones were left out.
 - **Per-person access**: with team tokens enabled, what each person may see (team memories, their own, and those shared with them) is also filtered in the database first. What others write later does not push a person's own memories out of the results.
 - **Time**: results carry two times, both UTC. `createdAt` is when the memory was written; `occurredAt` is when the event happened. `memory_save` takes `occurredAt` (ISO 8601; without a time zone it is read as UTC), and falls back to the write time when it is not given. When contents conflict, the one with the newer `occurredAt` wins. Answer "when" questions by `occurredAt`.
 - **Replace**: when `memory_save` is given the id of an older memory in `supersedes`, the new memory is written and the old one is marked replaced, no longer recalled but still readable with `memory_get`. Only an active memory of the same `person` and `layer` can be replaced; otherwise the call is refused and nothing is written.
@@ -291,9 +299,14 @@ This single token is the normal MCP access, for local stdio and cloud HTTP alike
 
 `/admin` also carries a set of read-only summary endpoints, present in both modes and used by the built-in page and by the admin platform: `overview`, `memories`, `memory`, `shortcuts`, `kb`, `db`, `graph`, `skills`, `evolution`, `libraries` and `dream`. They read each library's files on disk directly, bypass the MCP tools and write nothing.
 
+Two groups of write endpoints under `/admin` exist in team mode only, accept the admin token only, and are what the admin platform uses:
+
+- **Experiences**: `/admin/experiences/approve` approves a pending experience. The optional `publishSkill` in the body defaults to `true`, which also writes the experience into the team's skill library; the returned `skill` is the skill name or the reason it was not written, and a failure there does not undo the approval. Revising and rejecting use `/admin/experiences/update` and `/admin/experiences/reject`.
+- **Sedimentation materials**: `GET /admin/materials?workspace=<team>` lists the documents and tables handed to the background process, with how many memories each produced. `POST /admin/materials/withdraw` withdraws one; the body is `workspace` and `id`, with an optional `hard`. The memories the material produced are archived by default, deleted for good when `hard` is `true`; a material still waiting in the queue is dropped.
+
 The cloud HTTP entry does not offer the tools that read server paths; calling one is rejected with a hint to import the text instead. These 15 tools are in the list on local stdio and absent on cloud HTTP: `kb_add_file`, `kb_add_path`, `kb_delete_file`, `raw_file_read`, `db_import_path`, `db_update_path`, `db_delete_path`, `build_start`, `build_export`, `graph_replace_source`, `graph_forget_source`, `graph_build_lineage`, `workspace_inspect`, `workspace_prepare`, `workspace_publish`. Write file contents with the text tools instead, for example `kb_add_text`, `db_import_records`, `graph_upsert_triples`.
 
-When these tools upload a file from your machine, its absolute path stays in the upload records: the ledger, the receipts, the audit log, and the source file of every row and every indexed chunk, which is how updates and deletes find the file again. The path does not enter sedimentation, and `kb_search` results carry only the in-library relative path or the file name. Graph queries (`graph_neighbors`, `graph_traverse`) follow the same rule: a source file appears by its file name, and the evidence copy the engine keeps for a relation is not located for the caller. The copies and the internal records stay in the data directory, so updates and retractions work as before.
+When these tools upload a file from your machine, its absolute path stays in the upload records: the ledger, the receipts, the audit log, and the source file of every row and every indexed chunk, which is how updates and deletes find the file again. The path does not enter sedimentation, and `kb_search` results carry only the in-library relative path or the file name. Graph queries (`graph_neighbors`, `graph_traverse`) follow the same rule: a source file appears by its file name, and the evidence copy the engine keeps for a relation is not located for the caller. The copies and the internal records stay in the data directory, so updates and retractions work as before. The audit log does not store bodies by default either; see [Operations](#operations).
 
 <a id="operations"></a>
 
@@ -312,6 +325,7 @@ uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.j
 - `restore` and `reset` back up the current data first, so `restore` can undo them; without `--yes` they do nothing.
 - Stop agents or the HTTP service before `restore` or `reset`. `backup` can run while the service is up; databases are copied with SQLite's online backup.
 - The default backup directory is `data/backups`; `LINKEE_BACKUP_DIR` changes it.
+- The audit log is `storage/<profile>/audit.jsonl`, one line per tool call with the session, time, tool, arguments and outcome. By default it does not store bodies: fields such as `content`, `text` and `items` are recorded as a length and a hash, and so is any other string of 512 characters or more; paths, ids and kinds are logged as before. Forgetting a memory therefore leaves no copy of it in the log. Set `LINKEE_AUDIT_CONTENT=full` to log bodies again; it applies to later records only.
 
 When handing the project to someone else, package the whole directory without `.venv/`, `data/` and `.env`: `.env` holds model keys and tokens, `data/` holds the memories. The recipient follows [Quick start](#quick-start) on their own machine.
 

@@ -71,7 +71,7 @@
 
 | 内容 | 写入 | 检索 | 位置 |
 | --- | --- | --- | --- |
-| 记忆条目：事实、偏好、决定、流程、摘要 | `memory_save`、`memory_save_batch` | `memory_recall` | `storage/shared/memory.db` |
+| 记忆条目：事实、偏好、决定、流程、摘要 | `memory_save`、`memory_save_batch` | `memory_recall`；最近的偏好和决定用 `memory_brief` | `storage/shared/memory.db` |
 | 经验：技能形式的 SKILL.md，`status=pending` | `evolution_ingest` 或 `evolution_run` 生成后写入 | `memory_recall`，`kind` 为 `experience` | 同上 |
 | 文档 | `kb_add_text`；`kb_add_file`、`kb_add_path`（仅本地 stdio） | `kb_search` | `storage/shared/chroma` |
 | 表格 | `db_import_records`、`db_import_path` | `db_list_tables`、`db_describe_table`、`db_query_sql` | `storage/shared/demo.db` |
@@ -81,7 +81,7 @@
 
 | 前缀 | 作用 |
 | --- | --- |
-| `memory_*` | 记忆条目和经验：写入、批量写入、导入对话、读取、召回、替换、遗忘，以及把多人的记忆收成团队记忆 |
+| `memory_*` | 记忆条目和经验：写入、批量写入、导入对话、读取、召回、取最近的偏好和决定、替换、遗忘，以及把多人的记忆收成团队记忆 |
 | `evolution_*`、`dream_*`、`shortcut_*` | 经验沉淀：提交对话、立即生成、把提示词交回智能体的模型作答、查看状态；沉淀时机；常用语 |
 | `kb_*` | 文档的写入、检索和管理 |
 | `db_*` | 表格的导入、查询和删除 |
@@ -92,7 +92,7 @@
 几个约定：
 
 - `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
-- 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。
+- 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。
 - 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理，单独存在 `data/evolution/evolution.sqlite`。
 - 模型出错时记忆的读写不受影响，只是经验和事实暂时生成不了。超时、限流和服务端错误会放回队列重试，最多 3 次；`evolution_status` 的 `lastModelError` 记录最近一次失败的时间和原因。
 
@@ -216,6 +216,12 @@ uv run --locked python scripts/run_http.py
 
 不填模型和向量配置也能读写记忆。向量召回的配置见[召回](#recall)。
 
+### 工具清单的档位
+
+每一轮对话，模型都要把工具清单读一遍。默认是 `full` 档：列出全部工具和完整说明。对话以读写记忆为主、用不到文档、表格和图谱时，设 `LINKEE_TOOL_PROFILE=compact`：清单只列 14 个日常用得到的工具，说明压成一行。没列出的工具照样可以按名字调用，入参说明、角色权限都不变。
+
+握手说明是握手时交给客户端的一段文字，客户端通常把它放进系统提示词。设 `LINKEE_BRIEF_IN_INSTRUCTIONS=1` 后，这段文字的末尾带上最近的 10 条偏好和决定，只带调用方有权看的。它因此每一轮都在系统提示词里：记忆里混进了不该听的话，影响的是之后每一次回答，比按需召回时大得多，所以默认不带。不带时智能体按 `SKILL.md` 的约定在对话开始时调用一次 `memory_brief`，拿到的是同样的内容，只是多一次调用。这两项改完都要重启服务。
+
 <a id="recall"></a>
 
 ## 召回
@@ -230,6 +236,8 @@ uv run --locked python scripts/run_http.py
 
 - **条数**：最多返回 `top_k` 条（默认 8，范围 1 到 100）。还有更多匹配的记忆时返回 `hasMore: true`。`top_k` 不会让调用失败：超出范围按边界处理，不是数字时用默认值，调整过时在返回的 `note` 里说明。
 - **过滤**：`person`、`layer` 在库里先过滤，两路都只在过滤后的记忆里找。`person` 要和 `layer=member` 一起传才生效。
+- **来源**：每条结果带 `origin`。`agent` 是智能体用 `memory_save` 写的；`model` 是模型生成的，包括后台从文档和对话里抽出的偏好和事实、经验、团队汇总；`import` 是导入的对话原文和用户原话。它由服务端按写入路径填，工具参数改不了，`memory_get` 读到的也带它。只想要其中某几种时传 `origin`，一个值或一组值都行，同样在库里先过滤。取值不对时忽略并在 `note` 里说明，不让调用失败。升级前写入的记忆在第一次打开旧库时按它已有的来源信息补上。
+- **最近的偏好和决定**：`memory_brief` 不需要查询词，按时间从新到旧列出，能看的范围和 `memory_recall` 相同。默认取偏好和决定两类、最多 20 条，`limit` 最多到 50；默认只列 `origin` 为 `agent` 和 `import` 的，经验只列评测已通过的。要别的类别或来源时用 `kinds`、`origin` 换。每条最多显示 160 字，超出时截断并带 `truncated: true`，全文用 `memory_get` 取。一次最多显示 4000 字，还有更早的没列出时 `hasMore` 为 `true`。
 - **按人授权**：开启团队令牌后，每个人能看的范围（团队记忆、本人的、被授权看的）同样在库里先过滤。别人新写的记忆不会把本人的挤出结果。
 - **时间**：召回结果带两个时间，都是 UTC。`createdAt` 是写入时间；`occurredAt` 是事件发生的时间，`memory_save` 传 `occurredAt`（ISO 8601，不带时区按 UTC）时以它为准，不传时等于写入时间。内容矛盾时以 `occurredAt` 较新的为准。回答“什么时候”按 `occurredAt`。
 - **替换**：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
@@ -291,9 +299,14 @@ mem.example.com {
 
 `/admin` 下还有一组只读的汇总接口，两种模式都有，内置页面和管理平台都用它们：`overview`、`memories`、`memory`、`shortcuts`、`kb`、`db`、`graph`、`skills`、`evolution`、`libraries` 和 `dream`。它们直接读各个库的落盘文件，不经过 MCP 工具，也不写任何东西。
 
+`/admin` 下另有两组写接口，只在团队模式有、只接受管理令牌，管理平台用它们：
+
+- **经验**：`/admin/experiences/approve` 通过一条待评测的经验。请求体里可选的 `publishSkill` 默认为 `true`，通过的同时写进团队的技能库；返回的 `skill` 是技能名，或者没写成的原因，写不成不影响通过。修订和驳回用 `/admin/experiences/update`、`/admin/experiences/reject`。
+- **沉淀素材**：`GET /admin/materials?workspace=<团队>` 列出交给后台抽取的文档和表格，带每份抽出了几条记忆。`POST /admin/materials/withdraw` 撤回一份，请求体是 `workspace` 和 `id`，可选 `hard`。撤回后它抽出的记忆默认归档，`hard` 为 `true` 时彻底删除；还在排队的素材直接作废。
+
 云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
 
-用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。图谱查询（`graph_neighbors`、`graph_traverse`）同理：来源文件只留文件名，引擎为关系留存的证据文件不给出位置；证据文件和内部记录都还在资料目录里，更新和撤回照常。
+用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。图谱查询（`graph_neighbors`、`graph_traverse`）同理：来源文件只留文件名，引擎为关系留存的证据文件不给出位置；证据文件和内部记录都还在资料目录里，更新和撤回照常。审计日志默认也不记正文，见[运维](#operations)。
 
 <a id="operations"></a>
 
@@ -312,6 +325,7 @@ uv run --locked python scripts/data_admin.py reset --seed scripts/seed_example.j
 - `restore` 和 `reset` 先自动备份当前数据，可以用 `restore` 撤回；不加 `--yes` 不会执行。
 - `restore` 和 `reset` 前先停掉智能体或 HTTP 服务。`backup` 可以在服务运行时做，数据库用 SQLite 在线备份。
 - 备份目录默认是 `data/backups`，可用 `LINKEE_BACKUP_DIR` 改。
+- 审计日志在 `storage/<库名>/audit.jsonl`，每次工具调用追加一行，记下会话、时间、工具、参数和结果。默认不记正文：`content`、`text`、`items` 这类字段只记长度和哈希，其他字符串达到 512 字的也一样；路径、id、类别照旧记。这样删掉一条记忆后，日志里不留它的副本。设 `LINKEE_AUDIT_CONTENT=full` 恢复记录正文，只影响之后的记录。
 
 把项目交给别人时，打包整个目录，不要带 `.venv/`、`data/` 和 `.env`：`.env` 里有模型密钥和令牌，`data/` 里有记忆。对方按[快速开始](#quick-start)在自己的机器上安装和配置。
 
