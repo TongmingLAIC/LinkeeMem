@@ -37,6 +37,8 @@ class KnowledgeStatsTests(unittest.TestCase):
         import chromadb
 
         client = chromadb.PersistentClient(path=str(self.storage / "chroma"))
+        # 不关客户端，Windows 上 chroma.sqlite3 一直被占用，收尾时临时目录删不掉。
+        self.addCleanup(client.close)
         return client, client.get_or_create_collection("kb_default", embedding_function=None)
 
     def test_chroma_counts_only_default_collection_without_mutation_or_model(self):
