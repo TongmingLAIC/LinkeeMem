@@ -1,0 +1,7 @@
+{
+  "mode": "keyword",
+  "top_k": 10,
+  "context_chars": 24000,
+  "answer": null,
+  "judge": null
+}

@@ -1,0 +1,24 @@
+{
+  "mode": "hybrid",
+  "top_k": 10,
+  "context_chars": 24000,
+  "model_call_budget": 100,
+  "embedding": {
+    "base_url": "http://localhost:8000/v1",
+    "model": "YOUR_EMBEDDING_MODEL",
+    "api_key_env": "BENCH_EMBEDDING_API_KEY",
+    "timeout": 60
+  },
+  "answer": {
+    "base_url": "http://localhost:8000/v1",
+    "model": "YOUR_ANSWER_MODEL",
+    "api_key_env": "BENCH_ANSWER_API_KEY",
+    "max_tokens": 512
+  },
+  "judge": {
+    "base_url": "http://localhost:8000/v1",
+    "model": "YOUR_JUDGE_MODEL",
+    "api_key_env": "BENCH_JUDGE_API_KEY",
+    "max_tokens": 10
+  }
+}

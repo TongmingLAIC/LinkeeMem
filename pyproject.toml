@@ -41,6 +41,7 @@ dependencies = [
 [project.scripts]
 linkeemem = "linkeemem.server:main"
 linkeemem-http = "linkeemem.http_server:main"
+linkeemem-benchmark = "linkeemem.benchmark.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -60,3 +61,4 @@ where = ["src"]
     "console/*.js",
     "console/*.css",
 ]
+"linkeemem.benchmark._vendor" = ["LICENSE.txt", "SOURCE.json"]

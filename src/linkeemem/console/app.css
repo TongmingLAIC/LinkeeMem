@@ -61,6 +61,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tile small { display: block; color: var(--faint); font-size: 12px; }
 .tile.is-link { cursor: pointer; transition: border-color 0.15s, transform 0.15s; }
 .tile.is-link:hover { border-color: var(--sky); transform: translateY(-1px); }
+.kb-index-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 12px; }
+.kb-index-details summary { cursor: pointer; color: var(--muted); }
+.kb-index-details summary:hover { color: var(--ink); }
+.kb-index-details dl { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px 8px; margin: 10px 0 0; }
+.kb-index-details dt { color: var(--muted); }
+.kb-index-details dd { margin: 0; overflow-wrap: anywhere; }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .toolbar .spacer, .spacer { flex: 1; }
