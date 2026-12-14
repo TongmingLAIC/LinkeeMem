@@ -413,6 +413,29 @@ class MemoryStore(Protocol):
         exact: bool = False,
     ) -> list[MemoryItem]: ...
 
+    async def brief(
+        self,
+        *,
+        profile: str | None = None,
+        session_id: str | None = None,
+        limit: int = 20,
+        kinds: Sequence[str] | None = None,
+        scope_filter: Sequence[str] | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
+        origins: Sequence[str] | None = None,
+    ) -> list[MemoryItem]:
+        """The newest memories of some kinds, newest event first, for the same readers ``recall`` serves.
+
+        Unlike ``recall`` there is no query to rank by. What is still waiting
+        for review is not returned.
+        """
+        ...
+
     async def get(self, item_id: str) -> MemoryItem | None: ...
 
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:

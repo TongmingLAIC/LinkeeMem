@@ -5,11 +5,13 @@ import contextvars
 import os
 import threading
 from datetime import datetime, timezone
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol, Sequence
 
 # normalize_content is shared with the store, so its exact-match key and the dedup check agree.
 from linkeemem.device import DeviceContext, current_device, default_personal_owner, normalize_device_type
 from linkeemem.engine.capabilities.memory.search_text import normalize_content
+# memory_brief's limits and defaults live with its engine tool, next to memory_recall's.
+from linkeemem.engine.capabilities.memory.tools import BRIEF_KINDS, BRIEF_ORIGINS, MAX_BRIEF_ITEMS
 from linkeemem.evolution.memory import user_contents
 
 from linkeemem.request_trace import timed, span
@@ -718,6 +720,46 @@ class SharedMemory:
             return RecallPage(hits, reported)
         # A store that does not report it may hand back every match; keep only what was asked for.
         return RecallPage(hits[:limit], len(hits) > limit)
+
+    @timed("memory.brief")
+    def brief(
+        self,
+        *,
+        limit: int = 20,
+        kinds: Sequence[str] | None = None,
+        origins: Sequence[str] | None = None,
+        member_persons: list[str] | None = None,
+        include_team: bool = False,
+    ) -> RecallPage:
+        """The newest memories of some kinds, newest event first, and whether older ones exist.
+
+        Read under the same visibility rules as ``recall_query``: what the reader may not see is
+        dropped in the store, so it neither shows up nor pushes the reader's own memories out.
+        """
+
+        count = max(1, min(int(limit), MAX_BRIEF_ITEMS))
+
+        def read(operation_id: str) -> tuple[list[dict[str, Any]], bool]:
+            arguments: dict[str, Any] = {
+                "operation_id": operation_id,
+                "profile": self.profile,
+                "limit": count + 1,  # one extra tells whether older memories exist
+            }
+            if kinds:
+                arguments["kinds"] = list(kinds)
+            if origins:
+                arguments["origins"] = list(origins)
+            if member_persons is not None:
+                arguments["member_persons"] = list(member_persons)
+            if include_team:
+                arguments["include_team"] = True
+            payload = self.plane.call("lk_memory_brief", arguments)
+            results = payload.get("results") if isinstance(payload, dict) else None
+            hits = [_public_hit(item) for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
+            return hits[:count], len(hits) > count
+
+        hits, has_more = self._session("read", "linkee-brief", read)
+        return RecallPage(hits, has_more)
 
     @timed("memory.rollup")
     def rollup(self, *, query: str, top_k: int = 20) -> dict[str, Any]:

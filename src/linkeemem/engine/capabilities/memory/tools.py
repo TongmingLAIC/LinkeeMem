@@ -20,6 +20,13 @@ from .service import MemoryService
 
 # The most memories one recall returns. linkeemem.memory_port.MAX_TOP_K must match it.
 MAX_TOP_K = 100
+# The most memories one brief returns, whatever limit is asked for. The SQLite store caps at it too.
+MAX_BRIEF_ITEMS = 50
+# What a brief lists by default, and where it reads from by default: preferences and decisions that
+# an agent or the user stated. What a model drew from documents and conversations has not been
+# confirmed by anyone, so it is not put in front of the model at the start of every conversation.
+BRIEF_KINDS = ("preference", "decision")
+BRIEF_ORIGINS = ("agent", "import")
 
 
 def build_memory_tools(
@@ -131,6 +138,44 @@ def build_memory_tools(
             exact=exact,
         )
         return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
+
+    async def _brief(
+        limit: int = 20,
+        kinds: list[str] | None = None,
+        scope_filter: list[str] | None = None,
+        profile: str | None = None,
+        session_id: str | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: list[str] | None = None,
+        include_team: bool = False,
+        origins: list[str] | None = None,
+    ) -> dict:
+        ctx_profile, ctx_session = _ctx()
+        eff_profile = profile if profile is not None else ctx_profile
+        eff_session = session_id if session_id is not None else ctx_session
+        if scope_filter:
+            if "session" not in scope_filter:
+                eff_session = None
+            if "profile" not in scope_filter:
+                eff_profile = None
+        hits = await memory.brief(
+            limit=max(1, int(limit)),
+            profile=eff_profile,
+            session_id=eff_session,
+            kinds=kinds or list(BRIEF_KINDS),
+            scope_filter=scope_filter,
+            person=person or None,
+            layer=layer or None,
+            device_id=device_id or None,
+            device_type=device_type or None,
+            member_persons=member_persons,
+            include_team=include_team,
+            origins=origins or list(BRIEF_ORIGINS),
+        )
+        return {"count": len(hits), "results": hits}
 
     async def _get(item_id: str) -> dict:
         item = await memory.get(item_id)
@@ -270,6 +315,45 @@ def build_memory_tools(
                 "required": ["query"],
             },
             handler=_recall,
+            metadata={"group": "memory", "surface": "memory", "access": "read"},
+        ),
+        ToolSpec(
+            name="memory_brief",
+            description=(
+                "List the newest memories of some kinds, newest event first, without a query. "
+                "Call it once at the start of a conversation to learn lasting preferences and "
+                "decisions; use memory_recall to find something specific. It follows the same "
+                "visibility rules as memory_recall and leaves out memories still waiting for "
+                "review, such as an experience that has not been approved. By default it lists "
+                "preferences and decisions that an agent or the user stated."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    # One more than the public cap: the public layer asks for one extra to tell whether older memories exist.
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_BRIEF_ITEMS + 1, "default": 20},
+                    "kinds": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["preference", "decision", "workflow", "summary", "experience", "skill", "fact"]},
+                        "description": "Which kinds to list. Default: preference and decision.",
+                    },
+                    "origins": {"type": "array", "items": {"type": "string", "enum": ["agent", "model", "import"]},
+                                "description": "Only memories that came in by these paths. Default: agent and import."},
+                    "scope_filter": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["global", "profile", "session"]},
+                    },
+                    "profile": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "person": {"type": "string"},
+                    "layer": {"type": "string", "enum": ["member", "team"]},
+                    "device_id": {"type": "string"},
+                    "device_type": {"type": "string"},
+                    "member_persons": {"type": "array", "items": {"type": "string"}},
+                    "include_team": {"type": "boolean", "default": False},
+                },
+            },
+            handler=_brief,
             metadata={"group": "memory", "surface": "memory", "access": "read"},
         ),
         ToolSpec(

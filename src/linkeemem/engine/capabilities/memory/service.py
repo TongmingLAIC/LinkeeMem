@@ -161,6 +161,52 @@ class MemoryService:
         )
         return [h.model_dump() for h in hits]
 
+    async def brief(
+        self,
+        *,
+        profile: str | None = None,
+        session_id: str | None = None,
+        limit: int = 20,
+        kinds: Sequence[str] | None = None,
+        scope_filter: Sequence[str] | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
+        origins: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The newest memories of some kinds, read under the same scopes and visibility rules as ``recall``."""
+        allowed = None if scope_filter is None else set(scope_filter)
+        effective_profile = (
+            profile or self._default_profile
+            if allowed is None or "profile" in allowed
+            else None
+        )
+        effective_session = (
+            session_id if allowed is None or "session" in allowed else None
+        )
+        extra_filters: dict[str, Any] = {}
+        if device_id:
+            extra_filters["device_id"] = device_id
+        if device_type:
+            extra_filters["device_type"] = device_type
+        hits = await self.long_term.brief(
+            profile=effective_profile,
+            session_id=effective_session,
+            limit=limit,
+            kinds=kinds,
+            scope_filter=scope_filter,
+            person=person,
+            layer=layer,
+            member_persons=member_persons,
+            include_team=include_team,
+            origins=origins,
+            **extra_filters,
+        )
+        return [h.model_dump() for h in hits]
+
     async def get(self, item_id: str) -> dict[str, Any] | None:
         item = await self.long_term.get(item_id)
         return item.model_dump() if item else None

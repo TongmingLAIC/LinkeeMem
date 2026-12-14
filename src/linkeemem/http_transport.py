@@ -11,6 +11,7 @@ import tempfile
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -553,6 +554,7 @@ class _ProtocolBridge:
         from linkeemem.mcp_adapter import HandshakeRegistry, create_mcp_server, streamable_http_app
 
         # 每个传输实例各记各的握手，测试里多个实例并存时互不串扰。
+        self._server = server
         self._handshakes = HandshakeRegistry()
         sdk = create_mcp_server(server, instructions=INSTRUCTIONS, handshakes=self._handshakes)
         self._app = streamable_http_app(sdk, MAX_BODY, [])
@@ -659,13 +661,41 @@ class _ProtocolBridge:
             "linkee.headers": dict(headers),
         }
         await self._app(scope, receive, send)
+        payload = b"".join(chunks)
         if status < 400 and client_info is not None:
             # SDK 是无状态的，不下发会话编号；这里补一个，并记下这次握手报上来的客户端信息。
             issued = session_id or self._new_session_id()
             self._handshakes.remember(issued, client_info, credential)
             if not session_id:
                 response_headers.append((_HEADER_NAMES[SESSION_HEADER], issued))
-        return status, response_headers, b"".join(chunks)
+            payload = await self._with_brief(payload, auth, access)
+        return status, response_headers, payload
+
+    async def _with_brief(self, payload: bytes, auth: AuthContext | None, access: Any) -> bytes:
+        """LINKEE_BRIEF_IN_INSTRUCTIONS 打开时，把最近的偏好和决定接在握手说明后面。
+
+        握手是谁发起的就取谁可见的那一份，所以放在这里做：此时请求的身份已经在手上了。
+        摘要是读记忆，放到线程里做，不占协议服务的事件循环。读不到就照常握手，只是不带摘要。
+        """
+        import anyio
+
+        from linkeemem.server import brief_in_instructions
+
+        if not brief_in_instructions():
+            return payload
+        try:
+            message = json.loads(payload.decode("utf-8")) if payload else None
+            result = message.get("result") if isinstance(message, dict) else None
+            if not isinstance(result, dict) or "instructions" not in result:
+                return payload
+            read = partial(self._server.handshake_brief_for, auth=auth, access=access)
+            extra = await anyio.to_thread.run_sync(read)
+            if not extra:
+                return payload
+            result["instructions"] = f"{result['instructions']}{extra}"
+            return json.dumps(message, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            return payload
 
 
 def load_token(environ: Mapping[str, str]) -> str:

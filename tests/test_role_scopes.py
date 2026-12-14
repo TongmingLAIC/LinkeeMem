@@ -99,8 +99,13 @@ class RoleScopeTests(unittest.TestCase):
 
     def test_importers_write_in_batch_but_read_no_catalogue(self):
         self.assertIn("memory_save_batch", INGESTOR_SCOPES)
-        for name in (*CATALOGUE_READS, "memory_recall", "kb_search", "skill_search"):
+        for name in (*CATALOGUE_READS, "memory_recall", "memory_brief", "kb_search", "skill_search"):
             self.assertNotIn(name, INGESTOR_SCOPES)
+
+    def test_whoever_can_recall_can_also_take_a_brief_and_nobody_else_can(self):
+        # memory_brief reads under the same visibility rules as memory_recall, so the two go together.
+        for role, scopes in ROLE_SCOPES.items():
+            self.assertEqual("memory_brief" in scopes, "memory_recall" in scopes, role)
 
     def test_the_retired_tools_stay_out_of_the_scopes(self):
         from linkeemem.engine.data_plane import MODEL_TOOLS

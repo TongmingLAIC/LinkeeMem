@@ -180,6 +180,8 @@ def _occurred(meta: dict[str, Any], default: float) -> float:
 
 
 ORIGINS = ("agent", "model", "import")
+# The most memories one brief returns, whatever limit the caller asks for.
+MAX_BRIEF_ITEMS = 50
 
 
 def _origin(meta: dict[str, Any]) -> str:
@@ -828,6 +830,128 @@ class SQLiteMemoryStore:
         With ``exact`` the query is matched as whole content after
         normalization, which is what exact-duplicate checks need.
         """
+        top_k = max(int(top_k), 1)
+        where, bind = self._visible_where(
+            profile=profile,
+            session_id=session_id,
+            scope_filter=scope_filter,
+            include_archived=include_archived,
+            kinds=kinds,
+            person=person,
+            layer=layer,
+            device_id=device_id,
+            device_type=device_type,
+            member_persons=member_persons,
+            include_team=include_team,
+            origins=origins,
+        )
+        if not where:
+            return []
+
+        if exact:
+            key = content_key(query)
+            if not key:
+                return []
+            scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
+        elif not query_terms(query):
+            # Only spaces or punctuation: nothing to look for, by keywords or by meaning.
+            return []
+        else:
+            keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
+            vector = await self._by_vector(where, bind, query, top_k)
+            scored = _fuse(keyword, vector) if vector else keyword
+
+        # Equal scores: the most recent event first, then session before profile before global.
+        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+        caps = dict(per_scope or {})
+        taken: dict[str, int] = {}
+        out: list[MemoryItem] = []
+        for _, item in scored:
+            if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
+                continue
+            taken[item.scope] = taken.get(item.scope, 0) + 1
+            out.append(item)
+            if len(out) >= top_k:
+                break
+        if out:
+            await asyncio.to_thread(self._note_recalled, [item.id for item in out])
+        return out
+
+    @timed("memory.store_brief")
+    async def brief(
+        self,
+        *,
+        profile: str | None = None,
+        session_id: str | None = None,
+        limit: int = 20,
+        kinds: Sequence[str] | None = None,
+        scope_filter: Sequence[str] | None = None,
+        person: str | None = None,
+        layer: str | None = None,
+        device_id: str | None = None,
+        device_type: str | None = None,
+        member_persons: Sequence[str] | None = None,
+        include_team: bool = False,
+        origins: Sequence[str] | None = None,
+    ) -> list[MemoryItem]:
+        """Return the most recent memories of the given kinds, newest event first.
+
+        ``recall`` ranks by relevance to a query, so it needs a query that
+        already names what to look for. This answers the other kind of
+        question, what is worth knowing right now. It follows the same
+        visibility rules as ``recall``, applied in SQL. A memory that is still
+        waiting for review, such as an experience that has not been approved,
+        is left out: it is a proposal, not something to act on.
+        """
+        where, bind = self._visible_where(
+            profile=profile,
+            session_id=session_id,
+            scope_filter=scope_filter,
+            include_archived=False,
+            kinds=kinds,
+            person=person,
+            layer=layer,
+            device_id=device_id,
+            device_type=device_type,
+            member_persons=member_persons,
+            include_team=include_team,
+            origins=origins,
+        )
+        if not where:
+            return []
+        # Memories written before reviews existed carry no status; only an explicit approval counts.
+        where += " AND NOT (m.kind='experience' AND COALESCE(json_extract(m.metadata,'$.status'),'')<>'approved')"
+        # One row more than any caller may list, so the caller can tell whether older memories exist.
+        limit = max(1, min(int(limit), MAX_BRIEF_ITEMS + 1))
+        rows = await asyncio.to_thread(
+            self._rows,
+            f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} "
+            "ORDER BY COALESCE(m.occurred_at, m.created_at) DESC, m.created_at DESC LIMIT ?",
+            [*bind, limit],
+        )
+        return [_row_to_item(row) for row in rows]
+
+    def _visible_where(
+        self,
+        *,
+        profile: str | None,
+        session_id: str | None,
+        scope_filter: Sequence[str] | None,
+        include_archived: bool,
+        kinds: Sequence[str] | None,
+        person: str | None,
+        layer: str | None,
+        device_id: str | None,
+        device_type: str | None,
+        member_persons: Sequence[str] | None,
+        include_team: bool,
+        origins: Sequence[str] | None,
+    ) -> tuple[str, list[Any]]:
+        """The WHERE clause both reads share: which scopes count and which memories the reader may see.
+
+        ``recall`` and ``brief`` must agree on it, so a memory hidden from one is hidden from the other.
+        Returns an empty clause when no scope is left to read.
+        """
         valid_scopes = {"session", "profile", "global"}
         allowed_scopes = valid_scopes if scope_filter is None else set(scope_filter)
         invalid_scopes = allowed_scopes - valid_scopes
@@ -835,7 +959,6 @@ class SQLiteMemoryStore:
             raise CapabilityError(
                 "memory", f"unsupported scope filter: {sorted(invalid_scopes)!r}"
             )
-        top_k = max(int(top_k), 1)
         scope_clauses: list[str] = []
         bind: list[Any] = []
         if "session" in allowed_scopes and session_id:
@@ -847,7 +970,7 @@ class SQLiteMemoryStore:
         if "global" in allowed_scopes:
             scope_clauses.append("m.scope='global'")
         if not scope_clauses:
-            return []
+            return "", []
         clauses = ["(" + " OR ".join(scope_clauses) + ")"]
         if not include_archived:
             clauses.append("m.status='active'")
@@ -887,36 +1010,7 @@ class SQLiteMemoryStore:
             bind.extend(people)
         if visible:
             clauses.append("(" + " OR ".join(visible) + ")")
-        where = " AND ".join(clauses)
-
-        if exact:
-            key = content_key(query)
-            if not key:
-                return []
-            scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
-        elif not query_terms(query):
-            # Only spaces or punctuation: nothing to look for, by keywords or by meaning.
-            return []
-        else:
-            keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
-            vector = await self._by_vector(where, bind, query, top_k)
-            scored = _fuse(keyword, vector) if vector else keyword
-
-        # Equal scores: the most recent event first, then session before profile before global.
-        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
-        caps = dict(per_scope or {})
-        taken: dict[str, int] = {}
-        out: list[MemoryItem] = []
-        for _, item in scored:
-            if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
-                continue
-            taken[item.scope] = taken.get(item.scope, 0) + 1
-            out.append(item)
-            if len(out) >= top_k:
-                break
-        if out:
-            await asyncio.to_thread(self._note_recalled, [item.id for item in out])
-        return out
+        return " AND ".join(clauses), bind
 
     # ------------------------------------------------------------- get
 

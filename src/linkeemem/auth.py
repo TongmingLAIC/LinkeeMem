@@ -53,6 +53,7 @@ MEMBER_SCOPES = frozenset(
         "memory_save_batch",
         "memory_import_conversation",
         "memory_recall",
+        "memory_brief",
         "memory_get",
         "memory_forget",
         "device_list",
@@ -89,6 +90,7 @@ MEMBER_SCOPES = frozenset(
 TEAM_BOT_SCOPES = frozenset(
     {
         "memory_recall",
+        "memory_brief",
         "device_list",
         "kb_search",
         "kb_count",
