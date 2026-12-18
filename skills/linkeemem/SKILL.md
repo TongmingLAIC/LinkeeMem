@@ -172,3 +172,5 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 ## 系统记录、交接和共享
 
 通过 records_ingest 提交系统记录，用 records_search 按来源与日期查原文。需要核对记忆出处时，向 memory_recall 传 include 中的 evidence。结果带 conflict 时，把两种说法都交给用户确认。阶段结束用 session_checkpoint 写交接摘要，下次以相同 session_key 和 session 分区读取。需要共享本人记忆时调用 memory_share，等待管理端审批。
+
+按具名单号查经过时用 `event_read`，可传 `key`、`id` 或 `between`。`records_search` 与 `memory_recall` 均可传 `include=["events", "records"]` 一起取回命中记录和时间线。成员超过一页时把 `cursor` 传给下一次 `event_read`。

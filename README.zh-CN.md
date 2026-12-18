@@ -441,3 +441,7 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 ### 记录与证据（0.4.0）
 
 设置 `LINKEE_RECORDS=1` 后，工具列表提供记录写入与检索。新的用户原话默认保存到记录表。召回时传入 `include=["memory","records","evidence"]` 可查看匹配记录和可见出处。成员可保存交接点，并将本人记忆提交给管理平台审批共享。
+
+### 事件（0.5.0）
+
+系统记录可按具名订单号、交易号、运单号和预订号归并。设置 `LINKEE_RECORDS=1` 后，可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。

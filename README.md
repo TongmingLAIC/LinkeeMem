@@ -441,3 +441,7 @@ The project welcomes collaboration with researchers, developers, operating-syste
 ### Records and evidence (0.4.0)
 
 Set `LINKEE_RECORDS=1` to list the ingestion and search tools. Raw user turns use the records table by default. Pass `include=["memory","records","evidence"]` to recall memories with records and visible sources. A member can save a session checkpoint and submit a memory for sharing. Review pending shares in LinkeeMemAdmin.
+
+### Events (0.5.0)
+
+Records with a shared labeled order, transaction, tracking or reservation number form an event. Use `event_read` with its `key`, `id` or `between` interval. Add `events` to `memory_recall.include` or `records_search.include` to receive the visible timeline. `LINKEE_RECORDS=1` lists `event_read` and the record tools.
