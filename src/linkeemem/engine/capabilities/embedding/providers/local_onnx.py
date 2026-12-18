@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Local ONNX embedding provider — no network, no key, no torch.
 
 Runs a model in-process with onnxruntime and tokenizers, so semantic recall

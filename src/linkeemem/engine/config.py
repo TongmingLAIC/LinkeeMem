@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """LinkeeMem v1.0 configuration.
 
 Nested `pydantic-settings` with env prefix `LINKEE__` and double-underscore

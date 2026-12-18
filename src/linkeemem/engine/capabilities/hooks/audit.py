@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """AuditLogHook — append-only, tamper-evident tool-call audit log.
 
 Every tool dispatch produces (at most) two records:

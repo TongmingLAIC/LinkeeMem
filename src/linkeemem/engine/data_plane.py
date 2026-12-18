@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Direct, policy-checked data tools. Codex owns planning and interpretation."""
 from __future__ import annotations
 

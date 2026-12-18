@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """CocoIndex-backed KB indexer for the store_agent surface.
 
 This module wires `CocoIndex <https://cocoindex.io/>`_ into LinkeeMem as a

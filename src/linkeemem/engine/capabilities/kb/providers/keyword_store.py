@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """SQLite-backed keyword-only KB store.
 
 This provider keeps document text and metadata without pretending that a

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """CLI/HTTP adapter for one main Codex agent over LinkeeMem MCP tools.
 
 This module hosts the official SDK. It does not plan tasks, generate SQL,

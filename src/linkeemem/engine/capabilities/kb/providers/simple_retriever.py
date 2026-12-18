@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Simple vector retriever — just top-k cosine similarity.
 
 This is the baseline every other strategy should beat. Keep it minimal.

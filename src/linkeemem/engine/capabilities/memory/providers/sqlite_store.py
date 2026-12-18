@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """SQLite-backed long-term memory: keyword recall, optional vector recall, and their fusion.
 
 Tables:

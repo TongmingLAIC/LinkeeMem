@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Codex CLI host plus direct LinkeeMem data operations."""
 from __future__ import annotations
 import asyncio

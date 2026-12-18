@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """DestructiveSqlHook — intercepts destructive SQL via sqlglot AST.
 
 Decision tree:

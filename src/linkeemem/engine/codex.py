@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Optional official Codex SDK host. LinkeeMem does not run an inner agent."""
 from __future__ import annotations
 

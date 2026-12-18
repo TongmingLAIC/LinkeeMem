@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Immutable workspace revisions over the existing LinkeeMem capability services.
 
 The catalog is safe across processes on one host. Builds prepare private indexes;

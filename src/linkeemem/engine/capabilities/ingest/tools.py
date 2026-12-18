@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """ToolSpec wrappers for the ingest capability.
 
 Write tools registered under the "ingest"

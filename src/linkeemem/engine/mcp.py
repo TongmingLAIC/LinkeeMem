@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Codex-facing STDIO MCP server, installed with the shared data layer."""
 from __future__ import annotations
 

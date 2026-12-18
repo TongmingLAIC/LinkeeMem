@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """KB service: wires EmbeddingProvider + VectorStore + Retriever from Settings.
 
 This is the thing agent code / MCP servers / tool handlers grab. It's

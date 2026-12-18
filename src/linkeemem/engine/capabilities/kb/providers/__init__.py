@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """KB providers — import to populate the registries.
 
 Each submodule registers itself with `retriever_registry` (or

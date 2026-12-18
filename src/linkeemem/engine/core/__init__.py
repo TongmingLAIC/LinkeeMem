@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Core runtime primitives: protocols, registry, context, errors, logging, tools."""
 
 from .context import RequestContext

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """KB tool provider — exposes KB operations as Anthropic tools.
 
 Usage:

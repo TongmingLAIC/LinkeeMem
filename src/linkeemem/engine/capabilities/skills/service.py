@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """SkillsService: unifies knowledge skills (SKILL.md) + code skills.
 
 Knowledge skills are indexed into a dedicated Chroma collection — reusing

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Conversational ingest — let the agent add data via tools.
 
 Store tools:

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Graph tools exposed to the agent."""
 from __future__ import annotations
 

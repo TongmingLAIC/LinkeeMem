@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Text keys for memory search: index terms, query terms and the exact-match key.
 
 Chinese has no spaces, so whitespace splitting turns a whole sentence into one

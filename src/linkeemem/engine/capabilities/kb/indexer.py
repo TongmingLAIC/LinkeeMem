@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Document loading + chunking + embedding into a VectorStore.
 
 Input modes (auto-detected from profile directory layout):

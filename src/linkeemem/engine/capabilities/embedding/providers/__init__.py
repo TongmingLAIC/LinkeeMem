@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Embedding providers.
 
 Importing this package registers every built-in provider with

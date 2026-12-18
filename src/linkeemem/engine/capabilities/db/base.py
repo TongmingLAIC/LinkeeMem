@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Shared SQLAlchemy-backed base for dialect providers.
 
 Concrete dialects (SQLite, MySQL, ...) only need to:

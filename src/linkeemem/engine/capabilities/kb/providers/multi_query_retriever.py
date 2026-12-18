@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Multi-query retriever.
 
 Uses the LLM to rewrite the user's question into N semantically-diverse

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Memory tools exposed to the agent (v1.0 scope-typed).
 
 Tools accept an optional `scope` ∈ {global, profile, session}. The active

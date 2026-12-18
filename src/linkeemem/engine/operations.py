@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Persist tool-call context without retaining async clients between MCP calls.
 
 Operation IDs are unguessable handles within a profile, not authentication.

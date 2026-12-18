@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """DB service: dialect + engine + NL2SQL orchestration.
 
 One DBService per (profile, dsn) — cheap to build, holds a SQLAlchemy

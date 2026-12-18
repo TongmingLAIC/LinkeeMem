@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Hybrid retriever: BM25 (lexical) + dense (semantic), fused with RRF.
 
 Reciprocal Rank Fusion is simple, hyperparameter-free enough for a default,

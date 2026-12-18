@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """MemoryService — unifies short-term + long-term under one API.
 
 Short-term (in-memory rolling window) is cheap and always-on.

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Per-call timing for storage tools, to find where time goes when the library slows down.
 
 Every tool call is split into phases (setup, operation, assemble, call, close).

@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """OpenAI-compatible embedding provider.
 
 Works with:

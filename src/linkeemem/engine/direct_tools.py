@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Tool definitions shared by plugin, Python callers, and the Codex SDK host."""
 from types import SimpleNamespace
 from pathlib import Path

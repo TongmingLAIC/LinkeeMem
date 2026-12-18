@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Deterministic, no-network verification of the real SQLite data path.
 
 This is intentionally smaller than ``hello_db``: it does not need an LLM

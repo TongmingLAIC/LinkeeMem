@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """LinkeeMem error hierarchy.
 
 Every new-code error inherits from LinkeeMemError so callers can filter at a

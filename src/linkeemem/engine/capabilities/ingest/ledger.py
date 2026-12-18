@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Idempotent receipt ledger for authorized data writes."""
 from __future__ import annotations
 

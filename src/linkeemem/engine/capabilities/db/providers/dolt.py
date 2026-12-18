@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Dolt dialect — a MySQL-compatible, version-controlled SQL backend.
 
 Dolt speaks the MySQL wire protocol and most of its SQL surface, so we

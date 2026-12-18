@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Assemble capability services without constructing an agent or model loop."""
 from __future__ import annotations
 from pathlib import Path

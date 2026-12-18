@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Capability protocols.
 
 These are the contracts the agent and MCP servers talk to. Concrete provider

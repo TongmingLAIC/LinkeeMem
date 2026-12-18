@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Graph service: wraps a GraphStore and handles triplet loading."""
 from __future__ import annotations
 
