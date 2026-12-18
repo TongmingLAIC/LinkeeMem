@@ -229,13 +229,14 @@ def list_materials(workspace: str, limit: int = 200) -> list[dict[str, Any]]:
     try:
         # 旧版本的库里还没有这三列，后台下次打开时才会补上。
         present = _material_columns(connection)
-        label, chars, sha = (
+        label, chars, sha, error, attempt = (
             name if name in present else fallback
-            for name, fallback in (("label", "''"), ("content_chars", "0"), ("content_sha256", "''"))
+            for name, fallback in (("label", "''"), ("content_chars", "0"), ("content_sha256", "''"),
+                                   ("last_error", "NULL"), ("last_attempt_at", "NULL"))
         )
         rows = connection.execute(
             f"""
-            SELECT id, source, status, created_at, {label}, {chars}, {sha}
+            SELECT id, source, status, created_at, {label}, {chars}, {sha}, {error}, {attempt}
             FROM dream_materials
             WHERE substr(source, 1, ?) = ?
             ORDER BY created_at DESC, rowid DESC LIMIT ?
@@ -246,7 +247,7 @@ def list_materials(workspace: str, limit: int = 200) -> list[dict[str, Any]]:
         connection.close()
     derived = _derived_counts(workspace, [str(row[0]) for row in rows])
     items = []
-    for material_id, source, status, created_at, shown, size, digest in rows:
+    for material_id, source, status, created_at, shown, size, digest, last_error, attempted in rows:
         counts = derived.get(str(material_id), {"active": 0, "total": 0})
         items.append(
             {
@@ -255,6 +256,8 @@ def list_materials(workspace: str, limit: int = 200) -> list[dict[str, Any]]:
                 "label": str(shown or ""),
                 "status": str(status or ""),
                 "chars": int(size or 0),
+                "lastError": last_error,
+                "lastAttemptAt": attempted,
                 "sha256": str(digest or ""),
                 "createdAt": created_at,
                 "memories": counts["active"],

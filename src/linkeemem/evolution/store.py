@@ -139,6 +139,8 @@ class EvolutionStore:
             "content_sha256": "TEXT NOT NULL DEFAULT ''",
             "content_chars": "INTEGER NOT NULL DEFAULT 0",
         })
+        for table in ("dream_sessions", "dream_materials"):
+            self._add_columns(table, {"last_error": "TEXT", "last_attempt_at": "REAL"})
         self._forget_processed_materials()
         self._db.commit()
 
@@ -580,8 +582,39 @@ class EvolutionStore:
             self._db.commit()
         return claimed
 
-    def finish_dream_session(self, session_key: str, claimed_updated_at: int) -> None:
+    def record_failure(self, kind: str, key: str, error: str) -> None:
+        """仅接收已分类的诊断信息，不存模型响应或正文。"""
+        table, column = {"session": ("dream_sessions", "session_key"),
+                         "material": ("dream_materials", "id")}[kind]
+        with self._locked(), self._db:
+            self._db.execute(
+                f"UPDATE {table} SET last_error=?, last_attempt_at=? WHERE {column}=?",
+                (error[:500], _now(), key),
+            )
+
+    def recent_failures(self, workspace: str = "", person: str = "") -> list[dict[str, Any]]:
+        prefix = f"ws:{workspace}:"
         with self._locked():
+            rows = self._db.execute(
+                """
+                SELECT 'session' AS kind, session_key AS id, last_error AS error, last_attempt_at AS at
+                FROM dream_sessions WHERE last_error IS NOT NULL AND workspace=?
+                  AND (?='' OR person=?)
+                UNION ALL
+                SELECT 'material', id, last_error, last_attempt_at FROM dream_materials
+                WHERE last_error IS NOT NULL AND ((?='' AND substr(source,1,3)!='ws:')
+                      OR (?!='' AND substr(source,1,length(?))=?))
+                ORDER BY at DESC, id LIMIT 5
+                """, (workspace, person, person, workspace, workspace, prefix, prefix),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def finish_dream_session(self, session_key: str, claimed_updated_at: int, *, failed: bool = False) -> None:
+        with self._locked():
+            if failed:
+                self._db.execute(
+                    "UPDATE dream_sessions SET status='failed', messages='[]', device_json='' "
+                    "WHERE session_key=? AND status='running' AND rounds=0", (session_key,))
             self._db.execute(
                 """
                 DELETE FROM dream_sessions
@@ -621,7 +654,8 @@ class EvolutionStore:
                 (session_key,),
             )
             self._db.execute(
-                "DELETE FROM dream_sessions WHERE session_key = ? AND status = 'running' AND rounds = 0",
+                "UPDATE dream_sessions SET status='failed', messages='[]', device_json='' "
+                "WHERE session_key = ? AND status = 'running' AND rounds = 0",
                 (session_key,),
             )
             return False
@@ -741,13 +775,14 @@ class EvolutionStore:
             self._db.commit()
         return claimed
 
-    def finish_material(self, material_id: str) -> None:
+    def finish_material(self, material_id: str, *, failed: bool = False) -> None:
         """The material has been used: keep its length and hash, drop its text."""
         with self._locked():
             # A material withdrawn while it was being processed stays withdrawn.
             self._db.execute(
-                "UPDATE dream_materials SET status = 'done', content = '' WHERE id = ? AND status != 'withdrawn'",
-                (material_id,),
+                "UPDATE dream_materials SET status = ?, content = '', last_error=CASE WHEN ? THEN last_error END "
+                "WHERE id = ? AND status != 'withdrawn'",
+                ("failed" if failed else "done", failed, material_id),
             )
             self._db.execute("UPDATE dream_materials SET content = '' WHERE id = ?", (material_id,))
             self._db.commit()

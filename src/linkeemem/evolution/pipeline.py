@@ -88,6 +88,20 @@ def skip_reason(messages: list[dict[str, str]]) -> str | None:
     return None
 
 
+def _failure_reason(reason: str) -> str:
+    """只保留错误分类和状态码，避免上游返回的原文进入管理界面。"""
+    http = re.search(r"LLM HTTP (\d{3})", reason)
+    if http:
+        return f"模型 HTTP {http[1]}"
+    for marker, category in (("超时", "模型请求超时或中断"), ("timed out", "模型请求超时"),
+                             ("截断", "模型输出被截断"), ("JSON", "模型返回无效 JSON"),
+                             ("缺少 items", "模型输出缺少 items"), ("空内容", "模型返回空内容"),
+                             ("请求失败", "模型请求失败")):
+        if marker in reason:
+            return category
+    return "沉淀失败，请检查模型连接及输出格式"
+
+
 def _transient(exc: BaseException) -> bool:
     """Whether a failed generation step is worth retrying later (rate limit, timeout, server error)."""
     return bool(getattr(exc, "transient", False))
@@ -257,6 +271,9 @@ class EvolutionService:
     def status(self) -> dict[str, Any]:
         skills, shortcuts = self.settings.capability_flags()
         timing = self._default_store.dream_timing()
+        from linkeemem.auth import current_auth
+
+        auth = current_auth.get()
         counts = self.store.dream_counts()
         return {
             "experiences": "memory",
@@ -278,6 +295,8 @@ class EvolutionService:
                 "intervalSeconds": timing["intervalSeconds"],
                 "pendingSessions": counts["sessions"],
                 "pendingMaterials": counts["materials"],
+                "recentFailures": self.store.recent_failures(
+                    auth.workspace if auth else "", auth.person if auth and auth.role != "admin" else ""),
                 "lastRunAt": timing["lastRunAt"],
                 "running": self._dream_thread is not None and self._dream_thread.is_alive(),
             },
@@ -362,21 +381,26 @@ class EvolutionService:
                             ),
                         )
                     except Exception as exc:  # noqa: BLE001
-                        outcome = {"outcome": "skip", "reason": str(exc)}
+                        outcome = {"outcome": "skip", "reason": str(exc), "retry": False}
+                    failed = "retry" in outcome and outcome.get("outcome") == "skip"
+                    if failed:
+                        store.record_failure("session", session["session_key"], _failure_reason(outcome["reason"]))
                     if outcome.get("retry"):
                         outcome["willRetry"] = store.retry_dream_session(session["session_key"])
                     else:
-                        store.finish_dream_session(session["session_key"], session["updated_at"])
+                        store.finish_dream_session(session["session_key"], session["updated_at"], failed=failed)
                         # The background only runs with a model, so a prompt waiting for the agent under this
                         # key was left before the server had one. That conversation is settled now.
                         store.delete_pending(session["session_key"])
                     session_outcomes.append({"sessionKey": session["session_key"], "outcome": outcome})
                 for item in store.claim_materials():
                     result = self._dream_material(item)
+                    if result.get("reason"):
+                        store.record_failure("material", item["id"], _failure_reason(result["reason"]))
                     if result.pop("retry", False):
                         result["willRetry"] = store.retry_material(item["id"])
                     else:
-                        store.finish_material(item["id"])
+                        store.finish_material(item["id"], failed=bool(result.get("reason")))
                     material_outcomes.append(result)
             finally:
                 _dream_library.reset(pinned)
