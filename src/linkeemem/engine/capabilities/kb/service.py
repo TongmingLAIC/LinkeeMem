@@ -8,10 +8,16 @@ persistent).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock
+
+from linkeemem.engine.plane_cache import kb_generation
 
 from linkeemem.engine.capabilities.embedding.factory import (
     UnavailableEmbedding,
@@ -37,6 +43,14 @@ from .indexer import (
 from linkeemem.request_trace import timed, span
 
 _log = get_logger("kb.service")
+
+
+def _read_manifest(path: Path) -> dict[str, Any]:
+    # Windows can deny opening the destination while a concurrent writer
+    # replaces it. Use the same lock for the short byte read, not for parsing.
+    with FileLock(str(path.parent / "kb_generation.lock"), timeout=30).acquire(poll_interval=0.003):
+        raw = path.read_bytes()
+    return json.loads(raw)
 
 
 class KBService:
@@ -65,7 +79,7 @@ class KBService:
         self._stored_dimension: int | None = None
         if manifest_path and manifest_path.is_file():
             try:
-                actual = json.loads(manifest_path.read_text(encoding="utf-8"))
+                actual = _read_manifest(manifest_path)
                 self._stored_dimension = actual.get("dimension")
                 for key, expected in self._manifest_base.items():
                     # Zero means the provider has not detected its dimension yet.
@@ -94,6 +108,17 @@ class KBService:
     ) -> None:
         # Explicit incremental ingestion updates the corpus manifest; reads
         # must still reject unindexed on-disk changes.
+        if self._compatibility_field == "corpus_hash" and not allow_corpus_change and self.manifest_path:
+            # A writer persists its source before publishing its index. Re-check
+            # the manifest for a bounded window, never waive a real mismatch.
+            for delay in (0, .02, .05, .1, .2, .4, .8, 1.6):
+                await asyncio.sleep(delay)
+                actual = _read_manifest(self.manifest_path)
+                expected = {**self._manifest_base, "corpus_hash": await asyncio.to_thread(corpus_fingerprint, self.data_dir)}
+                if all(actual.get(k) == v or (k == "dimension" and v == 0) for k, v in expected.items()):
+                    self._stored_dimension = actual.get("dimension")
+                    self._compatibility_error = self._compatibility_field = None
+                    break
         if self._compatibility_error and not (
             allow_corpus_change and self._compatibility_field == "corpus_hash"
         ):
@@ -186,6 +211,7 @@ class KBService:
             vector_timeout_s=None,
         )
         self.manifest_path = keyword_manifest_path
+        await self._index_changed()
         self._manifest_base = {
             "embedding_provider": "keyword",
             "embedding_model": "none",
@@ -201,6 +227,50 @@ class KBService:
             await close()
         _log.warning("kb_keyword_fallback", extra={"reason": reason or "embedding unavailable"})
         return True
+
+    def _publish_generation(self, manifest: dict[str, Any] | None = None) -> None:
+        """Serialize manifest publication and invalidate snapshots in every process."""
+        if self.manifest_path is None:
+            return
+        folder = self.manifest_path.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(folder / "kb_generation.lock"), timeout=30).acquire(poll_interval=0.003):
+            if manifest is not None:
+                manifest.update(build_index_manifest(
+                    data_dir=self.data_dir,
+                    embedding_provider=manifest["embedding_provider"], embedding_model=manifest["embedding_model"],
+                    dimension=manifest["dimension"], chunk_size=manifest["chunk_size"],
+                    chunk_overlap=manifest["chunk_overlap"],
+                ))
+                # Windows cannot replace an open file. Readers keep their
+                # handles only while reading bytes, so retry sharing conflicts.
+                for attempt in range(20):
+                    try:
+                        write_manifest_atomic(self.manifest_path, manifest)
+                        break
+                    except PermissionError:
+                        if os.name != "nt" or attempt == 19:
+                            raise
+                        time.sleep(.005)
+            pending = folder / ".kb_generation.tmp"
+            pending.write_text(str(kb_generation(folder) + 1), encoding="ascii")
+            for attempt in range(20):
+                try:
+                    os.replace(pending, folder / "kb_generation")
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt == 19:
+                        raise
+                    time.sleep(.005)
+
+    async def _index_changed(self, manifest: dict[str, Any] | None = None) -> None:
+        await asyncio.to_thread(self._publish_generation, manifest)
+        # Persistent hybrid indexes refresh lazily on the next retrieval.
+        if self.manifest_path and getattr(self.retriever, "_key", None):
+            return
+        rebuild = getattr(self.retriever, "rebuild_lexical", None)
+        if callable(rebuild):
+            await rebuild()
 
     @timed("kb.reindex")
     async def reindex(self) -> dict[str, Any]:
@@ -272,10 +342,7 @@ class KBService:
             if staged_manifest_path and staged_manifest_path.exists():
                 staged_manifest_path.unlink(missing_ok=True)
             raise
-        # If the retriever keeps a lexical cache (hybrid), nudge it.
-        rebuild = getattr(self.retriever, "rebuild_lexical", None)
-        if callable(rebuild):
-            await rebuild()
+        await self._index_changed()
         return stats
 
     async def record_incremental_ingest(self) -> None:
@@ -292,8 +359,7 @@ class KBService:
         new chunks stay invisible to lexical search until the next restart.
         """
         if self.manifest_path is not None:
-            manifest = build_index_manifest(
-                data_dir=self.data_dir,
+            manifest = dict(
                 embedding_provider=str(self._manifest_base.get(
                     "embedding_provider", getattr(self.embedding, "name", "keyword")
                 )),
@@ -306,7 +372,7 @@ class KBService:
                 chunk_overlap=self.retrieval_cfg.chunk_overlap,
             )
             try:
-                write_manifest_atomic(self.manifest_path, manifest)
+                await self._index_changed(manifest)
             except Exception:
                 self._compatibility_error = "KB manifest write failed; run explicit reindex"
                 raise
@@ -316,9 +382,8 @@ class KBService:
             }
             self._compatibility_error = None
             self._stored_dimension = manifest["dimension"]
-        rebuild = getattr(self.retriever, "rebuild_lexical", None)
-        if callable(rebuild):
-            await rebuild()
+        else:
+            await self._index_changed()
 
     async def aclose(self) -> None:
         close = getattr(self.vector_store, "aclose", None)
@@ -381,9 +446,7 @@ class KBService:
             raise CapabilityError("kb", f"version {version} does not exist in this LanceDB table")
 
         result = await self.vector_store.rollback(version=version)
-        rebuild = getattr(self.retriever, "rebuild_lexical", None)
-        if callable(rebuild):
-            await rebuild()
+        await self._index_changed()
         return {
             "status": "ok",
             "message": f"Successfully rolled back to version {version}",
