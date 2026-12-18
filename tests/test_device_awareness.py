@@ -98,6 +98,7 @@ def make_server(root: Path, profile: str = "shared", llm=None) -> Server:
         llm_api_key="key" if llm else "",
         llm_model="m" if llm else "",
         accumulate_rounds=1,
+        history_threshold=0,  # 此夹具用单轮对话验证审批与权限。
     )
     if llm is None:
         from linkeemem.evolution.llm import ChatClient

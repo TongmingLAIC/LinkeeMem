@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -36,9 +37,39 @@ HEARTBEAT_MARKERS = ("[OpenClaw heartbeat poll]", "HEARTBEAT_OK")
 DREAM_JOIN_SECONDS = 2.0
 SKILL_TOOL_RE = re.compile(r"skill_workshop|co-skill-creator|skill-evolution", re.I)
 SKILL_INTENT_RE = re.compile(
-    r"(?:创建|新建|做一个|生成|编写|帮我写).{0,10}(?:技能|skill)|(?:技能|skill).{0,10}(?:创建|新建|修改|更新)",
+    r"(?:帮我|给我|请)?(?:创建|新建|做|生成|编写|写)(?:一个|个)?(?:新的)?(?:技能|skill)\b"
+    r"|(?:修改|更新|编辑)(?:这个|那个)?(?:技能|skill)\b",
     re.I,
 )
+
+
+def _name_key(value: str) -> str:
+    """能力名去掉环境、序号后缀，避免把运行环境的差异当成新经验。"""
+    return re.sub(r"(?:-(?:\d+|in-sandbox|powershell|bash|windows|linux))+$", "", value.strip().lower())
+
+
+def _near_name(left: str, right: str) -> bool:
+    """计算有上限的编辑距离，只需判定是否在两步以内。"""
+    a, b = _name_key(left), _name_key(right)
+    if not a or not b or max(len(a), len(b)) > 64 or abs(len(a) - len(b)) > 2:
+        return False
+    previous = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        row = [i]
+        for j, y in enumerate(b, 1):
+            row.append(min(previous[j] + 1, row[-1] + 1, previous[j - 1] + (x != y)))
+        if min(row) > 2:
+            return False
+        previous = row
+    return previous[-1] <= 2
+
+
+def _task_key(goal: str, raw_query: str) -> str:
+    """名字完全改写时，仅在具体目标和原话首句都相同时认定同一任务。"""
+    first = re.split(r"[。！？\n]", raw_query, maxsplit=1)[0].strip()
+    if len(first) < 12 or len(goal.strip()) < 12:
+        return ""
+    return hashlib.sha256(f"{goal.strip()}\n{first}".encode()).hexdigest()
 
 
 def text_of(content: Any) -> str:
@@ -151,7 +182,7 @@ def in_session_hits(raw: str, user_messages: list[str]) -> int:
     if len(compact) < 2:
         return 0
     probe = compact[:12]
-    return sum(1 for message in user_messages if probe in "".join(message.split()))
+    return sum(1 for message in user_messages[1:] if probe in "".join(message.split()))
 
 
 def _merged_turns(queued: list[dict[str, str]], messages: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -732,36 +763,17 @@ class EvolutionService:
         if not summary_text:
             self.store.delete_pending(session_key)
             return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
-        user_goal = str(parsed.get("userGoal") or "")[:200]
-        users = user_contents(messages)
-        raw_query = users[0] if users else ""
-        query = user_goal.strip() or raw_query or summary_text
-        hits = self.memory.recall(agent_id=agent_id, query=query[:500], exclude_session=session_key)
-        prompt = decision_prompt(
-            summary=summary_text[:500],
-            user_goal=user_goal,
-            key_context=str(parsed.get("keyContext") or "")[:300],
-            raw_user_query=raw_query[:200],
-            history_sessions=count_other_sessions(hits, session_key),
-            in_session_hits=in_session_hits(raw_query, users),
-            history_threshold=self.settings.history_threshold,
-            memory_hits=_format_hits(hits),
-            experiences=_format_experiences(hits),
-            shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
-        )
+        context = self._decision_context(parsed, messages, session_key, agent_id, summary_text)
+        if context is None:
+            self.store.delete_pending(session_key)
+            return {"outcome": "skip", "reason": "次数不够", "preferences": preferences}
+        prompt, payload = context
         request = self._ask_model(
             session_key=session_key,
             agent_id=agent_id,
             step="decision",
             prompt=prompt,
-            payload={
-                "messages": messages,
-                "summaryText": summary_text,
-                "userGoal": user_goal,
-                "rawQuery": raw_query,
-                "memoryHits": _memory_input(hits),
-                "preferences": preferences,
-            },
+            payload={**payload, "preferences": preferences},
         )
         if preferences:
             request["preferences"] = preferences
@@ -779,7 +791,9 @@ class EvolutionService:
             summary_text=str(payload.get("summaryText") or ""),
             user_goal=str(payload.get("userGoal") or ""),
             raw_query=str(payload.get("rawQuery") or ""),
-            memory_hits=payload.get("memoryHits") if isinstance(payload.get("memoryHits"), list) else [],
+            memory_hits=payload.get("memoryHits", []),
+            candidates=payload.get("candidates", []),
+            existing_id=payload.get("existingId", ""),
             preferences=preferences,
         )
         if preferences:
@@ -821,6 +835,42 @@ class EvolutionService:
             body["sessionKey"] = outcome["sessionKey"]
         return body
 
+    def _decision_context(
+        self, summary: dict[str, Any], messages: list[dict[str, str]], session_key: str,
+        agent_id: str, summary_text: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """后台与宿主共用同一套频次、可见范围、已有经验检查。"""
+        existing = self.memory.session_experience(session_key)
+        user_goal = str(summary.get("userGoal") or "")[:200]
+        users = user_contents(messages)
+        raw_query = users[0] if users else ""
+        query = (user_goal.strip() or raw_query or summary_text)[:500]
+        hits = self.memory.recall(agent_id=agent_id, query=query, exclude_session=session_key)
+        history = count_other_sessions(hits, session_key)
+        repeated = in_session_hits(raw_query, users)
+        if not existing and history + repeated < self.settings.history_threshold:
+            return None
+        candidates, skills = self.memory.experience_context(query)
+        if existing:
+            candidates = [{**existing, "editable": True}, *(x for x in candidates if x["id"] != existing["id"])]
+        existing_id = existing["id"] if existing else ""
+        prompt = decision_prompt(
+            summary=summary_text[:500], user_goal=user_goal,
+            key_context=str(summary.get("keyContext") or "")[:300], raw_user_query=raw_query[:200],
+            history_sessions=history, in_session_hits=repeated, history_threshold=self.settings.history_threshold,
+            memory_hits=_format_hits(hits), experiences=_format_experiences(candidates),
+            shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
+            existing_id=existing_id,
+            team_skills="\n".join(f"- {s.get('name', '')}: {str(s.get('description') or '')[:160]}"
+                                   for s in skills) or "（无）",
+        )
+        editable = [{k: item[k] for k in ("id", "name", "taskKey")} for item in candidates if item["editable"]]
+        return prompt, {
+            "messages": messages, "summaryText": summary_text, "userGoal": user_goal,
+            "rawQuery": raw_query, "memoryHits": _memory_input(hits),
+            "candidates": editable, "existingId": existing_id,
+        }
+
     def execute(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
         if not self.llm.configured:
             return {"outcome": "skip", "reason": "未配置生成用的 LLM"}
@@ -833,29 +883,12 @@ class EvolutionService:
         preferences = self._save_session_preferences(summary.get("preferences"), session_key=session_key, messages=messages)
         if not summary_text:
             return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
-        user_goal = str(summary.get("userGoal") or "")[:200]
-        users = user_contents(messages)
-        raw_query = users[0] if users else ""
-        query = user_goal.strip() or raw_query or summary_text
-        hits = self.memory.recall(agent_id=agent_id, query=query[:500], exclude_session=session_key)
-        history_sessions = count_other_sessions(hits, session_key)
-        repeated = in_session_hits(raw_query, users)
+        context = self._decision_context(summary, messages, session_key, agent_id, summary_text)
+        if context is None:
+            return {"outcome": "skip", "reason": "次数不够", "preferences": preferences}
+        prompt, payload = context
         try:
-            decision = self._model_json(
-                decision_prompt(
-                    summary=summary_text[:500],
-                    user_goal=user_goal,
-                    key_context=str(summary.get("keyContext") or "")[:300],
-                    raw_user_query=raw_query[:200],
-                    history_sessions=history_sessions,
-                    in_session_hits=repeated,
-                    history_threshold=self.settings.history_threshold,
-                    memory_hits=_format_hits(hits),
-                    experiences=_format_experiences(hits),
-                    shortcuts=_format_shortcuts(self.store.list_shortcuts(agent_id, limit=20)),
-                ),
-                max_tokens=512,
-            )
+            decision = self._model_json(prompt, max_tokens=512)
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"决策失败：{exc}", "retry": _transient(exc)}
         outcome = self._apply(
@@ -864,9 +897,11 @@ class EvolutionService:
             agent_id=agent_id,
             messages=messages,
             summary_text=summary_text,
-            user_goal=user_goal,
-            raw_query=raw_query,
-            memory_hits=_memory_input(hits),
+            user_goal=payload["userGoal"],
+            raw_query=payload["rawQuery"],
+            memory_hits=payload["memoryHits"],
+            candidates=payload["candidates"],
+            existing_id=payload["existingId"],
         )
         if preferences:
             outcome["preferences"] = preferences
@@ -885,6 +920,8 @@ class EvolutionService:
         raw_query: str,
         memory_hits: list[dict[str, str]] | None = None,
         preferences: int = 0,
+        candidates: list[dict[str, str]] | None = None,
+        existing_id: str = "",
     ) -> dict[str, Any]:
         kind = str(decision.get("decision") or "").lower()
         action = str(decision.get("action") or "").lower()
@@ -900,6 +937,8 @@ class EvolutionService:
             return {"outcome": "skip", "reason": "当前配置不生成经验"}
         if kind == "shortcut" and not allow_shortcuts:
             return {"outcome": "skip", "reason": "当前配置不生成常用语"}
+        if existing_id and kind == "shortcut":
+            return {"outcome": "skip", "reason": "本会话已有经验，只能修订或跳过"}
         if kind == "shortcut":
             return self._shortcut(
                 decision,
@@ -909,6 +948,20 @@ class EvolutionService:
                 raw_query=raw_query,
                 confidence=confidence,
             )
+        name = str(decision.get("skillName") or "")
+        task = _task_key(user_goal, raw_query)
+        allowed = {row["id"]: row for row in (candidates or [])}
+        target = existing_id
+        if not target and action == "update":
+            target = str(decision.get("targetId") or "")
+            if target not in allowed:
+                return {"outcome": "skip", "reason": "目标不在本人可修订的经验中，请重新召回后再试"}
+        if not target:
+            target = next((row["id"] for row in allowed.values()
+                           if (task and row["taskKey"] == task) or _near_name(name, row["name"])), "")
+        if target:
+            decision = {**decision, "action": "update", "targetId": target,
+                        "note": "本会话或同类任务已有经验，已改为修订原条目。"}
         return self._experience(
             decision,
             session_key=session_key,
@@ -916,6 +969,7 @@ class EvolutionService:
             messages=messages,
             summary_text=summary_text,
             user_goal=user_goal,
+            task_key=task,
             confidence=confidence,
             memory_hits=memory_hits or [],
             preferences=preferences,
@@ -930,6 +984,7 @@ class EvolutionService:
         messages: list[dict[str, str]],
         summary_text: str,
         user_goal: str,
+        task_key: str,
         confidence: float,
         memory_hits: list[dict[str, str]] | None = None,
         preferences: int = 0,
@@ -947,6 +1002,8 @@ class EvolutionService:
                 "",
             )
             prior_experience = self._prior_experience(target) or matched
+            if not prior_experience:
+                return {"outcome": "skip", "reason": "待修订经验已变更，请重新召回后再试"}
             remembered = [item for item in remembered if item.get("id") != target]
         prompt = skill_prompt(
             title=title,
@@ -962,6 +1019,9 @@ class EvolutionService:
                 step="experience",
                 prompt=prompt,
                 payload={
+                    "messages": [item for item in messages if item["role"] in {"tool", "toolResult"}],
+                    "taskKey": task_key,
+                    "note": decision.get("note"),
                     "confidence": confidence,
                     "targetId": str(decision.get("targetId") or ""),
                     "action": str(decision.get("action") or ""),
@@ -977,6 +1037,9 @@ class EvolutionService:
             session_key=session_key,
             agent_id=agent_id,
             payload={
+                "messages": messages,
+                "taskKey": task_key,
+                "note": decision.get("note"),
                 "confidence": confidence,
                 "targetId": str(decision.get("targetId") or ""),
                 "action": str(decision.get("action") or ""),
@@ -1170,6 +1233,7 @@ class EvolutionService:
                 "status": "pending",
                 "form": "skill-md",
                 "sessionKey": session_key,
+                **({"taskKey": payload["taskKey"]} if payload.get("taskKey") else {}),
                 "scripts": _files(draft.get("scripts")),
                 "references": _files(draft.get("references")),
             },
@@ -1195,6 +1259,7 @@ class EvolutionService:
             confidence = 0.0
         return {
             "outcome": "experience",
+            **({"note": payload["note"]} if payload.get("note") else {}),
             "status": "pending",
             "action": "update" if replace else "create",
             "id": saved["id"],
@@ -1325,7 +1390,7 @@ def _format_experiences(hits: list[dict[str, Any]]) -> str:
     if not rows:
         return "（无）"
     return "\n".join(
-        f"- {item.get('id') or ''} {item.get('name') or ''}: {str(item.get('snippet') or '')[:160]}"
+        f"- {item.get('id') or ''} {item.get('name') or ''}: {str(item.get('snippet') or item.get('content') or '')[:160]}"
         for item in rows
     )
 

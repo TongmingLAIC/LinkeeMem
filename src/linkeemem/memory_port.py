@@ -141,6 +141,27 @@ class EnginePlane:
             "skillName": str(metadata.get("skillName") or ""),
         }
 
+    def session_experience(self, profile: str, person: str, key: str) -> dict[str, Any] | None:
+        """按人和会话查当前经验，不受关键词召回条数限制。"""
+        import json
+        import sqlite3
+        from contextlib import closing
+
+        database = self._mcp.load_settings(profile).data.storage_dir / "memory.db"
+        if not database.is_file():
+            return None
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                """SELECT id, content, metadata FROM memory_v2
+                   WHERE profile=? AND person=? AND status='active' AND kind='experience'
+                   AND json_valid(metadata) AND json_extract(metadata,'$.sessionKey')=?
+                   AND json_extract(metadata,'$.status') IN ('pending','approved')
+                   ORDER BY updated_at DESC, id DESC LIMIT 1""", (profile, person, key),
+            ).fetchone()
+        if not row:
+            return None
+        return {"id": row[0], "content": row[1], "metadata": json.loads(row[2]), "kind": "experience"}
+
     def tool_definitions(self) -> list[dict[str, Any]]:
         return list(self._mcp.definitions().values())
 
@@ -621,9 +642,7 @@ class SharedMemory:
 
         return self._session("write", session_key, write)
 
-    @timed("memory.recall_context")
     def recall(self, *, agent_id: str, query: str, exclude_session: str) -> list[dict[str, Any]]:
-        del agent_id, exclude_session
         text = query.strip()
         if not text:
             return []
@@ -651,10 +670,54 @@ class SharedMemory:
             kept = [
                 item for item in results
                 if isinstance(item, dict) and _visible_memory(item, visibility if isinstance(visibility, dict) else None)
+                and (not exclude_session or _meta(item).get("sessionKey") != exclude_session)
             ]
             return [_hit(item) for item in kept]
 
-        return self._session("read", "linkee-recall", read)
+        with span("memory.recall_context", agent_id=agent_id[:120]):
+            return self._session("read", "linkee-recall", read)
+
+    def session_experience(self, session_key: str) -> dict[str, Any] | None:
+        """仅返回本人在该会话可修订的经验。"""
+        scope = _recall_visibility()
+        if scope is _DENY:
+            return None
+        person, _ = _resolve_owner("", current_device.get(), current_agent.get())
+        lookup = getattr(self.plane, "session_experience", None)
+        if callable(lookup):
+            item = lookup(self.profile, person, session_key)
+            if item and _visible_memory(item, scope):
+                return _experience_hit(item)
+            return None
+        # 兼容没有直接查会话能力的存储。
+        hits = self.recall_query(query=session_key, kinds=["experience"], top_k=100, person=person).hits
+        return next((hit for hit in hits if hit["sessionKey"] == session_key
+                     and hit.get("reviewStatus") in {"pending", "approved"} and _visible_memory(hit, scope)), None)
+
+    def experience_context(self, query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """分开检索可见经验与团队技能，只有作者可以把经验作为修订目标。"""
+        scope = _recall_visibility()
+        if scope is _DENY:
+            return [], []
+        visibility = scope or {}
+        owner, _ = _resolve_owner("", current_device.get(), current_agent.get())
+        page = self.recall_query(query=query, top_k=10, kinds=["experience"], scope_filter=["global", "profile"],
+                                 member_persons=visibility.get("member_persons"),
+                                 include_team=bool(visibility.get("include_team")))
+        experiences = []
+        for item in page.hits:
+            if not _visible_memory(item, scope) or item.get("reviewStatus") not in {"approved", "pending"}:
+                continue
+            experiences.append({**item, "editable": item.get("person") == owner})
+        if scope and not scope.get("include_team"):
+            return experiences, []
+
+        def search(operation_id: str) -> list[dict[str, Any]]:
+            data = self.plane.call("lk_skill_search", {"operation_id": operation_id, "profile": self.profile,
+                                                        "query": query, "top_k": 5})
+            return [row for row in (data.get("results") or [])[:5] if isinstance(row, dict)]
+
+        return experiences, self._session("read", "linkee-skill-search", search)
 
     @timed("memory.recall")
     def recall_query(
@@ -670,6 +733,7 @@ class SharedMemory:
         member_persons: list[str] | None = None,
         include_team: bool = False,
         origins: list[str] | None = None,
+        kinds: list[str] | None = None,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -684,6 +748,8 @@ class SharedMemory:
             }
             if scope_filter:
                 arguments["scope_filter"] = scope_filter
+            if kinds:
+                arguments["kinds"] = kinds
             # Filter in the store so top_k counts only matching memories.
             if layer in LAYERS:
                 arguments["layer"] = layer
@@ -707,7 +773,10 @@ class SharedMemory:
             if not isinstance(results, list):
                 return [], False
             reported = payload.get("hasMore") if isinstance(payload, dict) else None
-            return [_public_hit(item) for item in results if isinstance(item, dict)], reported if isinstance(reported, bool) else None
+            convert = _experience_hit if kinds == ["experience"] else _public_hit
+            rows = [convert(item) for item in results
+                    if isinstance(item, dict) and (not kinds or item.get("kind") in kinds)]
+            return rows, reported if isinstance(reported, bool) else None
 
         found, reported = self._session("read", "linkee-recall", read)
         filtered = _filter_device(
@@ -1016,6 +1085,13 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
         "id": str(item.get("id") or ""),
         "name": str(metadata.get("name") or ""),
     }
+
+
+def _experience_hit(item: dict[str, Any]) -> dict[str, Any]:
+    """沉淀内部使用的字段，不改变公开召回接口。"""
+    meta = _meta(item)
+    return {**_public_hit(item), "name": str(meta.get("name") or ""), "reviewStatus": str(meta.get("status") or ""),
+            "taskKey": str(meta.get("taskKey") or "")}
 
 
 def _public_hit(item: dict[str, Any]) -> dict[str, Any]:

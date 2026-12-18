@@ -51,7 +51,10 @@ def decision_prompt(
     memory_hits: str,
     experiences: str,
     shortcuts: str,
+    existing_id: str = "",
+    team_skills: str = "（无）",
 ) -> str:
+    constraint = f"本会话已有经验，只能 update 或 skip，targetId 必须为 {existing_id}。" if existing_id else ""
     return f"""你是经验决策专家。根据对话摘要、用户原话、历史记忆和已有经验/常用语，判断是否生成经验或常用语。生成的经验仍是记忆，要等后续评测通过后才成为可直接使用的技能。
 
 对话摘要：
@@ -75,6 +78,10 @@ def decision_prompt(
 
 已有经验：
 {experiences}
+{constraint}
+
+团队技能：
+{team_skills}
 
 已有常用语：
 {shortcuts}

@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS spans (
     span_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL REFERENCES requests(trace_id) ON DELETE CASCADE,
     parent_span_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
     started_at TEXT NOT NULL, ended_at TEXT NOT NULL, offset_ms REAL NOT NULL,
-    duration_ms REAL NOT NULL, status TEXT NOT NULL, error_type TEXT
+    duration_ms REAL NOT NULL, status TEXT NOT NULL, error_type TEXT, agent_id TEXT
 );
 CREATE INDEX IF NOT EXISTS spans_trace ON spans(trace_id, offset_ms);
 """
@@ -68,6 +68,11 @@ def database(*, create: bool = True) -> Iterator[sqlite3.Connection]:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
             connection.executescript(SCHEMA)
+            if not any(row[1] == "agent_id" for row in connection.execute("PRAGMA table_info(spans)")):
+                # 多进程第一次打开旧追踪库时，持写锁后再检查一次。
+                connection.execute("BEGIN IMMEDIATE")
+                if not any(row[1] == "agent_id" for row in connection.execute("PRAGMA table_info(spans)")):
+                    connection.execute("ALTER TABLE spans ADD COLUMN agent_id TEXT")
         yield connection
         if create:
             connection.commit()
@@ -156,7 +161,9 @@ def request(tool: str, profile: str, caller: str, *, person: str = "", transport
             with trace.lock:
                 rows = list(trace.spans)
             connection.executemany(
-                "INSERT INTO spans VALUES (:span_id,:trace_id,:parent_span_id,:name,:kind,:started_at,:ended_at,:offset_ms,:duration_ms,:status,:error_type)", rows,
+                "INSERT INTO spans (span_id,trace_id,parent_span_id,name,kind,started_at,ended_at,offset_ms,"
+                "duration_ms,status,error_type,agent_id) VALUES (:span_id,:trace_id,:parent_span_id,:name,"
+                ":kind,:started_at,:ended_at,:offset_ms,:duration_ms,:status,:error_type,:agent_id)", rows,
             )
         try:
             _write(finish)
@@ -166,14 +173,14 @@ def request(tool: str, profile: str, caller: str, *, person: str = "", transport
 
 
 @contextmanager
-def span(name: str, kind: str = "phase") -> Iterator[None]:
+def span(name: str, kind: str = "phase", *, agent_id: str | None = None) -> Iterator[None]:
     trace = current_trace.get()
     if trace is None:
         yield
         return
     started = time.perf_counter()
     row = {"span_id": uuid.uuid4().hex, "trace_id": trace.trace_id, "parent_span_id": current_span.get(),
-           "name": name[:120], "kind": kind, "started_at": timestamp(), "offset_ms": (started - trace.started) * 1000}
+           "name": name[:120], "kind": kind, "agent_id": agent_id, "started_at": timestamp(), "offset_ms": (started - trace.started) * 1000}
     token = current_span.set(row["span_id"])
     error = None
     try:
@@ -272,7 +279,7 @@ def completed_event(name: str, duration_ms: float) -> None:
     row = {"span_id": uuid.uuid4().hex, "trace_id": trace.trace_id, "parent_span_id": current_span.get(),
            "name": name[:120], "kind": "phase", "started_at": (now - timedelta(milliseconds=elapsed)).isoformat(timespec="milliseconds"),
            "ended_at": now.isoformat(timespec="milliseconds"), "offset_ms": (ended - trace.started) * 1000 - elapsed,
-           "duration_ms": elapsed, "status": "recorded", "error_type": None}
+           "duration_ms": elapsed, "status": "recorded", "error_type": None, "agent_id": None}
     with trace.lock:
         trace.spans.append(row)
 

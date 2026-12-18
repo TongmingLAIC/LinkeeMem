@@ -135,7 +135,7 @@ class ScriptedLLM:
         return self.replies.pop(0)
 
 
-def build(tmp, llm=None, rounds=3, plane=None):
+def build(tmp, llm=None, rounds=3, plane=None, *, history_threshold=0):
     plane = plane or FakePlane()
     memory = SharedMemory(plane, "shared")
     settings = Settings(
@@ -144,6 +144,7 @@ def build(tmp, llm=None, rounds=3, plane=None):
         llm_api_key="key",
         llm_model="m",
         accumulate_rounds=rounds,
+        history_threshold=history_threshold,  # 单轮脚本覆盖生成流程，频次规则由 test_experience_dedup 单测。
     )
     evolution = EvolutionService(EvolutionStore(Path(tmp)), memory, llm or ScriptedLLM([]), settings)
     return Server(evolution, memory, plane, "shared"), plane

@@ -381,7 +381,7 @@ class RoundThresholdTests(unittest.TestCase):
         if prime:
             store.update_dream_timing(prime)
         # No accumulate_rounds given: the default is what is under test.
-        settings = Settings(data_dir=Path(tmp), llm_base_url="http://llm", llm_api_key="key", llm_model="m")
+        settings = Settings(data_dir=Path(tmp), llm_base_url="http://llm", llm_api_key="key", llm_model="m", history_threshold=0)
         memory = SharedMemory(FakePlane(), "shared")
         return Server(EvolutionService(store, memory, llm, settings), memory, memory.plane, "shared")
 
