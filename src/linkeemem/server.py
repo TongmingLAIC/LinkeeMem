@@ -398,7 +398,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup": {
         "name": "memory_rollup",
-        "description": "按查询收集多人的个人记忆，返回提示词。由当前智能体的模型收成团队记忆。",
+        "description": "汇总团队记忆、已通过的经验和已批准的共享，返回提示词和 rollupId。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -407,7 +407,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_TOP_K,
-                    "description": "最多收集几条个人记忆，1 到 100 之间的整数，默认 20。处理方式同 memory_recall 的 top_k：超出范围的收到范围内，不是数字时用默认值。",
+                    "description": "最多收集几条已共享记忆，1 到 100 之间的整数，默认 20。处理方式同 memory_recall 的 top_k：超出范围的收到范围内，不是数字时用默认值。",
                 },
             },
             "required": ["query"],
@@ -415,11 +415,11 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup_commit": {
         "name": "memory_rollup_commit",
-        "description": "把模型输出的团队记忆 JSON 写入 layer=team。output 来自 memory_rollup 的 prompt。",
+        "description": "使用 memory_rollup 返回的 rollupId 提交团队记忆。每条结果的 sources 必须引用本次候选编号。",
         "inputSchema": {
             **_OBJECT,
-            "properties": {"output": {"type": "string"}},
-            "required": ["output"],
+            "properties": {"output": {"type": "string"}, "rollupId": {"type": "string"}},
+            "required": ["output", "rollupId"],
         },
     },
     "evolution_ingest": {
@@ -829,7 +829,7 @@ class Server:
             content = str(arguments.get("content") or "").strip()
             if not content:
                 raise ValueError("缺少 content")
-            metadata = arguments.get("metadata") if isinstance(arguments.get("metadata"), dict) else {}
+            metadata = _submitted_metadata(arguments.get("metadata"))
             session_key = str(arguments.get("sessionKey") or "")
             if session_key:
                 metadata = {**metadata, "sessionKey": session_key}
@@ -885,7 +885,7 @@ class Server:
                 if isinstance(entry.get("kind"), str) and entry["kind"]:
                     item["kind"] = entry["kind"]
                 if isinstance(entry.get("metadata"), dict):
-                    item["metadata"] = entry["metadata"]
+                    item["metadata"] = _submitted_metadata(entry["metadata"])
                 items.append(item)
             if not items:
                 raise ValueError("items 里没有可写入的内容")
@@ -1001,17 +1001,20 @@ class Server:
             if not query:
                 raise ValueError("缺少 query")
             top_k, note = _top_k(arguments, 20)
-            collected = self.memory.rollup(query=query, top_k=top_k)
+            collected = self.memory.rollup(query=query, top_k=top_k, store=self.evolution.store)
             collected["topK"] = top_k
             if note:
                 collected["note"] = note
             return collected
         if name == "memory_rollup_commit":
+            rollup_id = str(arguments.get("rollupId") or "").strip()
+            if not rollup_id:
+                raise ValueError("先调 memory_rollup 拿到 rollupId，再传给 memory_rollup_commit")
             output = arguments.get("output")
             text = json.dumps(output, ensure_ascii=False) if isinstance(output, dict) else str(output or "").strip()
             if not text:
                 raise ValueError("缺少 output")
-            return self.memory.commit_team(text)
+            return self.memory.commit_team(text, rollup_id=rollup_id, store=self.evolution.store)
         if name == "memory_forget":
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
@@ -1117,6 +1120,17 @@ def build_app() -> Server:
     )
     evolution.start_dreaming()
     return Server(evolution, memory, plane, shared_profile())
+
+
+def _submitted_metadata(value: Any) -> dict[str, Any]:
+    """保留成员提交的原始状态，但自报已通过不能成为团队汇总的审批依据。"""
+    metadata = value if isinstance(value, dict) else {}
+    auth = current_auth.get()
+    if auth and auth.role != "admin" and (
+        metadata.get("shareStatus") == "approved" or metadata.get("status") == "approved"
+    ):
+        return {**metadata, "selfReportedApproval": True}
+    return metadata
 
 
 def _library_name(value: Any) -> str:

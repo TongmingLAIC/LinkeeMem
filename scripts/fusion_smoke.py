@@ -62,7 +62,7 @@ class Smoke:
 
     async def product(self) -> None:
         call = self.call
-        saved = await call("memory_save", content="海星发布定在周三", kind="decision", person="tester")
+        saved = await call("memory_save", content="海星发布定在周三", kind="decision", person="tester", layer="team")
         await call("memory_save_batch", items=[{"content": "青松仓库已签收"}])
         messages = [{"role": "user", "content": "请统计三份报告的页数"}]
         await call("memory_import_conversation", messages=messages, sessionKey="demo")
@@ -73,7 +73,10 @@ class Smoke:
         await call("device_list")
         summary = await call("memory_rollup", query="海星发布")
         check(summary.get("needsModel") and summary.get("prompt"), "团队汇总未交回宿主")
-        await call("memory_rollup_commit", output={"items": []})
+        committed = await call("memory_rollup_commit", rollupId=summary["rollupId"], output={"items": [
+            {"content": "海星周三发布", "kind": "decision", "sources": ["c1"]},
+        ]})
+        check(committed["count"] == 1 and not committed["dropped"], "汇总提交未接受有效来源")
         await call("memory_forget", id=saved["id"])
         check(not (await call("evolution_status"))["llmConfigured"], "冒烟环境误启用了模型")
         await call("dream_status")

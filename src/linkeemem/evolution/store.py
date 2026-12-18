@@ -216,6 +216,19 @@ class EvolutionStore:
             "payload": json.loads(row["payload"]),
         }
 
+    def save_rollup(self, profile: str, sources: dict[str, str]) -> str:
+        """团队汇总只缓存编号映射，不保留提示词和来源正文。"""
+        key = f"team-rollup:{profile}:{uuid.uuid4().hex}"
+        self.save_pending(session_key=key, agent_id=profile, step="team", prompt="", payload=sources)
+        return key
+
+    def rollup_sources(self, profile: str, rollup_id: str) -> dict[str, str]:
+        """只接受当前库的汇总，拒绝其它库和普通会话的待续跑记录。"""
+        pending = self.load_pending(rollup_id) if rollup_id.startswith(f"team-rollup:{profile}:") else None
+        if not pending or pending["step"] != "team" or pending["agent_id"] != profile:
+            raise ValueError("rollupId 无效，请在当前库先调 memory_rollup 拿到 rollupId")
+        return pending["payload"]
+
     @timed("evolution.pending_delete")
     def delete_pending(self, session_key: str) -> None:
         with self._locked():

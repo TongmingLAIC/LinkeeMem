@@ -127,6 +127,8 @@ class TopKTests(unittest.TestCase):
             self.assertEqual(schema["inputSchema"]["properties"]["top_k"]["maximum"], MAX_TOP_K)
 
     def test_rollup_reads_top_k_the_same_way(self):
+        for item in self.plane.saved:
+            item["metadata"]["layer"] = "team"
         default = rollup(self.server)
         self.assertEqual((default["count"], default["topK"], "note" in default), (20, 20, False))
         cut = rollup(self.server, top_k=500)

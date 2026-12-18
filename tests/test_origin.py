@@ -27,7 +27,7 @@ SUMMARY_WITH_A_PREFERENCE = (
 EXPERIENCE_DECISION = (
     '{"decision":"experience","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}'
 )
-ROLLED_UP = '{"items":[{"content":"团队决定周五发布","kind":"decision","people":["张三"]}]}'
+ROLLED_UP = '{"items":[{"content":"团队决定周五发布","kind":"decision","sources":["c1"],"people":["张三"]}]}'
 
 
 class BatchPlane(ReceiptPlane):
@@ -104,9 +104,10 @@ class WritePathTests(unittest.TestCase):
         self.llm.script = [FACTS]
         self.assertTrue(self.server.evolution.note_material(source="kb_add_text", content="发布规范"))
         self.assertEqual(self.server.evolution.dream_once()["materials"][0]["saved"], 2)
+        self.server.call_tool("memory_save", {"content": "部署安排在周五", "layer": "team"})
         asked = self.server.call_tool("memory_rollup", {"query": "部署"})
         self.assertTrue(asked["needsModel"])
-        self.server.call_tool("memory_rollup_commit", {"output": ROLLED_UP})
+        self.server.call_tool("memory_rollup_commit", {"output": ROLLED_UP, "rollupId": asked["rollupId"]})
 
         by_content = {item["content"]: item["metadata"]["origin"] for item in self.saved()}
         self.assertEqual(by_content["回答尽量简短"], "model")  # a preference from the conversation summary

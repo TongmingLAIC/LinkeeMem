@@ -464,10 +464,10 @@ class LinkeeMemTests(unittest.TestCase):
 
     def test_people_rollup_into_team_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
-            server, plane = build(tmp)
+            server, plane = build(tmp, plane=ReceiptPlane())
             try:
                 for person, content in (("张三", "发布前先跑迁移"), ("李四", "发布窗口定在周二")):
-                    server.call_tool("memory_save", {"content": content, "person": person, "kind": "decision"})
+                    server.call_tool("memory_save", {"content": content, "person": person, "kind": "decision", "layer": "team"})
                 body = server.call_tool("memory_rollup", {"query": "发布"})
                 self.assertTrue(body["needsModel"])
                 self.assertEqual(body["people"], ["张三", "李四"])
@@ -475,17 +475,18 @@ class LinkeeMemTests(unittest.TestCase):
                 committed = server.call_tool(
                     "memory_rollup_commit",
                     {
-                        "output": '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","people":["张三","李四"]}]}',
+                        "rollupId": body["rollupId"],
+                        "output": '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","sources":["c1","c2"],"people":["张三","李四"]}]}',
                     },
                 )
                 self.assertEqual(committed["count"], 1)
                 team = server.call_tool("memory_recall", {"query": "发布", "layer": "team"})
                 results = team["results"]
-                self.assertEqual(len(results), 1)
+                self.assertEqual(len(results), 3)
                 self.assertEqual(results[0]["layer"], "team")
                 self.assertEqual(results[0]["content"], "发布前先跑迁移，窗口定在周二")
                 members = [item for item in plane.saved if (item["metadata"] or {}).get("layer") == "member"]
-                self.assertEqual(len(members), 2)
+                self.assertEqual(len(members), 0)
             finally:
                 server.evolution.store.close()
 
@@ -738,11 +739,14 @@ class LinkeeMemTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             server, plane = build(tmp, plane=ReceiptPlane())
             try:
-                output = '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","people":["张三","李四"]}]}'
-                server.call_tool("memory_rollup_commit", {"output": output})
-                second = server.call_tool("memory_rollup_commit", {"output": output})
+                server.call_tool("memory_save", {"content": "发布窗口定在周二", "person": "张三", "layer": "team"})
+                first = server.call_tool("memory_rollup", {"query": "发布"})
+                output = '{"items":[{"content":"发布前先跑迁移，窗口定在周二","kind":"decision","sources":["c1"],"people":["张三"]}]}'
+                server.call_tool("memory_rollup_commit", {"output": output, "rollupId": first["rollupId"]})
+                again = server.call_tool("memory_rollup", {"query": "发布"})
+                second = server.call_tool("memory_rollup_commit", {"output": output, "rollupId": again["rollupId"]})
                 self.assertTrue(second["results"][0]["deduplicated"])
-                self.assertEqual(len([item for item in plane.saved if item["metadata"].get("layer") == "team"]), 1)
+                self.assertEqual(len([item for item in plane.saved if item["metadata"].get("person") == "team"]), 1)
             finally:
                 server.evolution.store.close()
 
