@@ -503,7 +503,7 @@ class TeamMixedTests(unittest.TestCase):
 
     def test_the_background_settles_two_members_with_one_key_separately(self):
         with tempfile.TemporaryDirectory() as tmp:
-            llm = RecordingLLM([SUMMARY, DECISION, DRAFT] * 2)
+            llm = RecordingLLM([SUMMARY, DECISION, DRAFT, "{}"] * 2)
             self.server, plane = build(tmp, llm, rounds=1)
             try:
                 self.server.evolution.configure_dream({"idleSeconds": 0, "accumulateRounds": 1, "intervalSeconds": 5})

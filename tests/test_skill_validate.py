@@ -113,7 +113,7 @@ class ContinuationTests(unittest.TestCase):
             llm = ChatClient(f"http://127.0.0.1:{http.server_port}", "fake", "local", extra_body={})
             server, plane = build(folder, llm)
             try:
-                with patch.dict(os.environ, {"LINKEE_DREAM_SKILL_TOKENS": "5132"}):
+                with patch.dict(os.environ, {"LINKEE_DREAM_SKILL_TOKENS": "5132", "LINKEE_DREAM_SCORE": "0"}):
                     result = server.evolution._experience(
                         {}, session_key="s", agent_id="WorkBuddy", messages=[],
                         summary_text="部署", user_goal="部署", confidence=0.9, task_key="deploy",

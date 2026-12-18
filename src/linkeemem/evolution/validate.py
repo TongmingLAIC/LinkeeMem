@@ -19,6 +19,13 @@ TOO_LONG = "经验超过 300 行，请精简后重新生成"
 VALIDATION_ERRORS = (BAD_HEADER, BAD_NAME, TOO_LONG)
 
 
+def clean_note(value: Any) -> str:
+    """经验评分意见与修订说明同样不保留本机路径或密钥。"""
+    if not isinstance(value, str):
+        return ""
+    return _PRIVATE.sub(lambda m: "<路径>" if m["path"] else "<密钥>", value).strip()[:300]
+
+
 @dataclass
 class CheckResult:
     draft: dict[str, Any]

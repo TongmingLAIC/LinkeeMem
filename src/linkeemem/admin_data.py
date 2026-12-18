@@ -26,6 +26,14 @@ def memory_database(workspace: str) -> Path:
     return library_root() / "storage" / workspace / "memory.db"
 
 
+def _experience_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    score = metadata.get("qualityScore")
+    return {
+        "qualityScore": score if type(score) is int and 0 <= score <= 10 else None,
+        "draft": metadata.get("draft") is True,
+    }
+
+
 def list_experiences(workspace: str) -> list[dict[str, Any]]:
     database = memory_database(workspace)
     if not database.exists():
@@ -48,6 +56,7 @@ def list_experiences(workspace: str) -> list[dict[str, Any]]:
         items.append(
             {
                 "id": item_id,
+                **_experience_fields(metadata),
                 "name": str(metadata.get("name") or "experience"),
                 "person": str(metadata.get("person") or metadata.get("agent") or ""),
                 "status": str(metadata.get("status") or "pending"),
@@ -56,6 +65,7 @@ def list_experiences(workspace: str) -> list[dict[str, Any]]:
                 "createdAt": created_at,
             }
         )
+    items.sort(key=lambda item: -1 if item["qualityScore"] is None else item["qualityScore"], reverse=True)
     return items
 
 
@@ -66,6 +76,9 @@ def get_experience(workspace: str, item_id: str) -> dict[str, Any]:
     metadata = row["metadata"]
     return {
         "id": row["id"],
+        **_experience_fields(metadata),
+        "qualityDetail": metadata.get("qualityDetail") if isinstance(metadata.get("qualityDetail"), dict) else {},
+        "qualityNotes": str(metadata.get("qualityNotes") or ""),
         "name": str(metadata.get("name") or "experience"),
         "description": str(metadata.get("description") or ""),
         "person": str(metadata.get("person") or metadata.get("agent") or ""),

@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
-from linkeemem.fusion_flags import dream_preferences, dream_skill_tokens
-from linkeemem.evolution.validate import VALIDATION_ERRORS, check_skill
+from linkeemem.fusion_flags import dream_preferences, dream_score_enabled, dream_skill_tokens
+from linkeemem.evolution.validate import VALIDATION_ERRORS, check_skill, clean_note
 from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
 from linkeemem.evolution.prompts import (
     decision_prompt,
     material_prompt,
+    score_prompt,
     shortcut_prompt,
     skill_prompt,
     summary_prompt,
@@ -1015,21 +1016,23 @@ class EvolutionService:
             prior_memories=_format_memory_input(remembered),
             prior_experience=prior_experience,
         )
+        payload = {
+            "taskKey": task_key,
+            "note": decision.get("note"),
+            "confidence": confidence,
+            "targetId": target,
+            "action": action,
+            "upgradeType": decision.get("upgradeType"),
+            "changeSummary": clean_note(decision.get("changeSummary")),
+            "messages": [item for item in messages if item["role"] in {"tool", "toolResult"}],
+        }
         if not self.llm.configured:
             return self._ask_model(
                 session_key=session_key,
                 agent_id=agent_id,
                 step="experience",
                 prompt=prompt,
-                payload={
-                    "messages": [item for item in messages if item["role"] in {"tool", "toolResult"}],
-                    "taskKey": task_key,
-                    "note": decision.get("note"),
-                    "confidence": confidence,
-                    "targetId": str(decision.get("targetId") or ""),
-                    "action": str(decision.get("action") or ""),
-                    "preferences": preferences,
-                },
+                payload={**payload, "preferences": preferences},
             )
         try:
             draft = self._model_json(prompt, max_tokens=dream_skill_tokens())
@@ -1039,15 +1042,28 @@ class EvolutionService:
             draft,
             session_key=session_key,
             agent_id=agent_id,
-            payload={
-                "messages": messages,
-                "taskKey": task_key,
-                "note": decision.get("note"),
-                "confidence": confidence,
-                "targetId": str(decision.get("targetId") or ""),
-                "action": str(decision.get("action") or ""),
-            },
+            payload={**payload, "scoreSummary": summary_text},
         )
+
+    def _score_experience(self, content: str, summary: str) -> dict[str, Any]:
+        """评分可选，网络或模型响应异常都不影响写入已校验的经验。"""
+        if not self.llm.configured or not dream_score_enabled():
+            return {}
+        try:
+            result = self._model_json(score_prompt(content, summary), max_tokens=400)
+        except Exception as exc:  # 兼容宿主注入的模型客户端，其异常类型不固定。
+            _log.warning("experience_score_failed", extra={"errorType": type(exc).__name__})
+            return {}
+        scores = result.get("scores")
+        keys = ("triggers", "steps", "pitfalls", "reusable", "safe")
+        if not isinstance(scores, dict) or any(
+            type(scores.get(k)) is not int or not 0 <= scores[k] <= 2 for k in keys
+        ):
+            return {}
+        detail = {k: scores[k] for k in keys}
+        total = sum(detail.values())
+        return {"qualityScore": total, "qualityDetail": detail, "draft": total < 6,
+                "qualityNotes": clean_note(result.get("notes"))}
 
     def _save_session_preferences(
         self, raw: Any, *, session_key: str, messages: list[dict[str, str]],
@@ -1223,8 +1239,11 @@ class EvolutionService:
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
         replace = self._replaceable_experience(target) if action == "update" else ""
-        # 旧版一归档就查不到了。先记下它发布出去的技能，写完新版再撤下。
-        retired_skill = str((self.memory.lookup(replace) or {}).get("skillName") or "") if replace else ""
+
+        quality = self._score_experience(content, payload["scoreSummary"]) if "scoreSummary" in payload else {}
+        # 旧版一归档就查不到了。先记下它的版本和已发布技能。
+        previous = (self.memory.lookup(replace) or {}) if replace else {}
+        retired_skill = str(previous.get("skillName") or "")
         record = {
             "content": content,
             "kind": "experience",
@@ -1236,6 +1255,7 @@ class EvolutionService:
                 "shortcut": str(draft.get("shortcut") or "")[:200],
                 "status": "pending",
                 "form": "skill-md",
+                **quality,
                 "triggers": draft["triggers"],
                 "unverified": checked.unverified,
                 "redacted": checked.redacted,
@@ -1266,6 +1286,7 @@ class EvolutionService:
             confidence = 0.0
         return {
             "outcome": "experience",
+            **quality,
             **({"note": payload["note"]} if payload.get("note") else {}),
             "status": "pending",
             "action": "update" if replace else "create",
