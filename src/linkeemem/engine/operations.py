@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 from filelock import FileLock
 
@@ -36,6 +37,15 @@ class OperationStore:
             for name in ('lease','request_id','owner_workspace','owner_person','owner_client'):
                 if name not in columns:db.execute('ALTER TABLE operations ADD COLUMN '+name+' TEXT')
 
+            if 'created_at' not in columns:
+                db.execute('ALTER TABLE operations ADD COLUMN created_at REAL')
+                # Give pre-upgrade operations a full grace period.
+                db.execute('UPDATE operations SET created_at=?', (time.time(),))
+            db.execute('CREATE INDEX IF NOT EXISTS idx_operations_created ON operations(created_at)')
+            cutoff = time.time() - 1800
+            db.execute('DELETE FROM skills WHERE operation IN (SELECT id FROM operations WHERE created_at < ?)', (cutoff,))
+            db.execute('DELETE FROM operations WHERE created_at < ?', (cutoff,))
+
     def connect(self):
         return sqlite3.connect(self.path, timeout=30)
 
@@ -61,8 +71,8 @@ class OperationStore:
         token = uuid.uuid4().hex
         owner = self._owner()
         with self.connect() as db:
-            db.execute('INSERT INTO operations(id,session,revision,mode,lease,request_id,owner_workspace,owner_person,owner_client) VALUES (?,?,?,?,?,?,?,?,?)',
-                       (token, session_id or uuid.uuid4().hex, revision, mode, lease, request_id, *owner))
+            db.execute('INSERT INTO operations(id,session,revision,mode,lease,request_id,owner_workspace,owner_person,owner_client,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                       (token, session_id or uuid.uuid4().hex, revision, mode, lease, request_id, *owner, time.time()))
         return {'operation_id': token, 'profile': self.profile,
                 'revision': revision, 'mode': mode}
 

@@ -123,6 +123,20 @@ class OperationOwnershipTests(unittest.TestCase):
             store.close(operation)
             release.assert_called_once_with("fixture-lease")
 
+    def test_expired_operation_and_its_skills_are_reclaimed(self):
+        store = OperationStore(self.settings)
+        expired = store.begin()["operation_id"]
+        live = store.begin()["operation_id"]
+        with store.connect() as db:
+            db.execute("UPDATE operations SET created_at=? WHERE id=?", (time.time() - 1801, expired))
+            db.execute("INSERT INTO skills VALUES (?, 'old', '{}')", (expired,))
+        reopened = OperationStore(self.settings)
+        with self.assertRaises(ValueError):
+            reopened.load(expired)
+        self.assertEqual(reopened.load(live)[2], "read")
+        with reopened.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM skills").fetchone()[0], 0)
+
     def test_legacy_schema_remains_personal_only_and_is_migrated_without_rebinding(self):
         path = self.settings.data.storage_dir / "operations.sqlite3"
         path.parent.mkdir(parents=True)
