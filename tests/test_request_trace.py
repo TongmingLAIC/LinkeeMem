@@ -193,10 +193,20 @@ for index in range(6):
             tracing.query("alpha", {"since": ["invalid"]})
         with tracing.database() as connection:
             connection.execute("UPDATE requests SET status='running', ended_at=NULL, duration_ms=NULL")
-        with mock.patch.object(os, "kill", side_effect=ProcessLookupError):
+        with mock.patch.object(tracing, "_check_process", side_effect=ProcessLookupError):
             result = tracing.query("alpha", {})["items"][0]
         self.assertEqual(result["status"], "interrupted")
         self.assertIsNone(result["ended_at"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows 进程查询")
+    def test_windows_check_does_not_signal_process(self):
+        with mock.patch.object(os, "kill") as send:
+            tracing._check_process(os.getpid())
+            with subprocess.Popen([sys.executable, "-c", "pass"]) as child:
+                child.wait(timeout=15)
+                with self.assertRaises(ProcessLookupError):
+                    tracing._check_process(child.pid)
+            send.assert_not_called()
 
     def test_real_tools_and_admin_auth(self):
         from linkeemem.server import build_app

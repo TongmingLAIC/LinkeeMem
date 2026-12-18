@@ -190,6 +190,39 @@ def span(name: str, kind: str = "phase") -> Iterator[None]:
         current_span.reset(token)
 
 
+def _check_process(pid: int) -> None:
+    """查询本机进程是否仍存在。Windows 上 os.kill(pid, 0) 会发送控制事件。"""
+    if pid <= 0 or pid > 0xFFFFFFFF:
+        raise ProcessLookupError(pid)
+    if os.name != "nt":
+        os.kill(pid, 0)
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER，进程已退出
+            raise ProcessLookupError(pid)
+        raise ctypes.WinError(error)
+    try:
+        state = kernel.WaitForSingleObject(handle, 0)
+        if state == 0:  # WAIT_OBJECT_0
+            raise ProcessLookupError(pid)
+        if state != 258:  # WAIT_TIMEOUT
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def _visible(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     # 不凭超时猜测结束：活进程上的长请求仍可能在运行。
@@ -198,7 +231,7 @@ def _visible(row: sqlite3.Row) -> dict[str, Any]:
             result["status"] = "unknown"
         else:
             try:
-                os.kill(result["pid"], 0)
+                _check_process(result["pid"])
             except ProcessLookupError:
                 result["status"] = "interrupted"
             except (PermissionError, OSError):
