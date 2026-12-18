@@ -53,7 +53,7 @@ MAX_WORKSPACES = 20
 
 MEMBER_SCOPES = frozenset(
     {
-        "records_ingest", "records_search", "session_checkpoint", "memory_share",
+        "records_ingest", "records_search", "event_read", "session_checkpoint", "memory_share",
         "grants_list",
         "memory_save",
         "memory_save_batch",
@@ -97,7 +97,7 @@ MEMBER_SCOPES = frozenset(
 )
 TEAM_BOT_SCOPES = frozenset(
     {
-        "records_search",
+        "records_search", "event_read",
         "memory_recall",
         "memory_brief",
         "device_list",

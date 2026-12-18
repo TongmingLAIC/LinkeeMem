@@ -671,6 +671,8 @@ def _merge_teams(
             answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:limit]
     else:
         answer = _recall_answer(profile, hits, more, limit, note)
+        if any("events" in page for page in pages):
+            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:5]
         if "currentDevice" in first:
             answer["currentDevice"] = first["currentDevice"]
     return answer
@@ -764,7 +766,7 @@ class Server:
             extras.append(public)
         tools = [*TOOLS.values(), *extras]
         if os.getenv("LINKEE_RECORDS", "0") != "1":
-            tools = [tool for tool in tools if tool["name"] not in {"records_ingest", "records_search"}]
+            tools = [tool for tool in tools if tool["name"] not in {"records_ingest", "records_search", "event_read"}]
         auth = current_auth.get()
         # 列出来的和调得动的用同一个判断：scopes 写成 * 也一样，管理员专属和进程级的工具照样不列。
         if auth is not None:
@@ -1282,9 +1284,13 @@ class Server:
             if not isinstance(include, list) or not all(isinstance(x, str) for x in include):
                 include = ["memory"]
                 note = "；".join(filter(None, [note, "include 需要字符串列表，已使用 memory"]))
-            if "memory" not in include and "records" in include:
-                page = record_tools.search(self.memory.profile, arguments, top_k)
-                return _recall_answer(self.memory.profile, page["results"], page["hasMore"], top_k, note)
+            record_page = {}
+            if "records" in include or "events" in include:
+                record_page = record_tools.search(self.memory.profile, {**arguments, "include": include}, top_k)
+            extra = {"events": record_page.get("events", [])} if "events" in include else {}
+            if "memory" not in include and record_page:
+                members = record_page["results"] if "records" in include else []
+                return {**_recall_answer(self.memory.profile, members, record_page["hasMore"], top_k, note), **extra}
             page = self.memory.recall_query(
                 query=query,
                 between=arguments.get("between"),
@@ -1307,11 +1313,11 @@ class Server:
             from linkeemem.evidence import enrich_hits
             enrich_hits(self.memory.profile, hits, include_evidence="evidence" in include)
             if "records" in include:
-                records_page = record_tools.search(self.memory.profile, arguments, top_k)
+                records_page = record_page
                 combined_count = len(hits) + len(records_page["results"])
                 hits = record_tools.records.merge_results(hits, records_page["results"], top_k)
                 has_more = has_more or records_page["hasMore"] or combined_count > len(hits)
-            return _recall_answer(self.memory.profile, hits, has_more, top_k, note)
+            return {**_recall_answer(self.memory.profile, hits, has_more, top_k, note), **extra}
         if name == "memory_brief":
             limit, note = _count(arguments, "limit", 20, MAX_BRIEF_ITEMS)
             kinds, kind_note = _kinds(arguments, BRIEF_KINDS)

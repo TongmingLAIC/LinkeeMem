@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import handoff, proposals, records
+from . import events, handoff, proposals, records
 from .auth import current_access, current_auth, current_project, project_filter, stamp_save, visible_to
 from .device import current_device
 from .memory_port import _resolve_owner, current_agent
@@ -32,6 +32,9 @@ TOOLS = {item["name"]: item for item in [
     tool("records_search", "按内容、时间和来源查找可见的原始记录。", {
         "query": TEXT, "top_k": {"type": "integer"}, "person": TEXT, "project": SELECTION,
         "between": TIME, "source_type": SELECTION, "include": STRINGS}, ["query"]),
+    tool("event_read", "按单号、事件编号或时间段读取可见事件成员。", {
+        "key": TEXT, "id": TEXT, "between": TIME, "limit": {"type": "integer"}, "cursor": TEXT,
+        "card": {"type": "boolean"}, "project": SELECTION}, []),
     tool("session_checkpoint", "为本人当前会话保存交接要点，下次简报可读。", {
         "session_key": TEXT, "note": TEXT, "items": {"type": "array", "items": {"type": "object"}},
         "project": TEXT}, ["session_key", "note"]),
@@ -59,7 +62,7 @@ def visibility(profile: str, args: dict) -> dict | None:
 def search(profile: str, args: dict, limit: int) -> dict:
     allowed = visibility(profile, args)
     if allowed is None:
-        return {"results": [], "hasMore": False}
+        return {"results": [], "hasMore": False, **({"events": []} if "events" in (args.get("include") or []) else {})}
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("请提供要查的 query")
@@ -67,6 +70,9 @@ def search(profile: str, args: dict, limit: int) -> dict:
                           person=str(args.get("person") or ""), layer=str(args.get("layer") or ""),
                           source_type=args.get("source_type"), between=args.get("between"),
                           device_id=str(args.get("device") or ""), device_type=str(args.get("deviceType") or ""))
+    if isinstance(args.get("include"), list) and "events" in args["include"]:
+        page["events"] = events.block(profile, query, page["results"], visibility=allowed,
+                                     person=str(args.get("person") or ""), layer=str(args.get("layer") or ""))
     auth = current_auth.get()
     if auth and auth.role == "admin":
         from .engine.capabilities.hooks.audit import audit_private
@@ -77,6 +83,29 @@ def search(profile: str, args: dict, limit: int) -> dict:
 def call(app: Any, name: str, args: dict) -> dict:
     from .server import _count
     profile = app.memory.profile
+    if name == "event_read":
+        allowed = visibility(profile, args)
+        if allowed is None:
+            return {"events": [], "cursor": None}
+        limit, note = _count(args, "limit", 50, 200)
+        page = events.read(profile, id=args.get("id"), key=args.get("key"), between=args.get("between"),
+                           cursor=args.get("cursor"), limit=limit, visibility=allowed)
+        if args.get("card") is True:
+            from . import event_cards
+            for event in page["events"]:
+                if not event.get("card") and event["members"]:
+                    request = event_cards.host_request(event["members"])
+                    if request:
+                        event.update(request)
+                        page.update(request)
+                        break
+        auth = current_auth.get()
+        if auth and auth.role == "admin":
+            from .engine.capabilities.hooks.audit import audit_private
+            audit_private(profile, auth.person, name, page["events"])
+        if note:
+            page["note"] = note
+        return page
     if name == "records_search":
         limit, note = _count(args, "top_k", 20, 100)
         answer = search(profile, args, limit)
