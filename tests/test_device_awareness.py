@@ -540,7 +540,7 @@ class EvolutionDevicePersistenceTests(unittest.TestCase):
                             "name": "watch-morning-routine",
                             "description": "晨间手表快捷提醒流程",
                             "shortcut": "晨间提醒",
-                            "skillMd": "# 晨间提醒\n1. 查看天气\n2. 播报日程",
+                            "skillMd": "---\nname: watch-morning-routine\n---\n# 晨间提醒\n1. 查看天气\n2. 播报日程",
                         },
                         ensure_ascii=False,
                     ),

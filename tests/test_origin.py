@@ -110,7 +110,7 @@ class WritePathTests(unittest.TestCase):
 
         by_content = {item["content"]: item["metadata"]["origin"] for item in self.saved()}
         self.assertEqual(by_content["回答尽量简短"], "model")  # a preference from the conversation summary
-        self.assertEqual(by_content["# 部署\n先检查环境"], "model")  # the experience
+        self.assertEqual(by_content["---\nname: deploy-service\n---\n# 部署\n先检查环境"], "model")  # the experience
         self.assertEqual(by_content["发布前先跑数据库迁移"], "model")  # a decision drawn from the document
         self.assertEqual(by_content["上线后观察一小时"], "model")  # a fact drawn from the document
         self.assertEqual(by_content["团队决定周五发布"], "model")  # the team summary

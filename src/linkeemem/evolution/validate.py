@@ -1,0 +1,102 @@
+"""成文后校验经验，敏感内容在展示和落库之前统一替换。"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_PATH = r"(?:[A-Za-z]:\\|/home/|/Users/)"
+_PRIVATE = re.compile(
+    rf"""(?P<path>"{_PATH}[^"\r\n]*"|'{_PATH}[^'\r\n]*'|{_PATH}[^\s"'`<>，。；、)）\]]*)"""
+    r"|(?<![A-Za-z0-9_])(?:sk-|ghp_)[A-Za-z0-9_+=/-]+"
+    r"|(?<![a-zA-Z0-9+/])[a-zA-Z0-9+/]{40,}={0,2}"
+)
+# 原因会进入 dream_sessions，不包含模型正文。
+BAD_HEADER = "经验缺少 SKILL.md frontmatter 或正文，请按模板重新生成"
+BAD_NAME = "经验 name 不合法，请在 frontmatter 和 JSON 里使用相同的英文 kebab-case 名称，最多 64 字符"
+TOO_LONG = "经验超过 300 行，请精简后重新生成"
+VALIDATION_ERRORS = (BAD_HEADER, BAD_NAME, TOO_LONG)
+
+
+@dataclass
+class CheckResult:
+    draft: dict[str, Any]
+    error: str = ""
+    redacted: int = 0
+    unverified: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.error
+
+
+def _unverified(body: list[str], messages: list[dict[str, str]]) -> list[str]:
+    """只从工具调用和返回值核对命令。用户和助手的推测不算证据。"""
+    words: set[str] = set()
+    for item in messages:
+        if item.get("role") in {"tool", "toolResult"}:
+            for key in ("toolName", "name", "content"):
+                words.update(re.findall(r"[\w.-]+", str(item.get(key) or "")))
+    missing: dict[str, None] = {}
+    fence = ""
+    for raw in body:
+        line = raw.strip()
+        if not fence:
+            match = re.match(r"^(`{3,}|~{3,})", line)
+            if match:
+                fence = match[1]
+            continue
+        if line.startswith(fence) and not line.strip(fence[0]):
+            fence = ""
+            continue
+        line = line.removeprefix("$ ").strip()
+        if line and not line.startswith(("#", "//")) and line.split()[0] not in words:
+            missing[line] = None
+    return list(missing)
+
+
+def check_skill(draft: dict[str, Any], messages: list[dict[str, str]]) -> CheckResult:
+    """返回净化后的副本。缺失或错误的名称不作为技能名使用。"""
+    md = draft.get("skillMd")
+    if not isinstance(md, str):
+        return CheckResult({}, BAD_HEADER)
+    lines = md.strip().splitlines()
+    if len(lines) > 300:
+        return CheckResult({}, TOO_LONG)
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return CheckResult({}, BAD_HEADER)
+    end = lines.index("---", 1)
+    if not lines[end + 1:]:
+        return CheckResult({}, BAD_HEADER)
+    names = [line[5:].strip() for line in lines[1:end] if line.startswith("name:")]
+    name = names[0] if len(names) == 1 else ""
+    if len(name) >= 2 and name[0] in "\"'" and name[-1] == name[0]:
+        name = name[1:-1]
+    if (not _NAME.fullmatch(name) or len(name) > 64 or draft.get("name", name) != name
+            or _PRIVATE.search(name)):
+        return CheckResult({}, BAD_NAME)
+
+    result = CheckResult({"name": name})
+
+    def replace(match: re.Match[str]) -> str:
+        result.redacted += 1
+        return "<路径>" if match["path"] else "<密钥>"
+
+    def clean(value: Any) -> str:
+        return _PRIVATE.sub(replace, value) if isinstance(value, str) else ""
+
+    for key in ("skillMd", "description", "shortcut"):
+        result.draft[key] = clean(draft.get(key)).strip()
+    triggers = draft.get("triggers")
+    result.draft["triggers"] = [clean(t) for t in triggers[:4] if isinstance(t, str)] if isinstance(triggers, list) else []
+    for key in ("scripts", "references"):
+        files = draft.get(key)
+        if isinstance(files, list):
+            result.draft[key] = [
+                {"filename": clean(item["filename"]), "content": clean(item["content"])}
+                for item in files if isinstance(item, dict) and isinstance(item.get("filename"), str)
+                and isinstance(item.get("content"), str)
+            ]
+    result.unverified = _unverified(result.draft["skillMd"].splitlines()[end + 1:], messages)
+    return result

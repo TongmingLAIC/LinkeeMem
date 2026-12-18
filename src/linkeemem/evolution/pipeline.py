@@ -13,7 +13,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
-from linkeemem.fusion_flags import dream_preferences
+from linkeemem.fusion_flags import dream_preferences, dream_skill_tokens
+from linkeemem.evolution.validate import VALIDATION_ERRORS, check_skill
 from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
 from linkeemem.evolution.prompts import (
@@ -123,6 +124,8 @@ def skip_reason(messages: list[dict[str, str]]) -> str | None:
 
 def _failure_reason(reason: str) -> str:
     """只保留错误分类和状态码，避免上游返回的原文进入管理界面。"""
+    if reason in VALIDATION_ERRORS:
+        return reason
     http = re.search(r"LLM HTTP (\d{3})", reason)
     if http:
         return f"模型 HTTP {http[1]}"
@@ -1029,7 +1032,7 @@ class EvolutionService:
                 },
             )
         try:
-            draft = self._model_json(prompt, max_tokens=4000)
+            draft = self._model_json(prompt, max_tokens=dream_skill_tokens())
         except (LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"经验生成失败：{exc}", "retry": _transient(exc)}
         return self._commit_experience(
@@ -1212,10 +1215,11 @@ class EvolutionService:
 
     @timed("evolution.commit_experience")
     def _commit_experience(self, draft: dict[str, Any], *, session_key: str, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        content = str(draft.get("skillMd") or "").strip()
-        if not content:
-            return {"outcome": "skip", "reason": "经验草稿为空"}
-        title = str(draft.get("name") or "experience")
+        checked = check_skill(draft, payload.get("messages") or [])
+        if not checked.ok:
+            return {"outcome": "skip", "reason": checked.error, "retry": False}
+        draft = checked.draft
+        content, title = draft["skillMd"], draft["name"]
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
         replace = self._replaceable_experience(target) if action == "update" else ""
@@ -1232,6 +1236,9 @@ class EvolutionService:
                 "shortcut": str(draft.get("shortcut") or "")[:200],
                 "status": "pending",
                 "form": "skill-md",
+                "triggers": draft["triggers"],
+                "unverified": checked.unverified,
+                "redacted": checked.redacted,
                 "sessionKey": session_key,
                 **({"taskKey": payload["taskKey"]} if payload.get("taskKey") else {}),
                 "scripts": _files(draft.get("scripts")),

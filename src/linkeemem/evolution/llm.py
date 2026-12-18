@@ -86,7 +86,7 @@ class ChatClient:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
-        # One call waits at most this long; generation makes up to three calls.
+        # 续写和首次请求各自使用这个超时。
         self.timeout_s = timeout_s if timeout_s is not None else timeout_from_env()
         self.extra_body = extra_body_from_env(self.base_url) if extra_body is None else dict(extra_body)
         self.last_error: dict[str, Any] | None = None
@@ -113,7 +113,7 @@ class ChatClient:
         }
 
     @timed("model.request")
-    def _complete(self, prompt: str, *, max_tokens: int) -> str:
+    def _complete(self, prompt: str, *, max_tokens: int, partial: str = "") -> str:
         if not self.configured:
             raise LlmNotConfigured("未配置 SKILL_EVOLUTION_LLM_BASE_URL / API_KEY / MODEL")
         url = self.base_url
@@ -126,6 +126,12 @@ class ChatClient:
             "messages": [{"role": "user", "content": prompt}],
             **self.extra_body,
         }
+        if partial:
+            body["messages"] = [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": partial},
+                {"role": "user", "content": "从断开的地方接着写完，只输出剩下的部分"},
+            ]
         request = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
@@ -163,9 +169,17 @@ class ChatClient:
         except (KeyError, IndexError, TypeError) as exc:
             raise LlmError("LLM 响应缺少 content") from exc
         if isinstance(choice, dict) and choice.get("finish_reason") == "length":
-            # 思考或正文写到了上限，后面的内容没了。截断的 JSON 用不了，但模型下一次未必想这么久，
-            # 所以当作暂时失败留给重试，而不是把这次对话直接丢掉。
-            raise LlmError(f"LLM 输出被 max_tokens={max_tokens} 截断", transient=True)
+            # 每一步最多续写一次，保留分界处的空白和 JSON 转义。
+            reason = f"LLM 输出被 max_tokens={max_tokens} 截断"
+            if partial or not isinstance(content, str) or not content.strip():
+                raise LlmError(reason, transient=True)
+            try:
+                combined = content + self._complete(prompt, max_tokens=max_tokens, partial=content)
+                if "{" in content:
+                    json.loads(combined[combined.index("{"):combined.rfind("}") + 1])
+            except (LlmError, ValueError) as exc:
+                raise LlmError(f"{reason}，续写未完成", transient=True) from exc
+            return combined
         if not isinstance(content, str) or not content.strip():
             raise LlmError("LLM 返回空内容")
         return content

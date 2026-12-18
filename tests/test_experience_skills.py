@@ -41,11 +41,11 @@ SKILL_FILE = (
 SUMMARY = '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}'
 CREATE = '{"decision":"experience","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}'
 DRAFT = ('{"name":"deploy-service","description":"何时想起它","shortcut":"部署服务",'
-         '"skillMd":"# 部署\\n先迁移再发布","scripts":[],"references":[]}')
+         '"skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先迁移再发布","scripts":[],"references":[]}')
 REVISE = ('{"decision":"experience","action":"update","skillName":"deploy-service","targetId":"%s",'
           '"confidence":0.9,"reason":"步骤变了"}')
 REVISED_DRAFT = ('{"name":"deploy-service","description":"部署新版","shortcut":"部署服务",'
-                 '"skillMd":"# 部署\\n先检查端口，再迁移","scripts":[],"references":[]}')
+                 '"skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先检查端口，再迁移","scripts":[],"references":[]}')
 
 
 def skills_of(data_root: Path, profile: str = "alpha") -> Path:
@@ -267,7 +267,7 @@ class RevisionRuleTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def commit(self, target: str = "") -> dict:
-        draft = {"name": "deploy-service", "description": "部署", "skillMd": "# 部署\n先迁移再发布"}
+        draft = {"name": "deploy-service", "description": "部署", "skillMd": "---\nname: deploy-service\n---\n# 部署\n先迁移再发布"}
         return self.server.evolution._commit_experience(
             draft, session_key="s1", agent_id="WorkBuddy",
             payload={"action": "update" if target else "create", "targetId": target, "confidence": 0.9},

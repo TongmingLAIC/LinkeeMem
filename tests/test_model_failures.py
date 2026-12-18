@@ -31,7 +31,7 @@ from linkeemem.evolution.store import MAX_DREAM_ATTEMPTS, STALE_CLAIM_MS, Evolut
 SUMMARY = '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}'
 DECISION = '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}'
 DRAFT = ('{"name":"deploy-service","description":"部署","shortcut":"部署服务",'
-         '"skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}')
+         '"skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先检查环境","scripts":[],"references":[]}')
 RATE_LIMITED = LlmError("LLM HTTP 429: too many requests", transient=True)
 # A service the client knows to turn thinking off for, and one it has never heard of.
 KNOWN_HOST = f"https://api.{THINKING_OFF_HOSTS[0]}/v1"
@@ -280,7 +280,7 @@ class ChatClientRequestTests(unittest.TestCase):
         ChatClient(self.url, "k", "m", timeout_s=5, extra_body=thinking_off).complete("你好")
         with self.assertRaises(LlmError):  # the same model, now thinking: the answer is cut off
             ChatClient(self.url, "k", "m", timeout_s=5).complete("你好")
-        self.assertEqual([body.get("thinking") for body in _ModelHandler.bodies], [{"type": "disabled"}, None])
+        self.assertEqual([body.get("thinking") for body in _ModelHandler.bodies], [{"type": "disabled"}, None, None])
 
     def test_a_truncated_answer_is_a_temporary_error(self):
         _ModelHandler.mode = "length"

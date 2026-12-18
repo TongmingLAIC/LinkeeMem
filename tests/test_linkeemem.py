@@ -281,7 +281,7 @@ class LinkeeMemTests(unittest.TestCase):
                     "evolution_continue",
                     {
                         "sessionKey": "s1",
-                        "output": '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                        "output": '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先检查环境","scripts":[],"references":[]}',
                     },
                 )
                 self.assertEqual(outcome["outcome"], "experience")
@@ -305,7 +305,7 @@ class LinkeeMemTests(unittest.TestCase):
                 [
                     '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
                     '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
-                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先检查环境","scripts":[],"references":[]}',
                 ]
             )
             server, plane = build(tmp, llm, rounds=1)
@@ -367,7 +367,7 @@ class LinkeeMemTests(unittest.TestCase):
                 [
                     '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[]}',
                     '{"decision":"skill","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}',
-                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"# 部署\\n先检查环境","scripts":[],"references":[]}',
+                    '{"name":"deploy-service","description":"部署","shortcut":"部署服务","skillMd":"---\\nname: deploy-service\\n---\\n# 部署\\n先检查环境","scripts":[],"references":[]}',
                 ]
             )
             server, plane = build(tmp, llm, rounds=1)

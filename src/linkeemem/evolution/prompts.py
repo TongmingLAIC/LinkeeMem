@@ -159,12 +159,31 @@ def skill_prompt(
   "name": "kebab-case-name",
   "description": "何时想起这条经验，包含用户可能的说法",
   "shortcut": "一句能触发它的常用说法",
-  "skillMd": "完整 SKILL.md，含 frontmatter 的 name、description、shortcut，以及步骤、失败原因和正确做法",
+  "triggers": ["用户问句一", "用户问句二", "用户问句三"],
+  "skillMd": "按下面的模板写完整的 SKILL.md，将换行转义为 JSON 字符串内的换行",
   "scripts": [{{"filename": "run.sh", "content": "..."}}],
   "references": [{{"filename": "notes.md", "content": "..."}}]
 }}
 
-没有可复用脚本或参考文档时，对应数组用空数组。"""
+triggers 写 3 到 4 条遇到这种问题就该使用这条经验的真实用户问句。没有可复用脚本或参考文档时，对应数组用空数组。
+skillMd 最多 300 行，按指定写作语言使用以下结构。文件头的 name 和 JSON 的 name 必须相同。
+---
+name: <英文小写 kebab-case，最多 64 字符，术语表中有对应英文名时必须使用它>
+description: <用一到两句说明什么情况下用，列出用户可能的几种说法>
+---
+# <标题>
+## 什么时候用
+写 2 到 4 条用户意图，不要只写关键词。
+## 步骤
+每一步写明做什么和为什么。
+## 踩过的坑
+❌ 错误的做法 → 为什么不行 → ✅ 正确的做法。只写对话里真正遇到的问题。
+## 关键命令和配置
+用完整代码块写出对话里实际跑通过的命令。不要输出密钥或本机绝对路径。
+## 环境和前提
+写清运行条件。
+## 附属文件
+没有就删掉本节。"""
 
 
 def material_prompt(*, source: str, content: str) -> str:
