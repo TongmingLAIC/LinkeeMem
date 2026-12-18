@@ -29,6 +29,9 @@ KNOWN_ROUTES = set(ROUTES) | {
     "/admin/memories/restore",
     "/admin/memories/delete",
     "/admin/dream",
+    "/admin/experiences/update",
+    "/admin/experiences/approve",
+    "/admin/experiences/reject",
 }
 
 

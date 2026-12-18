@@ -124,7 +124,9 @@ class LocalConsoleTests(unittest.TestCase):
         self.assertEqual(three.ensure(), one.url)
         self.assertFalse(three.serving)
         # 页面和 /health 有，/admin 要令牌，/mcp 没有。
-        self.assertEqual(get(self.ports[0], "/health"), (200, {"ok": True, "instance": one._transport.instance}))
+        status, health = get(self.ports[0], "/health")
+        self.assertEqual((status, health["ok"], health["instance"]), (200, True, one._transport.instance))
+        self.assertRegex(health["version"], r"^\d+\.\d+\.\d+")
         status, content_type, body = fetch(self.ports[0], "/")
         self.assertEqual((status, content_type[:9]), (200, "text/html"))
         self.assertIn(b'<div id="root"></div>', body)

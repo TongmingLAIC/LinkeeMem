@@ -578,6 +578,7 @@
     if (state.open !== id || !drawer) return;
     const archived = item.recordStatus === "archived";
     const personal = state.status.mode === "personal";
+    const reviewable = personal && !archived && item.kind === "experience" && (!item.status || item.status === "pending");
     const refresh = async () => {
       await drawMemory(body);
       render();
@@ -590,7 +591,7 @@
       ? [
         h("button", { class: "btn btn-primary", type: "button", onclick: () => guarded(async () => {
           if (!state.draft.trim()) throw new Error("正文不能为空");
-          await api("/admin/memories/update", { method: "POST", body: { workspace: state.workspace, id, content: state.draft } });
+          await api(reviewable ? "/admin/experiences/update" : "/admin/memories/update", { method: "POST", body: { workspace: state.workspace, id, content: state.draft } });
           state.editing = false;
           await refresh();
         }), text: "保存" }),
@@ -610,9 +611,30 @@
         flash("记忆已彻底删除");
       }), text: "彻底删除" }));
     }
+    let review = null;
+    if (!state.editing && reviewable) {
+      const publish = h("input", { type: "checkbox", checked: true });
+      const decide = (approve) => guarded(async () => {
+        if (!approve && !window.confirm("驳回后会把这条经验归档，确定吗？")) return;
+        const route = approve ? "/admin/experiences/approve" : "/admin/experiences/reject";
+        const result = await api(route, { method: "POST", body: { id, publishSkill: publish.checked } });
+        await refresh();
+        if (!approve) flash("经验已驳回并归档");
+        else if (result.skill.published) flash("经验已通过，已发布技能 " + result.skill.name);
+        else if (result.skill.skipped) flash("经验已通过");
+        else flash("经验已通过，技能发布失败。" + result.skill.reason, "warn");
+      });
+      review = h("div", { class: "drawer-actions" },
+        h("label", { class: "field" }, publish, "通过时发布到本库技能库"),
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => decide(true), text: "通过" }),
+        h("button", { class: "btn btn-danger", type: "button", onclick: () => decide(false), text: "驳回" }));
+    }
     // replaceChildren 会把 null 变成文字“null”，所以先收进数组再滤掉空的。
     body.replaceChildren(...[
       h("div", { class: "chips" }, memoryTags(item), tag(item.hasVector ? "已建向量" : "未建向量", item.hasVector ? "tag-green" : "tag-default")),
+      review,
+      Array.isArray(item.unverified) && item.unverified.length
+        ? tag("未在工具记录中核实的命令 " + item.unverified.join("、"), "tag-gold") : null,
       h("div", { class: "drawer-actions" }, actions),
       state.editing
         ? h("textarea", { value: state.draft, rows: 12, oninput: (event) => { state.draft = event.target.value; } })

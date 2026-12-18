@@ -1,4 +1,4 @@
-"""把同一套 MCP 工具暴露成 Streamable HTTP，另外带上内置页面和只读的管理接口。"""
+"""把同一套 MCP 工具暴露成 Streamable HTTP，另外带上内置页面和管理接口。"""
 from __future__ import annotations
 
 import hashlib
@@ -12,6 +12,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -21,6 +22,11 @@ from filelock import FileLock
 from linkeemem.auth import PROFILE_RE, AccessGate, AuthContext, AuthError, auth_configured, current_access, current_auth
 from linkeemem.paths import product_root
 from linkeemem.server import INSTRUCTIONS, Server
+
+try:
+    ENGINE_VERSION = version("linkeemem")
+except PackageNotFoundError:
+    ENGINE_VERSION = "0.1.1"
 
 MAX_BODY = 8 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -75,7 +81,10 @@ class HttpTransport:
         route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
-            return self._json(200, {"ok": True, "instance": self.instance}, origin)
+            return self._json(200, {
+                "ok": True, "instance": self.instance, "version": ENGINE_VERSION,
+                "fusion_version": 0, "read_only_libraries": [],
+            }, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
         if route == "/mcp" and not self.allow_mcp:
@@ -192,11 +201,6 @@ class HttpTransport:
             "/admin/policy",
             "/admin/grants",
             "/admin/revocations",
-            "/admin/experiences",
-            "/admin/experience",
-            "/admin/experiences/approve",
-            "/admin/experiences/update",
-            "/admin/experiences/reject",
             "/admin/materials",
             "/admin/materials/withdraw",
         }:
@@ -229,7 +233,8 @@ class HttpTransport:
         if route == "/admin/experiences" and method == "GET":
             from linkeemem.admin_data import list_experiences
 
-            workspace = self._workspace(query)
+            # 个人审批只管理服务启动时绑定的库，忽略请求里另传的库名。
+            workspace = self.server.profile if personal else self._workspace(query)
             try:
                 items = list_experiences(workspace)
             except ValueError as exc:
@@ -239,7 +244,8 @@ class HttpTransport:
             from linkeemem.admin_data import get_experience
 
             try:
-                item = get_experience(self._workspace(query), _query_text(query, "id"))
+                workspace = self.server.profile if personal else self._workspace(query)
+                item = get_experience(workspace, _query_text(query, "id"))
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, item, origin)
@@ -283,7 +289,7 @@ class HttpTransport:
             try:
                 # publishSkill 缺省为 true：评测通过的经验默认写进团队的技能库。
                 approved = approve_experience(
-                    str(approved_body.get("workspace") or ""),
+                    self.server.profile if personal else str(approved_body.get("workspace") or ""),
                     str(approved_body.get("id") or ""),
                     approved_body.get("publishSkill", True) is not False,
                 )
@@ -335,7 +341,7 @@ class HttpTransport:
 
             try:
                 updated = update_experience(
-                    str(payload.get("workspace") or ""),
+                    self.server.profile if personal else str(payload.get("workspace") or ""),
                     str(payload.get("id") or ""),
                     str(payload.get("content") or ""),
                     name=None if "name" not in payload else str(payload.get("name") or ""),
@@ -348,7 +354,8 @@ class HttpTransport:
             from linkeemem.admin_data import reject_experience
 
             try:
-                rejected = reject_experience(str(payload.get("workspace") or ""), str(payload.get("id") or ""))
+                workspace = self.server.profile if personal else str(payload.get("workspace") or "")
+                rejected = reject_experience(workspace, str(payload.get("id") or ""))
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, rejected, origin)
