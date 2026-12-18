@@ -6,6 +6,25 @@ from test_materials import team
 
 
 class RecordEntranceTests(unittest.TestCase):
+    def test_event_read_uses_the_same_visibility_as_records_search_and_http(self):
+        from unittest.mock import patch
+        with team() as world, patch.dict("os.environ", {"LINKEE_RECORDS": "1", "LINKEE_EVENT_CARDS": "1"}):
+            def call(token, name, **args):
+                session = mcp_init(world.transport, token, {"name": "events-test", "version": "1"})
+                return mcp_call(world.transport, token, session, name, args)
+
+            added = call(world.member, "records_ingest", records=[
+                {"type": "note", "timestamp": 1780000000000, "data": {"text": "订单号 QA12345 已发货"}}])
+            eid, = added["events"]
+            seen = call(world.member, "event_read", id=eid, card=True)
+            self.assertEqual(seen["events"][0]["members"][0]["id"], added["ids"][0])
+            self.assertTrue(seen["needsModel"])
+            self.assertFalse(call(world.issue("other"), "event_read", key="QA12345")["events"])
+            for name in ("memory_recall", "records_search"):
+                self.assertEqual(call(world.member, name, query="QA12345", include=["events"])["events"][0]["id"], eid)
+            for route in ("/admin/events?workspace=alpha", f"/admin/event?workspace=alpha&id={eid}"):
+                self.assertEqual(admin_get(world.transport, ADMIN_TOKEN, route)["events"][0]["id"], eid)
+
     def test_private_record_checkpoint_share_and_archive(self):
         with team() as world:
             def call(token, name, **args):

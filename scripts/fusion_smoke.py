@@ -80,6 +80,10 @@ class Smoke:
         await call("records_ingest", records=[{"type": "conversation", "timestamp": 1780000000000,
                                                "data": {"role": "user", "content": "合成记录汇总"}}])
         await call("records_search", query="合成记录汇总")
+        await call("records_ingest", records=[{"type": "note", "timestamp": 1780000000000,
+            "data": {"text": "合成订单号 WX70001"}}])
+        result = await call("event_read", key="WX70001")
+        check(len(result["events"]) == 1, "事件未按单号归并")
         summary = await call("memory_rollup", query="海星发布")
         check(summary.get("needsModel") and summary.get("prompt"), "团队汇总未交回宿主")
         committed = await call("memory_rollup_commit", rollupId=summary["rollupId"], output={"items": [

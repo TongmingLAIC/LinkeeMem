@@ -458,6 +458,22 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, result, origin)
+        if route in {"/admin/events", "/admin/event"}:
+            from . import events
+            if method != "GET":
+                return self._json(405, {"error": "method not allowed"}, origin)
+            try:
+                workspace = self.server.profile if personal else self._workspace(query)
+                fetch = events.list_page if route == "/admin/events" else events.read
+                page = fetch(workspace, id=_query_text(query, "id"), key=_query_text(query, "key"),
+                             between=(query or {}).get("between"), cursor=_query_text(query, "cursor"),
+                             limit=int(_query_text(query, "limit") or 50))
+                if not personal:
+                    from .engine.capabilities.hooks.audit import audit_private
+                    audit_private(workspace, "admin", route, page["events"])
+                return self._json(200, page, origin)
+            except (ValueError, TypeError) as exc:
+                return self._json(400, {"error": str(exc)}, origin)
         if route in {"/admin/records", "/admin/records/archive", "/admin/shares",
                      "/admin/shares/approve", "/admin/shares/reject"}:
             from linkeemem import records, proposals
