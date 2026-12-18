@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol, Sequence
 
 # normalize_content is shared with the store, so its exact-match key and the dedup check agree.
+from linkeemem.auth import current_project
 from linkeemem.device import DeviceContext, current_device, default_personal_owner, normalize_device_type
 from linkeemem.engine.capabilities.memory.search_text import normalize_content
 # memory_brief's limits and defaults live with its engine tool, next to memory_recall's.
@@ -246,6 +247,7 @@ class SharedMemory:
                 "person": who,
                 "layer": layer,
                 "origin": origin,
+                "project": current_project.get(),
             }
             if device is not None:
                 record["device"] = device.to_metadata()
@@ -350,6 +352,7 @@ class SharedMemory:
                     "person": who,
                     "layer": layer,
                     "origin": origin,
+                    "project": current_project.get(),
                 }
                 if device is not None:
                     record["device"] = device.to_metadata()
@@ -529,6 +532,7 @@ class SharedMemory:
                 # ranking and of how many similar memories exist.
                 "query": content,
                 "exact": True,
+                "projects": [current_project.get()],
                 # The same line can be stored for several event times; look past them.
                 "top_k": 20,
                 "kinds": [kind],
@@ -554,6 +558,7 @@ class SharedMemory:
                 and str(item.get("kind") or "") == kind
                 and str(item.get("scope") or scope) == scope
                 and same_owner
+                and str(metadata.get("project") or "") == current_project.get()
                 and str(metadata.get("layer") or "member") == layer
                 and str(metadata.get("occurredAt") or "") == occurred
                 and normalize_content(str(item.get("content") or "")) == target
@@ -590,6 +595,8 @@ class SharedMemory:
         if item.get("profile") not in (None, self.profile):
             raise ValueError("supersedes 指向的记忆不在当前共享库里")
         metadata = _meta(item)
+        if str(metadata.get("project") or "") != current_project.get():
+            raise ValueError("supersedes 不能跨项目替换，请指定原项目")
         old_layer = str(metadata.get("layer") or "member")
         owner = str(metadata.get("person") or metadata.get("agent") or "")
         # Whose it is comes before which layer it is in: another person's memory is refused as such,
@@ -635,6 +642,7 @@ class SharedMemory:
                     "person": who,
                     "layer": "member",
                     "origin": "import",
+                    "project": current_project.get(),
                     "sessionKey": session_key,
                     "role": "user",
                 }
@@ -673,6 +681,9 @@ class SharedMemory:
                 "scope_filter": ["global", "profile"],
             }
             if isinstance(visibility, dict):
+                for key in ("projects", "member_scopes"):
+                    if key in visibility:
+                        arguments[key] = visibility[key]
                 if "member_persons" in visibility:
                     arguments["member_persons"] = list(visibility["member_persons"])
                 if visibility.get("include_team"):
@@ -716,7 +727,8 @@ class SharedMemory:
         visibility = scope or {}
         owner, _ = _resolve_owner("", current_device.get(), current_agent.get())
         page = self.recall_query(query=query, top_k=10, kinds=["experience"], scope_filter=["global", "profile"],
-                                 member_persons=visibility.get("member_persons"),
+                                 member_persons=visibility.get("member_persons"), projects=visibility.get("projects"),
+                                 member_scopes=visibility.get("member_scopes"),
                                  include_team=bool(visibility.get("include_team")))
         experiences = []
         for item in page.hits:
@@ -745,6 +757,8 @@ class SharedMemory:
         device: str = "",
         device_type: str = "",
         member_persons: list[str] | None = None,
+        projects: list[str] | None = None,
+        member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
         origins: list[str] | None = None,
         kinds: list[str] | None = None,
@@ -778,6 +792,10 @@ class SharedMemory:
                 arguments["device_type"] = wanted_type
             # What the reader may see, likewise applied in the store: newer
             # memories of other people must not push the reader's own out.
+            if projects is not None:
+                arguments["projects"] = projects
+            if member_scopes:
+                arguments["member_scopes"] = member_scopes
             if member_persons is not None:
                 arguments["member_persons"] = list(member_persons)
             if include_team:
@@ -816,6 +834,8 @@ class SharedMemory:
         origins: Sequence[str] | None = None,
         section: str = "",
         member_persons: list[str] | None = None,
+        projects: list[str] | None = None,
+        member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
     ) -> RecallPage:
         """The newest memories of some kinds, newest event first, and whether older ones exist.
@@ -836,6 +856,10 @@ class SharedMemory:
                 arguments["kinds"] = list(kinds)
             if origins:
                 arguments["origins"] = list(origins)
+            if projects is not None:
+                arguments["projects"] = projects
+            if member_scopes:
+                arguments["member_scopes"] = member_scopes
             if member_persons is not None:
                 arguments["member_persons"] = list(member_persons)
             if include_team:
@@ -1024,6 +1048,13 @@ def _visible_memory(item: dict[str, Any], visibility: dict[str, Any] | None) -> 
     metadata = _meta(item)
     layer = str(metadata.get("layer") or item.get("layer") or "member")
     person = str(metadata.get("person") or metadata.get("agent") or item.get("person") or "")
+    project = str(metadata.get("project") or item.get("project") or "")
+    if visibility.get("projects") is not None and project not in visibility["projects"]:
+        return False
+    scope = (visibility.get("member_scopes") or {}).get(person)
+    if layer == "member" and scope:
+        return ((not scope.get("projects") or project in scope["projects"])
+                and (not scope.get("kinds") or item.get("kind") in scope["kinds"]))
     if visibility.get("include_team") and layer == "team":
         return True
     people = visibility.get("member_persons")
@@ -1180,6 +1211,7 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "layer": str(metadata.get("layer") or "member"),
         "origin": str(metadata.get("origin") or "agent"),
         "sessionKey": hit["sessionId"],
+        "project": str(metadata.get("project") or ""),
         "createdAt": _iso(_timestamp(item.get("created_at"))),
         "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
         "matchSource": str(item.get("match_source") or ""),

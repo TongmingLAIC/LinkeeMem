@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
 
+from .document_access import LABEL_DIR, labels_for
+from ..material_access import audience
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, VectorStore
 
@@ -160,6 +162,7 @@ def _iter_raw_documents(
             _log.warning("read_fail", extra={"path": str(path), "err": str(exc)})
             continue
         source = path.relative_to(data_dir).as_posix()
+        labels = labels_for(data_dir, path)
         for ordinal, seg in enumerate(
             _split_text(text, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         ):
@@ -167,7 +170,7 @@ def _iter_raw_documents(
                 id=_hash(seg, source, ordinal=ordinal),
                 text=seg,
                 source=source,
-                metadata={"_origin": "raw", "_chunk_ordinal": ordinal},
+                metadata={"_origin": "raw", "_chunk_ordinal": ordinal, **labels},
             )
 
 
@@ -310,10 +313,13 @@ def document_listing(data_dir: Path) -> list[dict[str, Any]]:
     if not data_dir.is_dir():
         return []
     out: list[dict[str, Any]] = []
+    caller = audience()
     for p in sorted(data_dir.rglob("*")):
         if not p.is_file():
             continue
         parts = p.relative_to(data_dir).parts
+        if LABEL_DIR in parts or not caller.allows(labels_for(data_dir, p)):
+            continue
         kind = parts[0] if parts and parts[0] in {"chunks", "triplets", "tables", "images"} else "docs"
         try:
             size = p.stat().st_size

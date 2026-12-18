@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linkeemem"
-version = "0.1.2"
+version = "0.2.0"
 description = "Shared memory engine for multiple agent frameworks"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -60,6 +60,6 @@ where = ["src"]
 "linkeemem" = [
     "console/*.html",
     "console/*.js",
-    "console/*.css",
+    "console/*.css", "term_packs/*.json",
 ]
 "linkeemem.benchmark._vendor" = ["LICENSE.txt", "SOURCE.json"]

@@ -71,6 +71,8 @@ class Smoke:
         check(saved["id"] in {r["id"] for r in page["results"]}, "召回缺少刚写入的决定")
         await call("memory_brief")
         await call("device_list")
+        await call("term_lookup", text="盘点")
+        await call("grants_list")
         summary = await call("memory_rollup", query="海星发布")
         check(summary.get("needsModel") and summary.get("prompt"), "团队汇总未交回宿主")
         committed = await call("memory_rollup_commit", rollupId=summary["rollupId"], output={"items": [

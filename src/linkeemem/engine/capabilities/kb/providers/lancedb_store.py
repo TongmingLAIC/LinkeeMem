@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """LanceDB-backed vector store provider."""
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any, Sequence
 
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import RetrievedChunk
+from ...material_access import audience
 from linkeemem.engine.core.registry import vector_store_registry
 
 _log = get_logger("vector_store.lancedb")
@@ -192,10 +194,11 @@ class LanceDBVectorStore:
                 table.checkout(version)
             q = table.search(embedding, query_type="vector")
 
-            if where:
-                where_sql = self._dict_to_where(where)
-                if where_sql:
-                    q = q.where(where_sql)
+            access, _ = audience().sql(lance=True)
+            filters = self._dict_to_where(where) if where else ""
+            predicate = " AND ".join(item for item in (access, filters) if item)
+            if predicate:
+                q = q.where(predicate, prefilter=True)
 
             return q.distance_type("cosine").limit(top_k).to_list()
 
@@ -249,18 +252,17 @@ class LanceDBVectorStore:
         with sqlite3.connect(self._history_path) as conn:
             conn.execute("DELETE FROM history WHERE collection = ?", (self._collection_name,))
 
-    async def get_all_texts(self, version: int | None = None) -> list[tuple[str, str, dict[str, Any]]]:
+    async def get_all_texts(self, version: int | None = None, *, full_corpus: bool = False) -> list[tuple[str, str, dict[str, Any]]]:
         """Enumerate (id, text, metadata) — used by lexical retrievers."""
         def _get_all_projected():
             table = self._client.open_table(self._collection_name)
             if version is not None:
                 table.checkout(version)
-            rows = (
-                table.search(None)
-                .select(["id", "document", "metadata"])
-                .to_list()
-            )
-            return rows
+            q = table.search(None)
+            access, _ = audience().sql(lance=True)
+            if access and not full_corpus:
+                q = q.where(access)
+            return q.select(["id", "document", "metadata"]).to_list()
 
         rows = await asyncio.to_thread(_get_all_projected)
 

@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.protocols import ColumnSchema, QueryResult, TableSchema
 
+from .access import guard_sqlite_tables
 from .safeguard import (
     DestructiveSQLError,
     MultiStatementSQLError,
@@ -143,10 +144,11 @@ class BaseSQLDialect:
                 # is conservative — dialects can strengthen (SET TRANSACTION
                 # READ ONLY etc.).
                 self._before_query(conn)
-                result = conn.execute(text(bounded))
-                columns = list(result.keys())
-                # Fetch one extra row so we can detect truncation.
-                rows = [list(row) for row in result.fetchmany(row_limit + 1)]
+                with guard_sqlite_tables(conn):
+                    result = conn.execute(text(bounded))
+                    columns = list(result.keys())
+                    # Fetch one extra row so we can detect truncation.
+                    rows = [list(row) for row in result.fetchmany(row_limit + 1)]
             truncated = len(rows) > row_limit
             if truncated:
                 rows = rows[:row_limit]

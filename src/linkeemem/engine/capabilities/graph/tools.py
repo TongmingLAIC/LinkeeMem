@@ -105,6 +105,16 @@ def build_graph_tools(graph: GraphService) -> list[ToolSpec]:
         }
 
     async def _upsert(triples: list[dict]) -> dict:
+        from linkeemem.terms import canonical, vocabulary
+
+        storage = getattr(graph, "storage_dir", None)
+        words = vocabulary(storage / "memory.db") if storage else ()
+        if words:
+            triples = [
+                {**item, **{key: canonical(item[key], words) for key in ("subject", "object")
+                           if isinstance(item.get(key), str)}}
+                for item in triples
+            ]
         return await graph.upsert(triples)
 
     async def _schema():

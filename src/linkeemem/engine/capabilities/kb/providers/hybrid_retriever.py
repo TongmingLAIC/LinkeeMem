@@ -21,6 +21,7 @@ from rank_bm25 import BM25Okapi  # type: ignore
 
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, RetrievedChunk, VectorStore
+from ...material_access import audience
 from linkeemem.engine.core.registry import retriever_registry
 from linkeemem.engine.core.recovery import recover_read
 from linkeemem.engine.capabilities.kb.filters import matches_metadata, validate_metadata_filter
@@ -90,14 +91,15 @@ class HybridRetriever:
     async def _ensure_lexical(self, *, force: bool = False) -> tuple:
         async with self._lock:
             generation = kb_generation(self._directory.parent) if self._key else 0
+            key = (self._key, audience())
             if self._key and not force:
-                cached = plane_cache.get("bm25", self._key, generation)
+                cached = plane_cache.get("bm25", key, generation)
                 if cached is not None:
                     return cached
             with span("kb.keyword_index"):
                 result = self._build_lexical(await self._store.get_all_texts())
             if self._key and generation == kb_generation(self._directory.parent):
-                plane_cache.put("bm25", self._key, generation, result)
+                plane_cache.put("bm25", key, generation, result)
             return result
 
     @staticmethod

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from linkeemem.engine.core.errors import CapabilityError
+from ...material_access import audience
 from linkeemem.engine.core.registry import vector_store_registry
 from linkeemem.engine.core.protocols import RetrievedChunk
 
@@ -157,8 +158,10 @@ class KeywordStore:
 
         def _read() -> list[tuple[str, str, dict[str, Any]]]:
             with closing(self._connect()) as connection:
+                predicate, values = audience().sql()
+                where = " WHERE " + predicate if predicate else ""
                 rows = connection.execute(
-                    "SELECT id, document, metadata FROM chunks ORDER BY id"
+                    "SELECT id, document, metadata FROM chunks" + where + " ORDER BY id", values
                 ).fetchall()
             result: list[tuple[str, str, dict[str, Any]]] = []
             for item_id, document, raw_metadata in rows:

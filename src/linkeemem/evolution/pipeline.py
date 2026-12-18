@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
+from linkeemem.terms import lookup, prompt_terms
+from linkeemem.evolution.validate import protect_terms
 from linkeemem.fusion_flags import dream_preferences, dream_score_enabled, dream_skill_tokens
 from linkeemem.evolution.validate import VALIDATION_ERRORS, check_skill, clean_note
 from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
@@ -259,6 +261,7 @@ def _env_int(key: str, default: int) -> int:
 class EvolutionService:
     def __init__(self, store: EvolutionStore, memory: MemoryPort, llm: ChatClient, settings: Settings) -> None:
         self._default_store = store
+        self.access_store = None
         self._default_profile = str(getattr(memory, "_profile", "") or "")
         self._libraries: dict[str, EvolutionStore] = {}
         self._library_lock = threading.Lock()
@@ -472,7 +475,7 @@ class EvolutionService:
         }
 
     def _dream_actor(self) -> dict[str, str]:
-        from linkeemem.auth import current_access, current_auth
+        from linkeemem.auth import current_access, current_auth, current_project
         from linkeemem.device import current_device
         from linkeemem.memory_port import current_agent
 
@@ -489,14 +492,11 @@ class EvolutionService:
                 "caller": caller,
                 "device_json": device_json,
             }
-        people = [auth.person]
-        if auth.role == "member":
-            store = current_access.get()
-            if store is not None:
-                for subject in store.readable(auth.workspace, auth.person):
-                    if subject not in people:
-                        people.append(subject)
-        visible = json.dumps(people, ensure_ascii=False) if auth.role in {"member", "ingestor"} else ""
+        # 授权可能在排队期间到期或被撤回，不能把有限授权写成永久可读的人员列表。
+        access = current_access.get()
+        if access is not None and self.access_store is None:
+            self.access_store = access
+        visible = json.dumps({"project": current_project.get()}, ensure_ascii=False)
         return {
             "workspace": auth.workspace,
             "person": auth.person,
@@ -524,10 +524,31 @@ class EvolutionService:
         dev = DeviceContext.from_json(str(session.get("device_json") or ""))
         if dev is not None:
             tokens.append((current_device, current_device.set(dev)))
-        scope = _dream_scope(str(session.get("role") or ""), person, str(session.get("visible_persons") or ""))
-        if scope is not None:
-            tokens.append((current_recall_scope, current_recall_scope.set(scope)))
         try:
+            from linkeemem.auth import AuthContext, current_project, visible_projects, visible_to
+
+            role = str(session.get("role") or "")
+            raw = str(session.get("visible_persons") or "")
+            scope = _dream_scope(role, person, raw)
+            if workspace and role:
+                actor = AuthContext(workspace, person, role, caller, frozenset(), "")
+                try:
+                    saved = json.loads(raw) if raw else {}
+                except ValueError:
+                    saved = {}
+                project = saved.get("project", "") if isinstance(saved, dict) else ""
+                projects = visible_projects(actor, self.access_store)
+                if self.access_store is not None and role == "member":
+                    scope = visible_to(actor, self.access_store)
+                elif role != "admin":
+                    scope = {"include_team": True, "member_persons": [person]}
+                    if projects is not None:
+                        scope["projects"] = projects
+                if projects is not None and project not in projects:
+                    return {"outcome": "skip", "reason": "项目权限已变更"}
+                tokens.append((current_project, current_project.set(project)))
+            if scope is not None:
+                tokens.append((current_recall_scope, current_recall_scope.set(scope)))
             return action()
         finally:
             for variable, token in reversed(tokens):
@@ -558,7 +579,9 @@ class EvolutionService:
     def _dream_material(self, item: dict[str, Any]) -> dict[str, Any]:
         workspace, source = _workspace_source(str(item.get("source") or ""))
         try:
-            parsed = self._model_json(material_prompt(source=source, content=item["content"]))
+            profile = workspace or self.memory.profile
+            prompt = material_prompt(source=source, content=item["content"])
+            parsed = self._model_json(prompt + prompt_terms(profile, item["content"]))
         except (LlmError, LlmNotConfigured, ValueError, json.JSONDecodeError) as exc:
             return {"id": item["id"], "source": source, "saved": 0, "reason": str(exc), "retry": _transient(exc)}
         raw_items = parsed.get("items")
@@ -576,6 +599,7 @@ class EvolutionService:
                 kind = str(raw.get("kind") or "fact")
                 if not content or kind not in _MATERIAL_KINDS:
                     continue
+                content, _ = protect_terms(profile, item["content"], content)
                 # 资料来自团队公共库。抽出来的事实写成团队层，避免 person=shared 的个人记录谁也召不回。
                 # 带上素材编号：以后撤回这份资料抽出的东西，靠它找回，不需要资料正文。
                 recorded: dict[str, Any] = {
@@ -712,7 +736,7 @@ class EvolutionService:
             session_key=session_key,
             agent_id=agent_id,
             step="summary",
-            prompt=summary_prompt(conversation),
+            prompt=summary_prompt(conversation) + prompt_terms(self.memory.profile, conversation),
             payload={"messages": messages},
         )
 
@@ -880,7 +904,7 @@ class EvolutionService:
             return {"outcome": "skip", "reason": "未配置生成用的 LLM"}
         conversation = "\n\n".join(f"[{item['role']}] {item['content']}" for item in messages)[:30000]
         try:
-            summary = self._model_json(summary_prompt(conversation), max_tokens=800)
+            summary = self._model_json(summary_prompt(conversation) + prompt_terms(self.memory.profile, conversation), max_tokens=800)
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
@@ -1015,8 +1039,9 @@ class EvolutionService:
             conversation=conversation,
             prior_memories=_format_memory_input(remembered),
             prior_experience=prior_experience,
-        )
+        ) + prompt_terms(self.memory.profile, conversation)
         payload = {
+            "termSource": conversation if lookup(self.memory.profile, conversation) else "",
             "taskKey": task_key,
             "note": decision.get("note"),
             "confidence": confidence,
@@ -1088,6 +1113,7 @@ class EvolutionService:
                 text = str(entry.get("content") if isinstance(entry, dict) else entry or "").strip()
                 if not text:
                     continue
+            text, _ = protect_terms(self.memory.profile, "\n".join(users), text)
             if self._save_preference(
                 text,
                 person=person,
@@ -1231,11 +1257,19 @@ class EvolutionService:
 
     @timed("evolution.commit_experience")
     def _commit_experience(self, draft: dict[str, Any], *, session_key: str, agent_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(draft.get("name") or "")
+        for row in lookup(self.memory.profile, name):
+            if row["english"] and name in (row["term"], *row["aliases"]):
+                markdown = re.sub(r"(?m)^name:[ \t]*" + re.escape(name) + r"[ \t]*$", "name: " + row["english"],
+                                  str(draft.get("skillMd") or ""), count=1)
+                draft = {**draft, "name": row["english"], "skillMd": markdown}
+                break
         checked = check_skill(draft, payload.get("messages") or [])
         if not checked.ok:
             return {"outcome": "skip", "reason": checked.error, "retry": False}
         draft = checked.draft
         content, title = draft["skillMd"], draft["name"]
+        _, term_issues = protect_terms(self.memory.profile, payload.get("termSource") or "", content)
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
         replace = self._replaceable_experience(target) if action == "update" else ""
@@ -1268,6 +1302,7 @@ class EvolutionService:
                 "triggers": draft["triggers"],
                 "unverified": checked.unverified,
                 "redacted": checked.redacted,
+                **({"termIssues": term_issues} if term_issues else {}),
                 "sessionKey": session_key,
                 **({"taskKey": payload["taskKey"]} if payload.get("taskKey") else {}),
                 "scripts": _files(draft.get("scripts")),

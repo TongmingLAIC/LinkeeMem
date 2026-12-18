@@ -10,7 +10,8 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from linkeemem.paths import product_root
 current_auth: contextvars.ContextVar[AuthContext | None] = contextvars.ContextVar("linkee_auth", default=None)
 current_access: contextvars.ContextVar[AccessStore | None] = contextvars.ContextVar("linkee_access", default=None)
 
+current_project: contextvars.ContextVar[str] = contextvars.ContextVar("linkee_project", default="")
+PROJECT_RE = re.compile(r"[A-Za-z0-9_.\-一-鿿]{1,40}")
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
 # 只有团队管理员能调的工具：别的角色即使 scopes 里写了也不给。
@@ -49,6 +52,7 @@ CLOCK_SKEW = 30
 
 MEMBER_SCOPES = frozenset(
     {
+        "grants_list",
         "memory_save",
         "memory_save_batch",
         "memory_import_conversation",
@@ -81,6 +85,7 @@ MEMBER_SCOPES = frozenset(
         "evolution_run",
         "evolution_status",
         "dream_status",
+        "term_lookup",
         "shortcut_list",
         "shortcut_invoke",
         "shortcut_create",
@@ -105,6 +110,7 @@ TEAM_BOT_SCOPES = frozenset(
         "graph_traverse",
         "evolution_status",
         "dream_status",
+        "term_lookup",
         "shortcut_list",
     }
 )
@@ -147,6 +153,8 @@ class AuthContext:
     scopes: frozenset[str]
     jti: str
     device: Any = None
+    proj: str = ""
+    proj_any: bool = False
 
     def allows(self, tool: str) -> bool:
         # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
@@ -164,24 +172,61 @@ class AuthContext:
         return mode in {"read", "write"}
 
 
+@dataclass(frozen=True)
+class GrantScope:
+    projects: tuple[str, ...] = ()
+    kinds: tuple[str, ...] = ()
+    expires_at: int = 0
+    reason: str = ""
+
+    @classmethod
+    def parse(cls, record: dict[str, Any]) -> GrantScope:
+        def names(key: str) -> tuple[str, ...]:
+            value = record.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() for x in value):
+                raise ValueError(f"{key} 应为名称列表")
+            if key == "projects" and not all(PROJECT_RE.fullmatch(x) for x in value):
+                raise ValueError("授权中包含非法项目名")
+            return tuple(dict.fromkeys(value))
+
+        expires = record.get("expires_at", 0)
+        if expires is None:
+            expires = 0
+        if type(expires) is not int or expires < 0:
+            raise ValueError("expires_at 请填写秒级时间戳")
+        return cls(names("projects"), names("kinds"), expires, str(record.get("reason") or "")[:500])
+
+    def fields(self) -> dict[str, Any]:
+        values = {"projects": list(self.projects), "kinds": list(self.kinds),
+                  "expires_at": self.expires_at, "reason": self.reason}
+        return {key: value for key, value in values.items() if value}
+
+    def allows(self, item: dict[str, Any]) -> bool:
+        return ((not self.projects or item.get("project") in self.projects)
+                and (not self.kinds or item.get("kind") in self.kinds))
+
+
 @dataclass
 class AccessStore:
     path: Path
     _lock: threading.Lock
     _revoked: dict[str, int]
-    _grants: set[tuple[str, str, str]]
+    _grants: dict[tuple[str, str, str], GrantScope]
+    _projects: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def open(cls, path: Path) -> AccessStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         revoked: dict[str, int] = {}
-        grants: set[tuple[str, str, str]] = set()
+        grants: dict[tuple[str, str, str], GrantScope] = {}
+        projects: dict[str, dict[str, Any]] = {}
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 raw = {}
             if isinstance(raw, dict):
+                projects = raw.get("projects") or {}
                 for item in raw.get("revoked") or []:
                     if isinstance(item, dict) and str(item.get("jti") or "").strip():
                         revoked[str(item["jti"])] = int(item.get("exp") or 0)
@@ -189,8 +234,8 @@ class AccessStore:
                     if isinstance(item, dict):
                         triple = (str(item.get("workspace") or ""), str(item.get("reader") or ""), str(item.get("subject") or ""))
                         if all(triple):
-                            grants.add(triple)
-        store = cls(path, threading.Lock(), revoked, grants)
+                            grants[triple] = GrantScope.parse(item)
+        store = cls(path, threading.Lock(), revoked, grants, projects)
         store._prune()
         return store
 
@@ -204,14 +249,58 @@ class AccessStore:
             self._revoked[jti] = exp
             self._write()
 
-    def grant(self, workspace: str, reader: str, subject: str) -> None:
+    def projects(self, workspace: str) -> dict[str, Any]:
+        if not _profile_name(workspace):
+            raise ValueError("请使用合法的 workspace")
         with self._lock:
-            self._grants.add((workspace, reader, subject))
+            return deepcopy(self._projects.get(workspace, {}))
+
+    def set_projects(self, workspace: str, projects: Any) -> None:
+        if not _profile_name(workspace) or not isinstance(projects, dict):
+            raise ValueError("请提供库名与 projects 对象")
+        result = {}
+        for key, entry in projects.items():
+            if not isinstance(key, str) or not PROJECT_RE.fullmatch(key) or not isinstance(entry, dict):
+                raise ValueError("项目名需为 1 到 40 位字母、数字、中文、点、下划线或连字符")
+            members = entry.get("members", [])
+            if not isinstance(members, list) or not all(isinstance(x, str) and x.strip() for x in members):
+                raise ValueError("members 应为人员列表")
+            result[key] = {"members": list(dict.fromkeys(x.strip() for x in members)),
+                           "owner": str(entry.get("owner") or "").strip(),
+                           "title": str(entry.get("title") or key)}
+        with self._lock:
+            self._projects[workspace] = result
             self._write()
+
+    def grant(self, workspace: str, reader: str, subject: str, **options: Any) -> None:
+        scope = GrantScope.parse(options)
+        with self._lock:
+            self._grants[workspace, reader, subject] = scope
+            self._write()
+
+    def grant_scope(self, workspace: str, reader: str, subject: str) -> GrantScope | None:
+        with self._lock:
+            self._prune()
+            return self._grants.get((workspace, reader, subject))
+
+    def grants_for(self, workspace: str, person: str) -> dict[str, list[dict[str, Any]]]:
+        answer: dict[str, list[dict[str, Any]]] = {"canReadMe": [], "iCanRead": []}
+        with self._lock:
+            self._prune()
+            for (ws, reader, subject), scope in sorted(self._grants.items()):
+                if ws != workspace:
+                    continue
+                row = {"projects": list(scope.projects), "kinds": list(scope.kinds),
+                       "expiresAt": scope.expires_at or None, "reason": scope.reason}
+                if reader == person:
+                    answer["iCanRead"].append({"person": subject, **row})
+                if subject == person:
+                    answer["canReadMe"].append({"person": reader, **row})
+        return answer
 
     def revoke_grant(self, workspace: str, reader: str, subject: str) -> None:
         with self._lock:
-            self._grants.discard((workspace, reader, subject))
+            self._grants.pop((workspace, reader, subject), None)
             self._write()
 
     def replace(self, revoked: list[Any], grants: list[Any]) -> None:
@@ -225,7 +314,7 @@ class AccessStore:
             if not jti or isinstance(exp, bool) or not isinstance(exp, int) or exp < 0:
                 raise ValueError("revoked 需要 jti 和 exp")
             new_revoked[jti] = exp
-        new_grants: set[tuple[str, str, str]] = set()
+        new_grants: dict[tuple[str, str, str], GrantScope] = {}
         for item in grants:
             if not isinstance(item, dict):
                 raise ValueError("grants 格式不正确")
@@ -236,7 +325,7 @@ class AccessStore:
             )
             if not all(triple):
                 raise ValueError("grants 需要 workspace、reader 和 subject")
-            new_grants.add(triple)
+            new_grants[triple] = GrantScope.parse(item)
         with self._lock:
             self._revoked = new_revoked
             self._grants = new_grants
@@ -244,21 +333,23 @@ class AccessStore:
             self._write()
 
     def can_read(self, workspace: str, reader: str, subject: str) -> bool:
-        with self._lock:
-            return (workspace, reader, subject) in self._grants
+        return self.grant_scope(workspace, reader, subject) is not None
 
     def readable(self, workspace: str, reader: str) -> list[str]:
         """People in ``workspace`` whose personal memories ``reader`` may read."""
         with self._lock:
+            self._prune()
             return sorted(subject for owner, who, subject in self._grants if owner == workspace and who == reader)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             self._prune()
             return {
+                **({"projects": deepcopy(self._projects)} if self._projects else {}),
                 "revoked": [{"jti": jti, "exp": exp} for jti, exp in sorted(self._revoked.items())],
                 "grants": [
-                    {"workspace": workspace, "reader": reader, "subject": subject}
+                    {"workspace": workspace, "reader": reader, "subject": subject,
+                     **self._grants[workspace, reader, subject].fields()}
                     for workspace, reader, subject in sorted(self._grants)
                 ],
             }
@@ -266,17 +357,22 @@ class AccessStore:
     def _prune(self, now: float | None = None) -> None:
         current = time.time() if now is None else now
         stale = [jti for jti, exp in self._revoked.items() if exp and exp < current]
-        if not stale:
+        expired = [key for key, scope in self._grants.items() if scope.expires_at and scope.expires_at <= current]
+        if not stale and not expired:
             return
+        for key in expired:
+            del self._grants[key]
         for jti in stale:
             del self._revoked[jti]
         self._write()
 
     def _write(self) -> None:
         payload = {
+            **({"projects": deepcopy(self._projects)} if self._projects else {}),
             "revoked": [{"jti": jti, "exp": exp} for jti, exp in sorted(self._revoked.items())],
             "grants": [
-                {"workspace": workspace, "reader": reader, "subject": subject}
+                {"workspace": workspace, "reader": reader, "subject": subject,
+                     **self._grants[workspace, reader, subject].fields()}
                 for workspace, reader, subject in sorted(self._grants)
             ],
         }
@@ -320,7 +416,11 @@ class AccessGate:
             if role == "team_bot" and not defaulted.get("layer"):
                 defaulted["layer"] = "team"
             device = DeviceContext.from_mapping(defaulted, verified=True, source="jwt")
-        return AuthContext(workspace, person, role, client, scopes, jti, device=device)
+        proj = claims.get("proj", "")
+        if not isinstance(proj, str) or (proj and not PROJECT_RE.fullmatch(proj)):
+            raise AuthError("令牌 proj 需要合法项目名")
+        return AuthContext(workspace, person, role, client, scopes, jti, device=device,
+                           proj=proj, proj_any=claims.get("proj_any") is True)
 
     def admin_ok(self, header: str) -> bool:
         scheme, _, rest = header.strip().partition(" ")
@@ -407,7 +507,48 @@ def generate_keypair() -> tuple[RSAPrivateKey, str, str]:
     return private_key, private_pem, public_pem
 
 
+def visible_projects(auth: AuthContext | None, store: AccessStore | None) -> list[str] | None:
+    """None 表示不限制项目。团队机器人仅在指定项目范围时收窄。"""
+    if auth is None or auth.role == "admin":
+        return None
+    if auth.role == "team_bot":
+        names = sorted(item.split(":", 1)[1] for item in auth.scopes if item.startswith(("project:", "proj:")))
+        return ["", *names] if names else None
+    if store is None:
+        return [""]
+    projects = store.projects(auth.workspace)
+    if not projects:
+        return None
+    return ["", *(name for name, info in projects.items()
+                  if not info.get("members") or auth.person in info["members"] or info.get("owner") == auth.person)]
+
+
+def resolve_project(arguments: dict[str, Any], auth: AuthContext | None, headers: Any) -> str:
+    from urllib.parse import unquote
+
+    value = arguments.get("project")
+    if value is None or isinstance(value, list) or value == "*":
+        value = auth.proj if auth else ""
+        if not value and (auth is None or auth.proj_any):
+            value = next((unquote(str(v)) for k, v in (headers or {}).items() if k.lower() == "x-linkee-project"), "")
+    if not isinstance(value, str) or value and not PROJECT_RE.fullmatch(value):
+        raise ValueError("project 请填写合法项目名")
+    return value
+
+
+def project_filter(requested: Any, visible: list[str] | None) -> list[str] | None:
+    if requested == "*" or requested is None and not current_project.get():
+        return visible
+    names = requested if isinstance(requested, list) else [current_project.get() if requested is None else requested]
+    if not all(isinstance(x, str) and (not x or PROJECT_RE.fullmatch(x)) for x in names):
+        raise ValueError("project 请填写一个或一组项目名，或用 * 查询全部可见项目")
+    return list(dict.fromkeys(["", *(x for x in names if visible is None or x in visible)]))
+
+
 def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
+    projects = visible_projects(auth, store)
+    if projects is not None and str(hit.get("project") or "") not in projects:
+        return False
     layer = str(hit.get("layer") or "member")
     person = str(hit.get("person") or hit.get("agent") or "")
     if auth.role == "admin":
@@ -420,7 +561,8 @@ def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
         return True
     if layer == "member" and person == auth.person:
         return True
-    return layer == "member" and bool(person) and store.can_read(auth.workspace, auth.person, person)
+    scope = store.grant_scope(auth.workspace, auth.person, person)
+    return layer == "member" and bool(person) and scope is not None and scope.allows(hit)
 
 
 def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
@@ -430,16 +572,24 @@ def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
     it ranks and cuts to top_k. Filtering afterwards would let other people's
     newer memories push the reader's own out of the result.
     """
+    projects = visible_projects(auth, store)
+    allowed = {"projects": projects} if projects is not None else {}
     if auth.role == "admin":
-        return {}
+        return allowed
     if auth.role == "team_bot":
-        return {"include_team": True}
+        return {**allowed, "include_team": True}
     if auth.role != "member":
         return None
-    return {
-        "include_team": True,
-        "member_persons": [auth.person, *store.readable(auth.workspace, auth.person)],
-    }
+    people = [auth.person]
+    scoped = {}
+    for grant in store.grants_for(auth.workspace, auth.person)["iCanRead"]:
+        subject = grant["person"]
+        if grant["projects"] or grant["kinds"]:
+            scoped[subject] = {k: grant[k] for k in ("projects", "kinds")}
+        else:
+            people.append(subject)
+    return {**allowed, "include_team": True, "member_persons": people,
+            **({"member_scopes": scoped} if scoped else {})}
 
 
 def can_forget(record: dict[str, Any] | None, auth: AuthContext) -> bool:
@@ -456,7 +606,7 @@ def can_forget(record: dict[str, Any] | None, auth: AuthContext) -> bool:
 
 
 def stamp_save(auth: AuthContext, arguments: dict[str, Any]) -> dict[str, Any]:
-    stamped = dict(arguments)
+    stamped = {**arguments, "project": current_project.get()}
     if auth.role == "admin":
         if not str(stamped.get("person") or "").strip():
             stamped["person"] = auth.person

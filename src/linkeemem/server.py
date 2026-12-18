@@ -16,6 +16,7 @@ from linkeemem.auth import (
     can_see,
     current_access,
     current_auth,
+    current_project, project_filter, resolve_project, visible_projects,
     stamp_save,
     stamp_save_note,
     visible_to,
@@ -91,6 +92,7 @@ def brief_in_instructions() -> bool:
 # LINKEE_TOOL_PROFILE=compact 时只列这些工具，描述换成一行。没列出来的照样可以按名字调用，
 # 入参说明也不变，只是不占每一轮的工具清单。full 是默认档，全部照旧。
 COMPACT_TOOLS = {
+    "grants_list": "查看谁能读我的个人记忆、我能读谁的记忆及其授权范围。",
     "memory_brief": "按时间取最近的偏好和决定，不需要查询词；对话开始时调一次。",
     "memory_recall": "按内容召回记忆，最多 top_k 条（默认 8）；查某件具体的事时用，可按人、设备、来源筛选。",
     "memory_save": "把一条事实、偏好或决定写进长期记忆；可带 supersedes 替换自己写的旧记忆。",
@@ -181,6 +183,11 @@ _DEVICE_PARAM = {
 }
 
 TOOLS: dict[str, dict[str, Any]] = {
+    "grants_list": {
+        "name": "grants_list",
+        "description": "列出授予我、由我授予的个人记忆读取权限，以及项目、类型、期限和原因。",
+        "inputSchema": {**_OBJECT, "properties": {"profile": {"type": "string"}}},
+    },
     "memory_save": {
         "name": "memory_save",
         "description": (
@@ -194,6 +201,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             **_OBJECT,
             "properties": {
+                "project": {"type": "string", "description": "项目名。未传时沿用当前项目。"},
                 "content": {"type": "string"},
                 "kind": {
                     "type": "string",
@@ -231,6 +239,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             **_OBJECT,
             "properties": {
+                "project": {"type": "string", "description": "项目名。未传时沿用当前项目。"},
                 "items": {
                     "type": "array",
                     "items": {
@@ -314,6 +323,7 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             **_OBJECT,
             "properties": {
+                "project": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "指定一个或多个项目，* 查询所有可见项目。"},
                 "query": {"type": "string"},
                 "top_k": {
                     "type": "integer",
@@ -498,6 +508,11 @@ TOOLS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "term_lookup": {
+        "name": "term_lookup",
+        "description": "从文本识别当前库和项目的专有名词、别名与释义。",
+        "inputSchema": {**_OBJECT, "properties": {"text": {"type": "string", "maxLength": 4000}}, "required": ["text"]},
+    },
     "shortcut_list": {
         "name": "shortcut_list",
         "description": "列出常用语。团队模式下同一团队共用一套常用语。",
@@ -625,6 +640,17 @@ class Server:
                 profile = _library_name(arguments.get("profile")) or self.profile
             if trace is not None:
                 trace.profile = profile
+            if name in {"memory_save", "memory_save_batch", "memory_import_conversation", "memory_forget",
+                        "memory_rollup_commit", "evolution_ingest", "evolution_run", "evolution_continue",
+                        "shortcut_create", "shortcut_delete", "shortcut_update", "shortcut_invoke",
+                        "kb_add_text", "kb_add_file", "kb_add_path", "kb_delete_file", "skill_upsert",
+                        "db_import_path", "db_import_records", "graph_upsert_triples"}:
+                from linkeemem.engine.capabilities.memory.providers.migrations import library_error
+                from linkeemem.paths import memory_root
+
+                error = library_error(memory_root() / "storage" / profile / "memory.db")
+                if error:
+                    raise ValueError(error)
             with span(name, "tool"):
                 return self._call(name, arguments, caller)
 
@@ -665,6 +691,12 @@ class Server:
                 resets.append((current_profile, current_profile.set(auth.workspace)))
             resets.append((current_device, current_device.set(device)))
         try:
+            project = resolve_project(arguments, auth, current_request_headers.get())
+            projects = visible_projects(auth, current_access.get())
+            rewritten = bool(project and projects is not None and project not in projects)
+            if rewritten:
+                project = ""
+            resets.append((current_project, current_project.set(project)))
             if current_remote.get() and name in REMOTE_PATH_TOOLS:
                 raise PermissionError("云端模式不能读取服务器上的本地路径，请改用正文导入")
             if device is not None and isinstance(self.plane, EnginePlane):
@@ -681,13 +713,20 @@ class Server:
                     team_mode=auth is not None,
                 )
             if name in TOOLS:
-                return self._local(name, arguments)
-            internal = self._internal_tool(name)
-            if internal:
+                result = self._local(name, arguments)
+            else:
+                internal = self._internal_tool(name)
+                if not internal:
+                    raise ValueError(f"未知工具 {name}")
                 result = self._forward(internal, arguments)
-                self._queue_material(name, arguments, result)
-                return _without_server_paths(name, result) if auth is not None else result
-            raise ValueError(f"未知工具 {name}")
+                if arguments.get("visibility") not in ("private", "project"):
+                    self._queue_material(name, arguments, result)
+                if auth is not None:
+                    result = _without_server_paths(name, result)
+            if rewritten and name in {"memory_save", "memory_save_batch", "kb_add_text", "kb_add_file",
+                                       "kb_add_path", "db_import_records", "db_import_path"}:
+                result["note"] = "；".join(filter(None, [result.get("note"), "无权写入指定项目，已改为无项目"]))
+            return result
         finally:
             for variable, token in reversed(resets):
                 variable.reset(token)
@@ -710,6 +749,8 @@ class Server:
                 return RecallPage([], False)
         if section:
             allowed = {**allowed, "section": section}
+            if current_project.get():
+                allowed["projects"] = project_filter(None, allowed.get("projects"))
         page = self.memory.brief(limit=limit, kinds=kinds, origins=origins, **allowed)
         hits = page.hits
         if auth is not None:
@@ -859,7 +900,8 @@ class Server:
         person = auth.person
         if owner and owner != auth.person:
             access = current_access.get()
-            if auth.role != "admin" and (access is None or not access.can_read(auth.workspace, auth.person, owner)):
+            grant = access.grant_scope(auth.workspace, auth.person, owner) if access else None
+            if auth.role != "admin" and (grant is None or grant.projects or grant.kinds):
                 raise PermissionError(f"无权续跑 {owner} 的生成：只有本人、团队管理员或获授权阅读对方记忆的成员可以")
             person = owner
         prefix = f"{auth.workspace}:{person}:"
@@ -990,6 +1032,13 @@ class Server:
                 existing = str(result.get("note") or "").strip()
                 result["note"] = f"{note}；{existing}" if existing else note
             return result
+        if name == "grants_list":
+            auth, access = current_auth.get(), current_access.get()
+            if auth is None:
+                return {"canReadMe": [], "iCanRead": []}
+            if access is None or auth.role not in {"admin", "member"}:
+                raise PermissionError("请使用成员或管理员凭据查询个人授权")
+            return access.grants_for(auth.workspace, auth.person)
         if name == "memory_get":
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:
@@ -1001,6 +1050,9 @@ class Server:
                 store = current_access.get()
                 if not isinstance(item, dict) or store is None or not can_see(item, auth, store):
                     raise PermissionError("无权查看这条记忆")
+                if auth.role == "admin":
+                    from linkeemem.engine.capabilities.hooks.audit import audit_private
+                    audit_private(auth.workspace, auth.person, name, [item])
             return found
         if name == "memory_recall":
             query = str(arguments.get("query") or "").strip()
@@ -1019,6 +1071,14 @@ class Server:
                 allowed = visible_to(auth, store) if store is not None else None
                 if allowed is None:
                     return _recall_answer(self.memory.profile, [], False, top_k, note)
+            requested = arguments.get("project")
+            if requested is None and current_project.get() and library_setting(
+                self.memory.profile, "recall.project_default", "current",
+            ) == "all":
+                requested = "*"
+            projects = project_filter(requested, allowed.get("projects"))
+            if projects is not None:
+                allowed["projects"] = projects
             if not layer:
                 # 尚未设置配额的库保持升级前的召回结果和顺序。
                 quota = library_setting(self.memory.profile, QUOTA, None)
@@ -1039,6 +1099,9 @@ class Server:
             if auth is not None:
                 # The store already dropped what this reader may not see; this only guards against a slip there.
                 hits = [hit for hit in hits if can_see(hit, auth, store)]
+            if auth is not None and auth.role == "admin":
+                from linkeemem.engine.capabilities.hooks.audit import audit_private
+                audit_private(auth.workspace, auth.person, name, hits)
             return _recall_answer(self.memory.profile, hits, has_more, top_k, note)
         if name == "memory_brief":
             limit, note = _count(arguments, "limit", 20, MAX_BRIEF_ITEMS)
@@ -1143,6 +1206,16 @@ class Server:
             finally:
                 if acting is not None:
                     current_person.reset(acting)
+        if name == "term_lookup":
+            from linkeemem.terms import lookup
+
+            text = str(arguments.get("text") or "")
+            if not text.strip():
+                raise ValueError("请在 term_lookup 的 text 里提供要查找的文本")
+            result = {"terms": lookup(self.memory.profile, text[:4000])}
+            if len(text) > 4000:
+                result["note"] = "已检查前 4000 字，请分段查询剩余文本"
+            return result
         if name == "shortcut_list":
             items = self.evolution.store.list_shortcuts(self._pool())
             return {"items": items, "total": len(items)}

@@ -303,6 +303,23 @@ class AuditLogHook:
 # ============================================================ verification
 
 
+def audit_private(workspace: str, reader: str, tool: str, items: list[dict[str, Any]]) -> None:
+    """Record only the owners and counts in the workspace hash chain."""
+    from linkeemem.admin_data import memory_database
+
+    subjects: dict[str, int] = {}
+    for item in items:
+        person = str(item.get("person") or "")
+        if item.get("layer") == "member" and person and person != reader:
+            subjects[person] = subjects.get(person, 0) + 1
+    if subjects:
+        now = _now_iso()
+        AuditLogHook(memory_database(workspace).with_name("audit.jsonl"))._append_sync({
+            "action": "admin.read_private", "reader": reader, "subjects": subjects,
+            "tool": tool, "at": now, "ts": now, "profile": workspace,
+        })
+
+
 def verify_audit_log(path: Path | str) -> tuple[bool, str | None, int]:
     """Re-check the hash chain end-to-end.
 

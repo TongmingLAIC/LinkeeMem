@@ -154,4 +154,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 不要把闲聊、一次性密码和密钥写进 `memory_save`。
 - 不要在用户正在创建技能的对话里再调用 `evolution_ingest`。
 
+遇到专有名词时，用 `term_lookup` 查询当前库和项目的标准词与释义。每次传入不超过 4000 字的 text。
+
+在团队内用 `grants_list` 查看本人能读谁的记忆、谁能读取本人的记忆，并核对项目、类型和到期时间。保存记忆可指定 project，召回可指定项目名、项目名数组或 *。未传时沿用当前项目，未绑定时查全部可见项目。
+
 需要使用常用语时，用 `shortcut_list` 选择当前库的 id，再调用 `shortcut_invoke` 取回正文并计次。

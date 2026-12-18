@@ -303,10 +303,13 @@ class NewLibraryTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         seen: list[str] = []
 
+        original_pass = sqlite_store.SQLiteMemoryStore._init_schema_inner
+
         def slow_pass(self):
             seen.append(str(self._path.name))
             entered.set()
             release.wait(10)
+            original_pass(self)
 
         def store(name):
             item = object.__new__(sqlite_store.SQLiteMemoryStore)

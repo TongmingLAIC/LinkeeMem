@@ -38,6 +38,8 @@ from collections import defaultdict
 
 from sqlalchemy import text as sql_text
 
+from ..material_access import material_labels
+from ..kb.document_access import LABEL_DIR, check_source, label_source, namespace
 from linkeemem.engine.capabilities.kb.indexer import (
     Chunk,
     _hash,
@@ -157,6 +159,11 @@ class IngestService:
         self._coco_backend = None
 
     def _locate_file(self, raw_path: str) -> Path:
+        resolved = self._resolve_file(raw_path)
+        check_source(self._profile_dir, resolved)
+        return resolved
+
+    def _resolve_file(self, raw_path: str) -> Path:
         """Resolve a user-supplied path to an actual file on disk.
 
         Tries (in order):
@@ -663,10 +670,12 @@ class IngestService:
         text: str,
         source: str | None = None,
         persist: bool = True,
+        visibility: str = "team",
     ) -> dict[str, Any]:
         """Ingest inline text and optionally persist it under the profile."""
         if self._kb is None:
             raise CapabilityError("ingest", "KB surface is disabled")
+        labels = self._document_labels(visibility)
         content = text.strip()
         if not content:
             raise CapabilityError("ingest", "text is required")
@@ -676,9 +685,9 @@ class IngestService:
         if Path(source_name).suffix.lower() not in _TEXT_EXTS:
             source_name += ".md"
 
-        stored_source = source_name
+        stored_source = str(Path(namespace(labels)) / source_name)
         if persist:
-            notes_dir = self._profile_dir / "notes"
+            notes_dir = self._profile_dir / "notes" / namespace(labels)
             notes_dir.mkdir(parents=True, exist_ok=True)
             target = notes_dir / source_name
             if target.exists() and target.read_text(encoding="utf-8", errors="replace").strip() != content:
@@ -686,6 +695,7 @@ class IngestService:
                     f"{Path(source_name).stem}-{_hash(content, source_name)[:8]}"
                     f"{Path(source_name).suffix}"
                 )
+            label_source(self._profile_dir, target, labels)
             target.write_text(content + "\n", encoding="utf-8")
             stored_source = str(target.relative_to(self._profile_dir))
 
@@ -705,7 +715,7 @@ class IngestService:
                 id=_hash(segment, stored_source, ordinal=ordinal),
                 text=segment,
                 source=stored_source,
-                metadata={"_origin": "store_agent", "_chunk_ordinal": ordinal},
+                metadata={"_origin": "store_agent", "_chunk_ordinal": ordinal, **labels},
             )
             for ordinal, segment in enumerate(
                 _split_text(
@@ -731,8 +741,16 @@ class IngestService:
             "persisted": persist,
         }
 
+    def _document_labels(self, visibility: str) -> dict[str, str]:
+        labels = material_labels(visibility)
+        if self.ingest_mode == "cocoindex" and visibility != "team":
+            raise CapabilityError("ingest", "Restricted documents require direct ingestion")
+        return labels
+
     @timed("kb.import_file")
-    async def kb_add_file(self, *, path: str, copy_to_profile: bool = True) -> dict[str, Any]:
+    async def kb_add_file(
+        self, *, path: str, copy_to_profile: bool = True, visibility: str = "team"
+    ) -> dict[str, Any]:
         """Ingest/Update a single text file into the KB.
 
         path: absolute, cwd-relative, OR just a basename that exists under
@@ -742,6 +760,7 @@ class IngestService:
             `<data_dir>/uploads/` so the next `reindex()` finds it too.
             If False, only the in-memory ingest happens.
         """
+        labels = self._document_labels(visibility)
         resolved = self._locate_file(path)
         if not resolved.is_file():
             raise CapabilityError("ingest", f"not a file: {resolved}")
@@ -754,8 +773,9 @@ class IngestService:
         except Exception as exc:
             raise CapabilityError("ingest", f"failed to parse {resolved}: {exc}") from exc
         text = extracted.text
+        label_source(self._profile_dir, resolved, labels)
         if copy_to_profile:
-            dest_dir = self._profile_dir / "uploads"
+            dest_dir = self._profile_dir / "uploads" / namespace(labels)
             dest_dir.mkdir(parents=True, exist_ok=True)
             # If file is already under the profile dir, skip the copy.
             try:
@@ -766,6 +786,7 @@ class IngestService:
                 # unrelated files with the same basename remain distinct.
                 identity = hashlib.sha256(str(resolved).encode()).hexdigest()[:12]
                 dest = dest_dir / f"{resolved.stem}-{identity}{resolved.suffix}"
+                label_source(self._profile_dir, dest, labels)
                 if resolved.suffix.lower() in _TEXT_EXTS:
                     dest.write_text(text, encoding="utf-8")
                 else:
@@ -799,10 +820,10 @@ class IngestService:
             )
         ):
             chunks.append(Chunk(
-                id=_hash(seg, source, ordinal=ordinal),
+                id=_hash(seg, namespace(labels) + source, ordinal=ordinal),
                 text=seg,
                 source=source,
-                metadata={"_origin": "ingest", "_chunk_ordinal": ordinal,
+                metadata={**labels, "_origin": "ingest", "_chunk_ordinal": ordinal,
                           "source_file": str(resolved), "source_sha256": self._file_hash(resolved)},
             ))
 
@@ -812,11 +833,12 @@ class IngestService:
         if copy_to_profile and resolved.suffix.lower() not in _TEXT_EXTS:
             chunk_dir = self._profile_dir / "chunks"
             chunk_dir.mkdir(parents=True, exist_ok=True)
-            chunk_file = chunk_dir / f"ingest-{_hash(source, 'parsed')}.jsonl"
+            chunk_file = chunk_dir / f"ingest-{_hash(namespace(labels) + source, 'parsed')}.jsonl"
+            label_source(self._profile_dir, chunk_file, labels)
 
         if not chunks:
             changes = await self._upsert_chunks(
-                chunks, replace_sources={source, str(resolved)},
+                chunks, replace_sources={source, str(resolved)}, labels=labels,
             )
             parsed_chunks = None
 
@@ -851,7 +873,7 @@ class IngestService:
             parsed_chunks = str(chunk_file.relative_to(self._profile_dir))
 
         changes = await self._upsert_chunks(
-            chunks, replace_sources={source, str(resolved)},
+            chunks, replace_sources={source, str(resolved)}, labels=labels,
         )
 
         # Commit as a new version and return the diff since `previous_version` (LanceDB only, else None).
@@ -885,15 +907,17 @@ class IngestService:
         path: str,
         recursive: bool = True,
         copy_to_profile: bool = True,
+        visibility: str = "team",
     ) -> dict[str, Any]:
         """Ingest one file or every supported file under a directory."""
+        self._document_labels(visibility)
         # Try locating as a single file first (covers the "agent only knows
         # the basename of an uploaded file" case). Fall back to plain path
         # resolution for genuine directory ingest.
         try:
             single = self._locate_file(path)
             if single.is_file():
-                res = await self.kb_add_file(path=str(single), copy_to_profile=copy_to_profile)
+                res = await self.kb_add_file(path=str(single), copy_to_profile=copy_to_profile, visibility=visibility)
                 return {"files_processed": 1, "chunks_added": res["chunks_added"], "files": [res]}
         except CapabilityError:
             pass
@@ -908,11 +932,17 @@ class IngestService:
         for p in sorted(iter_func("*")):
             if not p.is_file():
                 continue
+            if LABEL_DIR in p.parts:
+                continue
+            try:
+                check_source(self._profile_dir, p)
+            except CapabilityError:
+                continue  # Do not include hidden filenames in skipped paths.
             if p.suffix.lower() not in DOCUMENT_EXTS:
                 skipped.append(str(p))
                 continue
             try:
-                res = await self.kb_add_file(path=str(p), copy_to_profile=copy_to_profile)
+                res = await self.kb_add_file(path=str(p), copy_to_profile=copy_to_profile, visibility=visibility)
                 per_file.append(res)
                 total_chunks += res["chunks_added"]
             except CapabilityError as exc:
@@ -934,6 +964,7 @@ class IngestService:
         chunks: list[Chunk],
         *,
         replace_sources: set[str] | None = None,
+        labels: dict[str, str] | None = None,
     ) -> None:
         """Embed and write chunks, optionally replacing one source revision.
 
@@ -949,6 +980,8 @@ class IngestService:
         if replace_sources:
             new_ids = {chunk.id for chunk in chunks}
             for chunk_id, _text, metadata in await store.get_all_texts():
+                if labels and namespace({"visibility": "team", **metadata}) != namespace(labels):
+                    continue
                 recorded_sources = {
                     str(metadata.get("source") or ""),
                     str(metadata.get("source_file") or ""),
@@ -1270,6 +1303,7 @@ class IngestService:
         safe_cols: list[str],
         if_exists: str,
         source_file: str | None = None,
+        labels: dict[str, str] | None = None,
     ) -> dict:
         engine = self._db.engine
         dialect = self._db.dialect
@@ -1279,6 +1313,7 @@ class IngestService:
 
         table_names = await dialect.list_tables(engine)
         existing = table in table_names
+        self._db.access.reserve(table, labels, existing=existing)
 
         existing_cols: set[str] = set()
         if existing:
@@ -1342,6 +1377,7 @@ class IngestService:
         table: str,
         if_exists: str = "append",
         delimiter: str = ",",
+        visibility: str = "team",
     ) -> dict[str, Any]:
         """Import a CSV into a SQLite/MySQL/Dolt table.
 
@@ -1364,7 +1400,7 @@ class IngestService:
 
         result = await self._ingest_rows(
             table=table, rows=rows, safe_cols=safe_cols,
-            if_exists=if_exists, source_file=str(resolved),
+            labels=material_labels(visibility), if_exists=if_exists, source_file=str(resolved),
         )
 
         _log.info("db_import_csv", extra={
@@ -1444,6 +1480,7 @@ class IngestService:
         records: list[dict[str, Any]],
         if_exists: str = "append",
         source_file: str | None = None,
+        visibility: str = "team",
     ) -> dict[str, Any]:
         """Import inline JSON-like records into a table as TEXT columns."""
         if self._db is None:
@@ -1467,7 +1504,7 @@ class IngestService:
 
         result = await self._ingest_rows(
             table=table, rows=rows, safe_cols=safe_cols,
-            if_exists=if_exists, source_file=source_file,
+            labels=material_labels(visibility), if_exists=if_exists, source_file=source_file,
         )
 
         self._db.invalidate_schema_cache()
@@ -1488,6 +1525,7 @@ class IngestService:
         table_prefix: str | None = None,
         if_exists: str = "append",
         delimiter: str = ",",
+        visibility: str = "team",
     ) -> dict[str, Any]:
         """Import CSV/TSV or every sheet in an XLSX workbook into DB tables."""
         if self._db is None:
@@ -1496,10 +1534,13 @@ class IngestService:
         if not resolved.is_file():
             raise CapabilityError("ingest", f"not a file: {resolved}")
         suffix = resolved.suffix.lower()
+        if suffix in TABLE_EXTS:
+            label_source(self._profile_dir, resolved, material_labels(visibility))
         if suffix in {".csv", ".tsv"}:
             result = await self.db_import_csv(
                 path=str(resolved),
                 table=table_prefix or _infer_table_name(resolved.stem),
+                visibility=visibility,
                 if_exists=if_exists,
                 delimiter="\t" if suffix == ".tsv" else delimiter,
             )
@@ -1519,13 +1560,16 @@ class IngestService:
                 continue
             safe_sheet = re.sub(r"[^A-Za-z0-9_]+", "_", sheet_name).strip("_") or "sheet"
             table = f"{prefix}_{safe_sheet}"[:64]
-            results.append(await self.db_import_records(table=table, records=rows, if_exists=if_exists, source_file=str(resolved)))
+            results.append(await self.db_import_records(
+                table=table, records=rows, if_exists=if_exists,
+                source_file=str(resolved), visibility=visibility,
+            ))
             results[-1]["sheet"] = sheet_name
             results[-1]["source_file"] = str(resolved)
         return {"source_file": str(resolved), "tables": results, "tables_processed": len(results)}
 
     async def _get_candidate_tables(self, engine, dialect, file_path, table=None):
-        table_names = await dialect.list_tables(engine)
+        table_names = await self._db.list_tables()
 
         # ---- candidate discovery (same shape as db_update_csv) ----
         if table is not None:

@@ -46,7 +46,7 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
     """白名单外的键不入库。返回当前生效的值和已忽略的键。"""
     if not isinstance(updates, dict):
         raise ValueError("请用 settings 对象提交库设置")
-    answer: dict[str, Any] = {"workspace": profile, "ignored": [k for k in updates if k != QUOTA]}
+    answer: dict[str, Any] = {"workspace": profile, "ignored": [k for k in updates if k not in {QUOTA, "terms.protect", "recall.project_default"}]}
     if QUOTA in updates:
         value = updates[QUOTA]
         if type(value) not in (float, int) or isinstance(value, float) and not math.isfinite(value):
@@ -58,7 +58,20 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
         scoped = _key(profile, QUOTA)
         with closing(EvolutionStore(load_settings().data_dir)) as store:
             store.update_dream_timing({scoped: json.dumps(value)})
+    for key, choices in (("terms.protect", (True, False)), ("recall.project_default", ("current", "all"))):
+        if key in updates:
+            value = updates[key]
+            if type(value) is not type(choices[0]) or value not in choices:
+                answer["ignored"].append(key)
+                continue
+            with closing(EvolutionStore(load_settings().data_dir)) as store:
+                store.update_dream_timing({_key(profile, key): json.dumps(value)})
     saved = library_setting(profile, QUOTA, None)
     answer["settings"] = {QUOTA: DEFAULT_QUOTA if saved is None else saved}
     answer["configured"] = [QUOTA] if saved is not None else []
+    for key, fallback in (("terms.protect", True), ("recall.project_default", "current")):
+        value = library_setting(profile, key, None)
+        answer["settings"][key] = fallback if value is None else value
+        if value is not None:
+            answer["configured"].append(key)
     return answer

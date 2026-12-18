@@ -22,6 +22,7 @@ from linkeemem.engine.core.registry import db_registry
 # Importing providers populates db_registry.
 from . import providers  # noqa: F401
 from .nl2sql import generate_sql
+from .access import TableAccess
 
 from linkeemem.request_trace import timed, span
 
@@ -37,10 +38,14 @@ class DBService:
         db_cfg: DBConfig,
         llm_client: TextModelClient | None = None,
         llm_model: str | None = None,
+        acl_path: Path | None = None,
     ) -> None:
         self.dialect = dialect
         self.engine = engine
         self.db_cfg = db_cfg
+        self.access = TableAccess(acl_path)
+        if acl_path and dialect.name == "sqlite":
+            self.engine = engine.execution_options(linkeemem_table_acl=self.access)
         self._llm = llm_client
         self._model = llm_model
         self._schema_cache: dict[str, TableSchema] = {}
@@ -49,10 +54,11 @@ class DBService:
 
     @timed("db.list_tables")
     async def list_tables(self) -> list[str]:
-        return await self.dialect.list_tables(self.engine)
+        return self.access.visible(await self.dialect.list_tables(self.engine))
 
     @timed("db.describe")
     async def describe(self, table: str) -> TableSchema:
+        self.access.check(table)
         if table not in self._schema_cache:
             self._schema_cache[table] = await self.dialect.describe(self.engine, table)
         return self._schema_cache[table]
@@ -79,6 +85,7 @@ class DBService:
 
     @timed("db.query_sql")
     async def query_sql(self, sql: str) -> QueryResult:
+        self.access.check_query(sql, self.dialect.name)
         return await self.dialect.execute_readonly(
             self.engine,
             sql,
@@ -131,6 +138,7 @@ class DBService:
         if self.dialect.name != "dolt":
             raise CapabilityError("db", "Only Dolt supports describe at a specific version")
         version = self.dialect.validate_version(version)
+        self.access.check(table)
         return await self.dialect.describe_at_version(self.engine, table, version)
 
     async def describe_all_at_version(self, version: str) -> list[TableSchema]:
@@ -143,6 +151,7 @@ class DBService:
             raise CapabilityError("db", "Only Dolt supports query at a specific version",)
         version = self.dialect.validate_version(version)
 
+        self.access.check_query(sql, self.dialect.name)
         return await self.dialect.execute_readonly_at_version(
             self.engine,
             sql,
@@ -211,7 +220,7 @@ class DBService:
         if self.dialect.name != "dolt":
             raise CapabilityError("db", "Only Dolt supports listing tables at a specific version")
         version = self.dialect.validate_version(version)
-        return await self.dialect.list_tables_at_version(self.engine, version)
+        return self.access.visible(await self.dialect.list_tables_at_version(self.engine, version))
 
     async def list_versions(self) -> list[dict[str, Any]]:
         if self.dialect.name != "dolt":
@@ -247,6 +256,7 @@ def build_db_service(
         dialect=dialect,
         engine=engine,
         db_cfg=settings.db,
+        acl_path=settings.data.storage_dir / "memory.db",
         llm_client=llm_client,
         llm_model=settings.llm.model if llm_client else None,
     )

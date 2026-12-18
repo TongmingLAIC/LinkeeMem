@@ -31,25 +31,33 @@ def content_key(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
 
 
-def index_terms(text: str) -> str:
+def index_terms(text: str, vocabulary: tuple | list = ()) -> str:
     """Space-separated terms stored with a memory and indexed by FTS5."""
-    lowered = text.casefold()
+    from linkeemem.terms import matches
+
+    matched = matches(text, vocabulary)
+    lowered = " ".join([text, *(row["term"] for row in matched)]).casefold()
     terms = _WORD.findall(lowered)
     for run in _CJK.findall(lowered):
         terms.extend(run)
         terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    terms.extend(row["term"].casefold() for row in matched)
     return " ".join(terms)
 
 
-def query_terms(text: str) -> list[str]:
+def query_terms(text: str, vocabulary: tuple | list = ()) -> list[str]:
     """Distinct terms to search for, in first-seen order."""
-    lowered = text.casefold()
+    from linkeemem.terms import matches
+
+    matched = matches(text, vocabulary)
+    lowered = " ".join([text, *(row["term"] for row in matched)]).casefold()
     terms = _WORD.findall(lowered)
     for run in _CJK.findall(lowered):
         if len(run) == 1:
             terms.append(run)
         else:
             terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    terms.extend(row["term"].casefold() for row in matched)
     return list(dict.fromkeys(terms))
 
 

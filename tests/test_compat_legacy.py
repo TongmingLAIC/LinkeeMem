@@ -57,6 +57,38 @@ class LegacyTests(unittest.TestCase):
             self.assertEqual(app.call_tool("shortcut_list", {})["total"], 3)
             self.assertEqual(app.call_tool("dream_status", {})["pendingMaterials"], 1)
 
+    def test_upgrade_once_and_future_library_read_only(self) -> None:
+        from linkeemem.engine.capabilities.memory.providers import migrations
+        from linkeemem.http_transport import HttpTransport
+
+        with legacy_app(FIXTURE) as (app, data):
+            path = data / "memory/storage/shared/memory.db"
+            for _ in range(2):
+                result = app.call_tool("memory_recall", {"query": "海星发布"})
+                self.assertGreater(result["count"], 0)
+                self.assertEqual(migrations.version_at(path), migrations.FUSION_VERSION)
+                backups = list((data / "backup").glob("*/shared/memory.db"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(migrations.version_at(backups[0]), 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE schema_meta SET value='99' WHERE key='fusion_version'")
+            self.assertTrue(app.call_tool("memory_recall", {"query": "海星发布"})["results"])
+            with self.assertRaisesRegex(ValueError, "fusion_version=99"):
+                app.call_tool("memory_save", {"content": "不可写入"})
+            http = HttpTransport(app, "demo-token-123456", allow_mcp=False)
+            health = json.loads(http.handle("GET", "/health", {}, b"").body)
+            self.assertIn("shared", health["read_only_libraries"])
+
+    def test_backup_failure_keeps_old_db(self) -> None:
+        from linkeemem.engine.capabilities.memory.providers import migrations
+        with legacy_app(FIXTURE) as (app, data), patch.object(migrations, "backup", side_effect=OSError):
+            path = data / "memory/storage/shared/memory.db"
+            self.assertTrue(app.call_tool("memory_recall", {"query": "海星发布"})["results"])
+            self.assertEqual(migrations.version_at(path), 0)
+            self.assertIn("shared", migrations.read_only_libraries())
+            with self.assertRaisesRegex(ValueError, "备份失败"):
+                app.call_tool("memory_save", {"content": "不允许写入"})
+
     def test_legacy_fields(self) -> None:
         for fixture in FIXTURE.parent.glob("legacy_v*"):
             with self.subTest(version=fixture.name), legacy_app(fixture) as (app, _):

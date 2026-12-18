@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Chroma-backed vector store provider."""
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from typing import Any, Sequence
 
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import RetrievedChunk
+from ...material_access import audience
 from linkeemem.engine.core.registry import vector_store_registry
 
 _log = get_logger("vector_store.chroma")
@@ -81,7 +83,7 @@ class ChromaVectorStore:
             self._collection.query,
             query_embeddings=[list(embedding)],
             n_results=top_k,
-            where=where,
+            where=audience().chroma(where),
             include=["documents", "metadatas", "distances"],
         )
         ids = (result.get("ids") or [[]])[0]
@@ -178,10 +180,10 @@ class ChromaVectorStore:
         # Keep the lifecycle contract explicit for interchangeable providers.
         return None
 
-    async def get_all_texts(self) -> list[tuple[str, str, dict[str, Any]]]:
+    async def get_all_texts(self, *, full_corpus: bool = False) -> list[tuple[str, str, dict[str, Any]]]:
         """Enumerate (id, text, metadata) — used by lexical retrievers."""
         result = await asyncio.to_thread(
-            self._collection.get, include=["documents", "metadatas"]
+            self._collection.get, include=["documents", "metadatas"], where=None if full_corpus else audience().chroma()
         )
         ids = result.get("ids") or []
         docs = result.get("documents") or []

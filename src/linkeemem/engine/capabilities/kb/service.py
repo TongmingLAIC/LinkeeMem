@@ -32,6 +32,7 @@ from linkeemem.engine.core.errors import CapabilityError
 
 # Importing providers populates the registries.
 from . import providers  # noqa: F401
+from ..material_access import audience
 from .indexer import (
     build_index,
     build_index_manifest,
@@ -151,6 +152,8 @@ class KBService:
         return [c.model_dump() for c in chunks]
 
     async def count(self) -> int:
+        if not audience().unrestricted:
+            return len(await self.vector_store.get_all_texts())
         return await self.vector_store.count()
 
     @timed("kb.fallback")
@@ -174,7 +177,12 @@ class KBService:
             collection_name=collection_name,
             dimension=0,
         )
-        records = await self.vector_store.get_all_texts()
+        # A provider migration must copy the full corpus. Reads on the new
+        # provider still filter by caller before ranking.
+        if getattr(self.vector_store, "name", "") in {"chroma", "lancedb"}:
+            records = await self.vector_store.get_all_texts(full_corpus=True)
+        else:
+            records = await self.vector_store.get_all_texts()
         if records:
             await keyword_store.add(
                 ids=[row[0] for row in records],

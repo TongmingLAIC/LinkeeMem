@@ -69,5 +69,5 @@ class PersonalExperienceTests(unittest.TestCase):
     def test_health_version_is_public(self) -> None:
         health = self.request("/health", token=False)
         self.assertRegex(health["version"], r"^\d+\.\d+\.\d+")
-        self.assertEqual(health["fusion_version"], 0)
+        self.assertGreaterEqual(health["fusion_version"], 1)
         self.assertEqual(health["read_only_libraries"], [])

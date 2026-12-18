@@ -29,6 +29,8 @@ into ``memory_v2``.
 """
 from __future__ import annotations
 
+from linkeemem.terms import vocabulary
+
 import asyncio
 import json
 import os
@@ -273,6 +275,8 @@ class SQLiteMemoryStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._embedding = embedding
         self._model = _model_name(embedding) if embedding is not None else ""
+        self._fts = False
+        self.read_only = ""
         self._init_schema()
 
     async def aclose(self) -> None:
@@ -284,6 +288,8 @@ class SQLiteMemoryStore:
 
     @timed("db.connect")
     def _conn(self) -> sqlite3.Connection:
+        if getattr(self, "read_only", ""):
+            return sqlite3.connect(self._path.resolve().as_uri()+"?mode=ro", uri=True)
         conn = sqlite3.connect(str(self._path))
         # Switching the journal mode needs the file to itself, and unlike other writes SQLite does not
         # make this statement wait: two first calls on a new library at once, one of them came back
@@ -303,12 +309,37 @@ class SQLiteMemoryStore:
     def _init_schema(self) -> None:
         started = time.perf_counter()
         try:
+            from . import migrations
+
+            version = migrations.version_at(self._path)
+            if version > migrations.FUSION_VERSION:
+                self.read_only = migrations.message(version)
+                return
             key = str(self._path)
-            if key in _ready_libraries:
+            if key in _ready_libraries and version == migrations.FUSION_VERSION:
                 self._init_schema_inner()
                 return
             with _schema_lock(self._path), FileLock(f"{self._path}.schema.lock", timeout=SCHEMA_LOCK_TIMEOUT_S):
+                version = migrations.version_at(self._path)
+                if version > migrations.FUSION_VERSION:
+                    self.read_only = migrations.message(version)
+                    return
+                marker = self._path.with_suffix(".migration-error")
+                if version < migrations.FUSION_VERSION and self._path.exists() and self._path.stat().st_size:
+                    try:
+                        migrations.backup(self._path)
+                    except (OSError, sqlite3.Error):
+                        self.read_only = "迁移前备份失败，请检查备份目录权限和可用空间。当前库只读。"
+                        try:
+                            marker.touch()
+                        except OSError:
+                            pass
+                        return
                 self._init_schema_inner()
+                if version < migrations.FUSION_VERSION:
+                    with closing(self._conn()) as conn:
+                        migrations.migrate(conn)
+                marker.unlink(missing_ok=True)
             _ready_libraries.add(key)
         finally:
             # Every tool call opens a fresh store, so a schema pass that
@@ -588,6 +619,8 @@ class SQLiteMemoryStore:
         device_id, device_type = _device_columns(metadata or {})
         occurred = _occurred(metadata or {}, ts)
 
+        if self.read_only:
+            raise ValueError(self.read_only)
         @timed("db.write_transaction")
         def _run() -> None:
             with closing(self._conn()) as conn, conn:
@@ -595,8 +628,8 @@ class SQLiteMemoryStore:
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
                     "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
-                    "device_id, device_type, origin"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
+                    "device_id, device_type, origin, project"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)",
                     (
                         item_id,
                         scope,
@@ -612,11 +645,12 @@ class SQLiteMemoryStore:
                         person,
                         layer,
                         content_key(content),
-                        index_terms(content),
+                        index_terms(content, vocabulary(self._path, str(meta.get("project") or ""))),
                         occurred,
                         device_id,
                         device_type,
                         _origin(metadata or {}),
+                        str(meta.get("project") or ""),
                     ),
                 )
 
@@ -672,6 +706,8 @@ class SQLiteMemoryStore:
         if scope == "session" and not session_id:
             raise CapabilityError("memory", "scope='session' requires session_id= argument")
 
+        if self.read_only:
+            raise ValueError(self.read_only)
         item_ids = [uuid.uuid4().hex for _ in rows]
         ts = time.time()
         payload = []
@@ -697,11 +733,12 @@ class SQLiteMemoryStore:
                     person,
                     layer,
                     content_key(content),
-                    index_terms(content),
+                    index_terms(content, vocabulary(self._path, str(meta.get("project") or ""))),
                     _occurred(metadata or {}, ts),
                     device_id,
                     device_type,
                     _origin(metadata or {}),
+                    str(meta.get("project") or ""),
                 )
             )
 
@@ -712,8 +749,8 @@ class SQLiteMemoryStore:
                     "INSERT INTO memory_v2 ("
                     "id, scope, profile, session_id, kind, status, content, metadata, "
                     "embedding, created_at, updated_at, archived_at, person, layer, content_key, terms, occurred_at, "
-                    "device_id, device_type, origin"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
+                    "device_id, device_type, origin, project"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)",
                     payload,
                 )
 
@@ -770,6 +807,8 @@ class SQLiteMemoryStore:
             raise CapabilityError("memory", "no embedding model configured for memory")
         batch_size = max(1, int(batch_size))
 
+        if self.read_only:
+            raise ValueError(self.read_only)
         def _missing(n: int) -> list[tuple[str, str]]:
             with closing(self._conn()) as conn:
                 return conn.execute(
@@ -816,6 +855,8 @@ class SQLiteMemoryStore:
         device_id: str | None = None,
         device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
+        projects: list[str] | None = None,
+        member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         exact: bool = False,
@@ -844,6 +885,8 @@ class SQLiteMemoryStore:
             device_id=device_id,
             device_type=device_type,
             member_persons=member_persons,
+            projects=projects,
+            member_scopes=member_scopes,
             include_team=include_team,
             origins=origins,
         )
@@ -906,6 +949,8 @@ class SQLiteMemoryStore:
         device_id: str | None = None,
         device_type: str | None = None,
         member_persons: Sequence[str] | None = None,
+        projects: list[str] | None = None,
+        member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
         origins: Sequence[str] | None = None,
     ) -> list[MemoryItem]:
@@ -929,6 +974,8 @@ class SQLiteMemoryStore:
             device_id=device_id,
             device_type=device_type,
             member_persons=member_persons,
+            projects=projects,
+            member_scopes=member_scopes,
             include_team=include_team,
             origins=origins,
         )
@@ -966,6 +1013,8 @@ class SQLiteMemoryStore:
         device_id: str | None,
         device_type: str | None,
         member_persons: Sequence[str] | None,
+        projects: list[str] | None,
+        member_scopes: dict[str, Any] | None,
         include_team: bool,
         origins: Sequence[str] | None,
     ) -> tuple[str, list[Any]]:
@@ -1018,7 +1067,20 @@ class SQLiteMemoryStore:
         if device_type:
             clauses.append("m.device_type=?")
             bind.append(device_type)
+        if projects is not None:
+            names = list(dict.fromkeys(["", *projects]))
+            clauses.append(f"m.project IN ({','.join('?' for _ in names)})")
+            bind.extend(names)
         visible: list[str] = []
+        for subject, grant in (member_scopes or {}).items():
+            matches = ["m.layer='member'", "m.person=?"]
+            bind.append(subject)
+            for field, key in (("project", "projects"), ("kind", "kinds")):
+                values = grant.get(key)
+                if values:
+                    matches.append(f"m.{field} IN ({','.join('?' for _ in values)})")
+                    bind.extend(values)
+            visible.append("(" + " AND ".join(matches) + ")")
         if include_team:
             visible.append("m.layer='team'")
         if member_persons is not None:
@@ -1059,6 +1121,8 @@ class SQLiteMemoryStore:
     async def forget(self, item_id: str, *, hard: bool = False) -> bool:
         ts = time.time()
 
+        if self.read_only:
+            raise ValueError(self.read_only)
         @timed("db.write_transaction")
         def _run() -> bool:
             with closing(self._conn()) as conn, conn:
@@ -1127,7 +1191,7 @@ class SQLiteMemoryStore:
 
     @timed("memory.recall_counter")
     def _note_recalled(self, item_ids: list[str]) -> None:
-        if not item_ids:
+        if self.read_only or not item_ids:
             return
         now = time.time()
         with closing(self._conn()) as conn, conn:
@@ -1252,7 +1316,7 @@ class SQLiteMemoryStore:
         in 0..1, so callers can compare and threshold scores. Rows that match
         none of the query terms are never returned.
         """
-        terms = query_terms(query)
+        terms = query_terms(query, vocabulary(self._path))
         if not terms:
             return []
         if self._fts:

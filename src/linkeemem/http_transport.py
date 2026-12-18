@@ -26,7 +26,7 @@ from linkeemem.server import INSTRUCTIONS, Server
 try:
     ENGINE_VERSION = version("linkeemem")
 except PackageNotFoundError:
-    ENGINE_VERSION = "0.1.2"
+    ENGINE_VERSION = "0.2.0"
 
 MAX_BODY = 8 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -72,6 +72,8 @@ class HttpTransport:
 
     def __post_init__(self) -> None:
         self.console_dir = Path(self.console_dir)
+        if self.gate is not None:
+            self.server.evolution.access_store = self.gate.store
         self._bridge = _ProtocolBridge(self.server) if self.allow_mcp else None
         self.instance = instance_id(self.server.profile, self.gate is not None)
 
@@ -81,9 +83,10 @@ class HttpTransport:
         route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
+            from linkeemem.engine.capabilities.memory.providers import migrations
             return self._json(200, {
                 "ok": True, "instance": self.instance, "version": ENGINE_VERSION,
-                "fusion_version": 0, "read_only_libraries": [],
+                "fusion_version": migrations.FUSION_VERSION, "read_only_libraries": migrations.read_only_libraries(),
             }, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
@@ -199,6 +202,8 @@ class HttpTransport:
         # 所以 /admin/dream 在个人模式也开着；团队模式下只有平台管理令牌能改。
         if personal and route in {
             "/admin/policy",
+            "/admin/projects",
+            "/admin/private-audit",
             "/admin/grants",
             "/admin/revocations",
             "/admin/materials",
@@ -209,6 +214,20 @@ class HttpTransport:
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
+        if method in {"POST", "PUT", "DELETE"} and route.startswith((
+            "/admin/memories/", "/admin/experiences/", "/admin/materials/", "/admin/terms",
+        )):
+            from linkeemem.engine.capabilities.memory.providers.migrations import library_error
+            from linkeemem.paths import memory_root
+            from linkeemem.auth import _profile_name
+
+            target = str((_json_object(body) or {}).get("workspace") or self.server.profile)
+            if personal and route.startswith("/admin/experiences/"):
+                target = self.server.profile
+            if _profile_name(target):
+                error = library_error(memory_root() / "storage" / target / "memory.db")
+                if error:
+                    return self._json(409, {"error": error}, origin)
         from linkeemem import admin_views
 
         if route in admin_views.ROUTES:
@@ -271,6 +290,9 @@ class HttpTransport:
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
+            if not personal:
+                from linkeemem.engine.capabilities.hooks.audit import audit_private
+                audit_private(self._workspace(query), "admin", route, items)
             return self._json(200, {"workspace": workspace, "items": items}, origin)
         if route == "/admin/memory" and method == "GET":
             from linkeemem.admin_data import get_memory
@@ -279,6 +301,9 @@ class HttpTransport:
                 item = get_memory(self._workspace(query), _query_text(query, "id"))
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
+            if not personal:
+                from linkeemem.engine.capabilities.hooks.audit import audit_private
+                audit_private(self._workspace(query), "admin", route, [item])
             return self._json(200, item, origin)
         if route == "/admin/experiences/approve" and method == "POST":
             from linkeemem.admin_data import approve_experience
@@ -292,6 +317,7 @@ class HttpTransport:
                     self.server.profile if personal else str(approved_body.get("workspace") or ""),
                     str(approved_body.get("id") or ""),
                     approved_body.get("publishSkill", True) is not False,
+                    project=approved_body.get("project"),
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
@@ -302,6 +328,23 @@ class HttpTransport:
                 return self._json(400, {"error": "invalid json"}, origin)
         else:
             payload = None
+        if route == "/admin/private-audit" and method == "GET":
+            from linkeemem.admin_data import private_reads
+
+            workspace = self._workspace(query)
+            try:
+                return self._json(200, {"workspace": workspace, "items": private_reads(workspace)}, origin)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+        if route == "/admin/projects" and method in {"GET", "PUT"}:
+            try:
+                workspace = self._workspace(query) if method == "GET" else self._payload_workspace(payload)
+                if method == "PUT":
+                    self.gate.store.set_projects(workspace, payload.get("projects"))
+                projects = self.gate.store.projects(workspace)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, {"workspace": workspace, "projects": projects}, origin)
         if route == "/admin/revocations" and method == "POST" and payload is not None:
             jti = str(payload.get("jti") or "").strip()
             exp = payload.get("exp")
@@ -322,7 +365,11 @@ class HttpTransport:
             ):
                 return self._json(400, {"error": "workspace, reader and subject required"}, origin)
             if method == "POST":
-                self.gate.store.grant(workspace, reader, subject)
+                try:
+                    options = {k: payload[k] for k in ("projects", "kinds", "expires_at", "reason") if k in payload}
+                    self.gate.store.grant(workspace, reader, subject, **options)
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)}, origin)
             else:
                 self.gate.store.revoke_grant(workspace, reader, subject)
             return self._json(200, {"ok": True}, origin)
@@ -390,6 +437,19 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, withdrawn, origin)
+        term_action = {
+            ("GET", "/admin/terms"): "list", ("POST", "/admin/terms"): "save",
+            ("POST", "/admin/terms/import"): "import", ("POST", "/admin/terms/delete"): "delete",
+        }.get((method, route))
+        if term_action:
+            from linkeemem.terms import manage
+
+            workspace = self._workspace(query) if method == "GET" else str((payload or {}).get("workspace") or "")
+            try:
+                result = manage(self.server.profile if personal else workspace, term_action, payload or {})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, result, origin)
         if route == "/admin/settings" and method in {"GET", "POST"}:
             from linkeemem.settings_store import set_library_settings
 

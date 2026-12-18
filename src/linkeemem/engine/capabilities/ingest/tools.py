@@ -24,12 +24,20 @@ from .service import IngestService
 def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
     """Build data ingest tools bound to a concrete IngestService."""
 
+    scope_schema = {
+        "visibility": {"type": "string", "enum": ["team", "project", "private"], "default": "team"},
+        "project": {"type": "string", "description": "Defaults to the current project."},
+    }
+
     async def _kb_add_text(
         text: str,
         source: str | None = None,
         persist: bool = True,
+        visibility: str = "team", project: str | None = None,
     ) -> dict:
-        return await svc.kb_add_text(text=text, source=source, persist=persist)
+        return await svc.kb_add_text(
+            text=text, source=source, persist=persist, visibility=visibility
+        )
 
     async def _workspace_inspect(
         path: str,
@@ -70,14 +78,20 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
     async def _build_export(build_id: str, output_path: str) -> dict:
         return await svc.build_export(build_id=build_id, output_path=output_path)
 
-    async def _kb_add_file(path: str, copy_to_profile: bool = True) -> dict:
-        return await svc.kb_add_file(path=path, copy_to_profile=copy_to_profile)
+    async def _kb_add_file(
+        path: str, copy_to_profile: bool = True,
+        visibility: str = "team", project: str | None = None,
+    ) -> dict:
+        return await svc.kb_add_file(
+            path=path, copy_to_profile=copy_to_profile, visibility=visibility
+        )
 
     async def _kb_add_path(
-        path: str, recursive: bool = True, copy_to_profile: bool = True
+        path: str, recursive: bool = True, copy_to_profile: bool = True,
+        visibility: str = "team", project: str | None = None,
     ) -> dict:
         return await svc.kb_add_path(
-            path=path, recursive=recursive, copy_to_profile=copy_to_profile
+            path=path, recursive=recursive, copy_to_profile=copy_to_profile, visibility=visibility
         )
 
     async def _kb_delete_file(
@@ -101,13 +115,14 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
         table: str,
         records: list[dict],
         if_exists: str = "append",
-        source_file: str = None
+        source_file: str = None,
+        visibility: str = "team", project: str | None = None,
     ) -> dict:
         return await svc.db_import_records(
             table=table,
             records=records,
             if_exists=if_exists,
-            source_file=source_file,
+            source_file=source_file, visibility=visibility
         )
 
     async def _db_import_path(
@@ -115,9 +130,10 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
         table_prefix: str | None = None,
         if_exists: str = "append",
         delimiter: str = ",",
+        visibility: str = "team", project: str | None = None,
     ) -> dict:
         return await svc.db_import_path(
-            path=path, table_prefix=table_prefix, if_exists=if_exists, delimiter=delimiter
+            path=path, table_prefix=table_prefix, if_exists=if_exists, delimiter=delimiter, visibility=visibility
         )
 
     async def _db_update_csv(
@@ -295,6 +311,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    **scope_schema,
                     "text": {"type": "string"},
                     "source": {"type": "string", "description": "Optional source filename."},
                     "persist": {"type": "boolean", "default": True},
@@ -321,6 +338,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    **scope_schema,
                     "path": {
                         "type": "string",
                         "description": "Path to the file. Absolute or relative to cwd.",
@@ -348,6 +366,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    **scope_schema,
                     "path": {
                         "type": "string",
                         "description": "Path to a file or directory.",
@@ -438,6 +457,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    **scope_schema,
                     "table": {"type": "string"},
                     "records": {
                         "type": "array",
@@ -470,6 +490,7 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    **scope_schema,
                     "path": {"type": "string"},
                     "table_prefix": {"type": ["string", "null"]},
                     "if_exists": {"type": "string", "enum": ["append", "replace", "fail"], "default": "append"},

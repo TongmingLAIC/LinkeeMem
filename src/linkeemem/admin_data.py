@@ -36,6 +36,29 @@ def _experience_fields(metadata: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def private_reads(workspace: str) -> list[dict[str, Any]]:
+    """只返回最近的管理员读取记录，不把底层工具参数带入管理平台。"""
+    from collections import deque
+
+    path = memory_database(workspace).with_name("audit.jsonl")
+    if not path.is_file():
+        return []
+    rows: deque[dict[str, Any]] = deque(maxlen=200)
+    with path.open("r", encoding="utf8") as source:
+        for line in source:
+            if "admin.read_private" not in line:
+                continue
+            row = _object(line)
+            if row.get("action") != "admin.read_private":
+                continue
+            subjects = row.get("subjects") or {}
+            counts = "、".join(f"{person} {count} 条" for person, count in subjects.items())
+            rows.append({"operator": row["reader"], "detail": f"{row['tool']} 读取 {counts}",
+                         "tool": row["tool"], "action": row["action"], "subjects": subjects,
+                         "created_at": row["at"]})
+    return list(reversed(rows))
+
+
 def list_experiences(workspace: str) -> list[dict[str, Any]]:
     database = memory_database(workspace)
     if not database.exists():
@@ -103,6 +126,7 @@ def get_experience(workspace: str, item_id: str) -> dict[str, Any]:
         "layer": row["layer"],
         "content": row["content"],
         "unverified": metadata.get("unverified", []),
+        "termIssues": metadata.get("termIssues", []),
         "redacted": metadata.get("redacted", 0),
         "scripts": metadata.get("scripts") if isinstance(metadata.get("scripts"), list) else [],
         "references": metadata.get("references") if isinstance(metadata.get("references"), list) else [],
@@ -137,7 +161,7 @@ def update_experience(
     return get_experience(workspace, item_id)
 
 
-def approve_experience(workspace: str, item_id: str, publish_skill: bool = True) -> dict[str, Any]:
+def approve_experience(workspace: str, item_id: str, publish_skill: bool = True, *, project: str | None = None) -> dict[str, Any]:
     """评测通过：经验升到团队层，全员可召回。
 
     默认同时把它写进团队的技能库（publish_skill）。写不写得成都在返回的 skill 里说明，不影响通过：
@@ -163,8 +187,19 @@ def approve_experience(workspace: str, item_id: str, publish_skill: bool = True)
         metadata = dict(metadata_before)
         if str(metadata.get("status") or "pending") == "rejected":
             raise ValueError("已驳回的经验不能通过")
+        from linkeemem.auth import PROJECT_RE
+
+        if project is None:
+            project = str(metadata.get("project") or "")
+        if not isinstance(project, str) or project and not PROJECT_RE.fullmatch(project):
+            raise ValueError("请填写合法项目名，或留空升到全团队")
+        metadata["project"] = project
         metadata["status"] = "approved"
         metadata["layer"] = "team"
+        if project:
+            # 技能库尚无项目隔离，项目内的经验不得通过发布扩大可见范围。
+            publish_skill = False
+            skill = {"published": False, "skipped": True, "note": "项目经验保留在项目内"}
         if publish_skill:
             skill = {"published": False}
             # 再通过一次时沿用上次的技能名，不会另起一个。
@@ -182,6 +217,9 @@ def approve_experience(workspace: str, item_id: str, publish_skill: bool = True)
         params: list[Any] = [json.dumps(metadata, ensure_ascii=False), time.time()]
         if "layer" in columns:
             assignments.append("layer = 'team'")
+        if "project" in columns:
+            assignments.append("project = ?")
+            params.append(project)
         connection.execute(
             f"UPDATE memory_v2 SET {', '.join(assignments)} WHERE id = ?",
             (*params, item_id),
@@ -572,6 +610,7 @@ def list_memories(
             "status": str(metadata.get("status") or ""),
             "recordStatus": str(row_status or "active"),
             "pinned": metadata.get("pinned") is True,
+            "project": str(metadata.get("project") or ""),
             "supersedes": str(metadata.get("supersedes") or ""),
             "origin": str(metadata.get("origin") or "agent"),
             "excerpt": str(content or "").replace("\n", " ")[:240],
@@ -600,9 +639,11 @@ def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
         "scope": row["scope"],
         "status": str(metadata.get("status") or ""),
         "unverified": metadata.get("unverified", []),
+        "termIssues": metadata.get("termIssues", []),
         "redacted": metadata.get("redacted", 0),
         "recordStatus": row["status"],
         "pinned": metadata.get("pinned") is True,
+        "project": str(metadata.get("project") or ""),
         "supersedes": str(metadata.get("supersedes") or ""),
         "replacedBy": row["replaced_by"],
         "origin": str(metadata.get("origin") or "agent"),
@@ -791,7 +832,9 @@ def _write_content(workspace: str, item_id: str, content: str, metadata: dict[st
             params.append(content_key(content))
         if "terms" in columns:
             assignments.append("terms = ?")
-            params.append(index_terms(content))
+            from linkeemem.terms import vocabulary
+
+            params.append(index_terms(content, vocabulary(memory_database(workspace), str(metadata.get("project") or ""))))
         connection.execute(
             f"UPDATE memory_v2 SET {', '.join(assignments)} WHERE id = ?",
             (*params, item_id),

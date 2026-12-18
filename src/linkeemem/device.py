@@ -712,11 +712,16 @@ def _project_device_to_graph(
                     "props": merged_props,
                 }
 
-            device_nid = f"device:{device.id}"
+            from linkeemem.terms import canonical, vocabulary
+
+            words = vocabulary(graph_path.with_name("memory.db"))
+            label = canonical(device.name or device.id, words)
+            known = any(row["term"] == label for row in words)
+            device_nid = f"device:{label if known else device.id}"
             person_nid = f"person:{owner_person}" if owner_person else ""
             upsert_node(
                 device_nid,
-                device.name or device.id,
+                label,
                 "device",
                 {
                     "device_id": device.id,

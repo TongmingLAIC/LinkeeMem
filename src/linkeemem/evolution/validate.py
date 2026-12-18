@@ -107,3 +107,57 @@ def check_skill(draft: dict[str, Any], messages: list[dict[str, str]]) -> CheckR
             ]
     result.unverified = _unverified(result.draft["skillMd"].splitlines()[end + 1:], messages)
     return result
+
+
+def _one_edit(left: str, right: str) -> bool:
+    if len(left) > len(right):
+        left, right = right, left
+    if len(right) - len(left) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) <= 1
+    offset = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), len(left))
+    return left[offset:] == right[offset + 1:]
+
+
+def check_terms(source_text: str, output_text: str, terms: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """只有原词在输出中完全消失，且有别名或近似写法时才报告。"""
+    from linkeemem.terms import contains
+
+    issues = []
+    for row in terms:
+        word = row["term"]
+        if not contains(source_text, word) or contains(output_text, word):
+            continue
+        changed = next((a for a in row.get("aliases", []) if contains(output_text, a)), "")
+        if not changed and len(word) >= 3:
+            candidates = re.findall(r"[a-zA-Z0-9_-]+|[一-鿿]+", output_text)
+            for value in candidates:
+                if value.isascii():
+                    if _one_edit(value.casefold(), word.casefold()):
+                        changed = value
+                        break
+                else:
+                    for size in (len(word), len(word) + 1, len(word) - 1):
+                        changed = next((value[i:i + size] for i in range(len(value) - size + 1)
+                                        if _one_edit(value[i:i + size], word)), "")
+                        if changed:
+                            break
+                if changed:
+                    break
+        if changed:
+            issues.append({"term": word, "found": changed})
+    return issues
+
+
+def protect_terms(profile: str, source: str, text: str) -> tuple[str, list[dict[str, str]]]:
+    from linkeemem.settings_store import library_setting
+    from linkeemem.terms import lookup
+
+    terms = lookup(profile, source)
+    if not terms or not library_setting(profile, "terms.protect", True):
+        return text, []
+    issues = check_terms(source, text, terms)
+    for issue in issues:
+        text = re.sub(re.escape(issue["found"]), lambda _: issue["term"], text, flags=re.I)
+    return text, issues

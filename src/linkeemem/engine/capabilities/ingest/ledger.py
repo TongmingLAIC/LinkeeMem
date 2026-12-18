@@ -2,6 +2,8 @@
 """Idempotent receipt ledger for authorized data writes."""
 from __future__ import annotations
 
+from ..material_access import material_labels
+
 import asyncio
 import hashlib
 import inspect
@@ -193,12 +195,18 @@ class IngestLedger:
     ) -> dict[str, Any]:
         """Deduplicate retryable imports, but always apply explicit DB replacement."""
         source = _source_from_call(spec, args)
+        scope = {}
+        if spec.name in {"kb_add_text", "kb_add_file", "kb_add_path", "db_import_path", "db_import_records"}:
+            labels = material_labels(args.get("visibility", "team"))
+            if labels["visibility"] != "team" or labels["project"]:
+                scope = {"material": labels}
         fingerprint = _hash_text(
             _canonical(
                 {
                     "tool": spec.name,
                     "args": args,
                     "source_checksum": source.checksum,
+                    **scope,
                 }
             )
         )
