@@ -150,6 +150,41 @@ def check_terms(source_text: str, output_text: str, terms: list[dict[str, Any]])
     return issues
 
 
+def check_card(card: Any, members: dict[str, dict]) -> CheckResult:
+    """只放行引用本事件原文、且所有编号与数值能复核的事件卡。"""
+    from datetime import datetime, timedelta, timezone
+    if not isinstance(card, dict):
+        return CheckResult({}, "事件卡必须是对象")
+    title, summary, refs = card.get("title"), card.get("summary"), card.get("evidence")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 20:
+        return CheckResult({}, "标题需要 1 至 20 字")
+    if not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 120:
+        return CheckResult({}, "摘要需要 1 至 120 字")
+    if not isinstance(refs, list) or not refs or any(not isinstance(r, str) or r not in members for r in refs):
+        return CheckResult({}, "事件卡引用的成员不存在或属于其他事件")
+    date_pattern = re.compile(r"(?<!\d)(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?")
+    tokens = re.compile(r"[A-Za-z0-9_]*\d[A-Za-z0-9_-]*(?:\.\d+)?")
+
+    def normalize(text):
+        return date_pattern.sub(lambda m: "%04d-%02d-%02d" % tuple(map(int, m.groups())), text).upper()
+
+    facts = set()
+    for ref in refs:
+        member = members[ref]
+        text = member["text"]
+        occurred = member.get("occurred_at", member.get("occurredAt"))
+        if isinstance(occurred, (int, float)):
+            base = datetime.fromtimestamp(occurred, timezone.utc).date()
+            for phrase, days in (("昨天", -1), ("今天", 0), ("明天", 1), ("后天", 2)):
+                if phrase in text:
+                    text += " " + (base + timedelta(days=days)).isoformat()
+        facts.update(tokens.findall(normalize(text)))
+    missing = set(tokens.findall(normalize(title + " " + summary))) - facts
+    if missing:
+        return CheckResult({}, "事件卡出现未获原文支持的数字、日期或单号")
+    return CheckResult({"title": title.strip(), "summary": summary.strip(), "evidence": list(dict.fromkeys(refs))})
+
+
 def protect_terms(profile: str, source: str, text: str) -> tuple[str, list[dict[str, str]]]:
     from linkeemem.settings_store import library_setting
     from linkeemem.terms import lookup

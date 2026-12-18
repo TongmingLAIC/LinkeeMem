@@ -467,11 +467,14 @@ class EvolutionService:
             finally:
                 _dream_library.reset(pinned)
                 current_profile.reset(token)
+        from linkeemem.event_cards import run as run_event_cards
+        cards = run_event_cards(self.llm)
         self._default_store.mark_dream_run(now)
         return {
             "ran": True,
             "sessions": session_outcomes,
             "materials": material_outcomes,
+            **({"eventCards": cards} if cards else {}),
             "dream": self.status()["dream"],
         }
 

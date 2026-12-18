@@ -113,7 +113,7 @@ class ChatClient:
         }
 
     @timed("model.request")
-    def _complete(self, prompt: str, *, max_tokens: int, partial: str = "") -> str:
+    def _complete(self, prompt: str, *, max_tokens: int, partial: str = "", schema: dict | None = None) -> str:
         if not self.configured:
             raise LlmNotConfigured("未配置 SKILL_EVOLUTION_LLM_BASE_URL / API_KEY / MODEL")
         url = self.base_url
@@ -132,6 +132,9 @@ class ChatClient:
                 {"role": "assistant", "content": partial},
                 {"role": "user", "content": "从断开的地方接着写完，只输出剩下的部分"},
             ]
+        if schema is not None:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "event_cards", "strict": True, "schema": schema}}
         request = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
@@ -154,6 +157,10 @@ class ChatClient:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
+            if schema is not None and exc.code in (400, 422) and any(
+                word in detail.lower() for word in ("response_format", "json_schema", "schema", "structured output")
+            ):
+                return self._complete(prompt, max_tokens=max_tokens, partial=partial)
             raise LlmError(f"LLM HTTP {exc.code}: {detail}", transient=exc.code in _TRANSIENT_STATUS) from exc
         except urllib.error.URLError as exc:
             raise LlmError(f"LLM 请求失败: {exc.reason}", transient=True) from exc
@@ -182,4 +189,13 @@ class ChatClient:
             return combined
         if not isinstance(content, str) or not content.strip():
             raise LlmError("LLM 返回空内容")
+        return content
+
+    def complete_schema(self, prompt: str, schema: dict, *, max_tokens: int = 1500) -> str:
+        try:
+            content = self._complete(prompt, max_tokens=max_tokens, schema=schema)
+        except LlmError as exc:
+            self.note_error(exc)
+            raise
+        self.last_error = None
         return content
