@@ -33,7 +33,10 @@ class EngineLoopTests(unittest.TestCase):
                 import threading
 
                 await asyncio.sleep(0)
-                seen.append((threading.get_ident(), id(asyncio.get_running_loop())))
+                # Keep the objects, not their ids: CPython reuses a thread's OS id
+                # once the thread has exited, and id() of a freed loop can be reused
+                # too, which made this assertion flaky when workers finished fast.
+                seen.append((threading.current_thread(), asyncio.get_running_loop()))
                 return {"name": name}
 
         plane = plane_with(Engine())
