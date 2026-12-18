@@ -218,6 +218,8 @@ def _ingest(store, profile, rows, person, session_key, project, device, layer, a
             notes.extend(warnings)
         except (ValueError, TypeError, RecursionError, OverflowError) as exc:
             rejected.append({"index": index, "reason": str(exc)})
+    from .events import attach
+
     ids, saved, trajectory = [], [], []
     replaced = None
     with closing(store._conn()) as db, db:
@@ -236,6 +238,7 @@ def _ingest(store, profile, rows, person, session_key, project, device, layer, a
                         db.executemany("UPDATE records SET status='archived',archived_at=? WHERE id=?",
                                        [(now, rid) for rid, in prev])
                 db.execute(_INSERT, row)
+                attach(db, row)
                 ids.append(row["id"])
                 saved.append((row["id"], row["text"]))
             if on_trajectory and row["source_type"] == "trajectory":
@@ -245,12 +248,21 @@ def _ingest(store, profile, rows, person, session_key, project, device, layer, a
                 if original:
                     data = json.loads(original[0])
                     trajectory.append({"role": data["role"], "content": data["content"]})
+        event_ids = []
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            event_ids = [r[0] for r in db.execute(f"""SELECT DISTINCT em.event_id FROM event_members em
+                JOIN records r ON r.id=em.record_id WHERE em.record_id IN ({marks}) AND r.project=? AND r.layer=?
+                ORDER BY em.event_id""", [*ids, project, layer])]
+    if event_ids:
+        from .event_cards import queue
+        queue(profile, event_ids)
     if trajectory:
         on_trajectory(trajectory)
     if saved and store._embedding is not None and not run_on_own_loop(store._add_vectors(saved)):
         notes.append("向量未写入，记录可按关键词检索")
     return {"written": len(saved), "duplicates": len(ids) - len(saved), "rejected": rejected,
-            "ids": ids, "note": "；".join(dict.fromkeys(notes)), **({"replaced": replaced} if replaced else {})}
+            "ids": ids, "events": event_ids, "note": "；".join(dict.fromkeys(notes)), **({"replaced": replaced} if replaced else {})}
 
 
 def _filters(*, visibility=None, person="", layer="", project=None, device_id="", device_type="",

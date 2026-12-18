@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-FUSION_VERSION = 2
+FUSION_VERSION = 3
 
 
 def read_version(conn: sqlite3.Connection) -> int:
@@ -101,7 +101,16 @@ def original_records(conn: sqlite3.Connection) -> None:
     migrate_proposals(conn)
 
 
-STEPS = (enterprise, original_records)
+def events(conn: sqlite3.Connection) -> None:
+    from linkeemem.events import migrate as migrate_events
+
+    from linkeemem.event_cards import setup_card_index
+
+    migrate_events(conn)
+    setup_card_index(conn)
+
+
+STEPS = (enterprise, original_records, events)
 
 
 def migrate(conn: sqlite3.Connection) -> None:

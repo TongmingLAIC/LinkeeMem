@@ -107,7 +107,7 @@ class RecordTests(unittest.TestCase):
             SQLiteMemoryStore(db_path=self.path)
             with closing(sqlite3.connect(self.path)) as db:
                 self.assertEqual(db.execute("SELECT * FROM memory_v2").fetchone()[:len(before)], before)
-                self.assertEqual(migrations.read_version(db), 2)
+                self.assertEqual(migrations.read_version(db), migrations.FUSION_VERSION)
         copies = list((self.path.parents[3] / "backup").glob("*/shared/memory.db"))
         self.assertEqual([migrations.version_at(path) for path in copies], [1])
 
