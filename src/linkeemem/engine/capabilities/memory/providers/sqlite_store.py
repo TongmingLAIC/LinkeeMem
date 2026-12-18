@@ -1143,6 +1143,61 @@ class SQLiteMemoryStore:
 
     @timed("memory.vector_rank")
     def _nearest(self, where: str, bind: list[Any], qvec: list[float], limit: int) -> list[tuple[float, MemoryItem]]:
+        from linkeemem.engine.plane_cache import plane_cache
+        from linkeemem.fusion_flags import plane_cache_enabled
+
+        if not plane_cache_enabled():
+            return self._nearest_uncached(where, bind, qvec, limit)
+        query = np.asarray(qvec, dtype=np.float32)
+        norm = float(np.linalg.norm(query))
+        if not norm:
+            return []
+        key = (self._path.resolve(), self._path.stat().st_ino, self._model, len(query))
+        with closing(self._conn()) as conn, conn:
+            # One SQLite snapshot for the generation, visibility and returned rows.
+            conn.execute("BEGIN")
+            stamp = conn.execute("SELECT max(updated_at),count(*) FROM memory_vec").fetchone()
+
+            def build() -> tuple[dict[str, int], np.ndarray, np.ndarray]:
+                rows = conn.execute("SELECT id,vec FROM memory_vec WHERE model=? AND dim=?",
+                                    (self._model, len(query))).fetchall()
+                positions = {row[0]: i for i, row in enumerate(rows)}
+                matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype=np.float32).reshape(len(rows), len(query))
+                norms = np.linalg.norm(matrix, axis=1)
+                norms[norms == 0] = np.inf
+                norms.setflags(write=False)
+                return positions, matrix, norms
+
+            positions, matrix, norms = plane_cache.get_or_build("memvec", key, stamp, build)
+            if not positions:
+                return []
+            # Only the matrix is shared. Re-evaluate kinds, owner, grants,
+            # archiving and every other filter on each request before top-k.
+            visible = [row[0] for row in conn.execute(
+                f"SELECT m.id FROM memory_v2 m JOIN memory_vec v ON v.id=m.id "
+                f"WHERE {where} AND v.model=? AND v.dim=?", [*bind, self._model, len(query)],
+            )]
+            if not visible:
+                return []
+            indices = [positions[item_id] for item_id in visible]
+            similarity = ((matrix @ query) / (norms * norm))[indices]
+            threshold = min_similarity()
+            order = np.argsort(-similarity)
+            chosen = [int(i) for i in order[similarity[order] >= threshold][:limit]]
+            if not chosen:
+                return []
+            wanted = [visible[i] for i in chosen]
+            marks = ",".join("?" for _ in wanted)
+            records = {row[0]: row for row in conn.execute(
+                f"SELECT {_COLUMNS} FROM memory_v2 m WHERE m.id IN ({marks})", wanted,
+            )}
+        return [
+            (float(similarity[i]), _row_to_item(records[visible[i]], score=round(float(similarity[i]), 4),
+                                                match_source="vector"))
+            for i in chosen
+        ]
+
+    def _nearest_uncached(self, where: str, bind: list[Any], qvec: list[float], limit: int) -> list[tuple[float, MemoryItem]]:
         query = np.asarray(qvec, dtype=np.float32)
         norm = float(np.linalg.norm(query))
         if not norm:
