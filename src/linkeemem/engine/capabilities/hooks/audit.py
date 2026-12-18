@@ -30,9 +30,7 @@ query of an exact lookup, which is how the server checks whether a memory
 already exists and so carries the memory's whole text, and a string of 64
 characters or more inside `metadata`.
 
-Concurrency: writes are serialised via an asyncio.Lock per AuditLogHook
-instance. For multi-process deployments use one process per profile
-(profile is the natural sharding boundary anyway).
+Concurrency: appenders lock each audit file across hooks and processes.
 """
 from __future__ import annotations
 
@@ -46,6 +44,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from filelock import FileLock
+
+from linkeemem.engine.plane_cache import plane_cache
 from linkeemem.engine.core.context import RequestContext
 from linkeemem.engine.core.hooks import Allow, AskUser, Deny, HookDecision, Rewrite
 from linkeemem.engine.timing import report_event
@@ -215,11 +216,7 @@ class AuditLogHook:
     def __init__(self, audit_path: Path | str) -> None:
         self._path = Path(audit_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = asyncio.Lock()
-        # `prev_hash` is initialised lazily on first write so we can
-        # resume a chain from an existing file (operator restarts).
         self._prev_hash: str | None = None
-        self._tail_loaded = False
 
     # ------------------------------------------------------ public hooks
 
@@ -275,28 +272,32 @@ class AuditLogHook:
     # ------------------------------------------------------ chain logic
 
     async def _append(self, record: dict[str, Any]) -> None:
-        """Hash-chain append. Acquires the lock for the read-tail-then-write
-        critical section."""
-        async with self._lock:
-            if not self._tail_loaded:
+        await asyncio.to_thread(self._append_sync, record)
+
+    def _append_sync(self, record: dict[str, Any]) -> None:
+        # Every request creates a fresh hook. Lock across instances and
+        # processes, including cancellation of a thread's async waiter.
+        key = (self._path.resolve(),)
+        with FileLock(str(self._path) + ".lock", timeout=30).acquire(poll_interval=0.003):
+            try:
+                stat = self._path.stat()
+                stamp = (stat.st_size, stat.st_mtime_ns)
+            except FileNotFoundError:
+                stamp = (0, 0)
+            previous = plane_cache.get("audit_tail", key, stamp)
+            if previous is None:
                 started = time.perf_counter()
-                self._prev_hash = await asyncio.to_thread(_load_tail_hash, self._path)
-                self._tail_loaded = True
-                report_event(
-                    "audit_tail_load", (time.perf_counter() - started) * 1000,
-                    bytes=self._path.stat().st_size if self._path.exists() else 0,
-                )
-            record["prev_hash"] = self._prev_hash
-            # record_hash = hash(prev_hash || canonical(record_minus_record_hash))
-            # Including prev_hash inside the canonical encoding chains the
-            # records.
+                previous = _load_tail_hash(self._path)
+                report_event("audit_tail_load", (time.perf_counter() - started) * 1000, bytes=stamp[0])
+            record["prev_hash"] = previous
             record_hash = _short_hash(_canonical(record))
             record["record_hash"] = record_hash
             line = _canonical(record) + "\n"
             started = time.perf_counter()
-            await asyncio.to_thread(_append_line, self._path, line)
+            _append_line(self._path, line)
             report_event("audit_append", (time.perf_counter() - started) * 1000, size=len(line))
-            self._prev_hash = record_hash
+            stat = self._path.stat()
+            self._prev_hash = plane_cache.put("audit_tail", key, (stat.st_size, stat.st_mtime_ns), record_hash)
 
 
 # ============================================================ verification

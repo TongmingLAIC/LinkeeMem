@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import re
+from pathlib import Path
 from typing import Any
+
+from linkeemem.engine.plane_cache import kb_generation, plane_cache
 
 from rank_bm25 import BM25Okapi  # type: ignore
 
@@ -77,54 +80,42 @@ class HybridRetriever:
         self._fallback = vector_failure_fallback
         self._vector_retries = vector_retries
         self._vector_timeout = vector_timeout_s
-        # Lazy-built on first call; rebuildable.
-        self._bm25: BM25Okapi | None = None
-        self._ids: list[str] = []
-        self._texts: list[str] = []
-        self._metas: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
+        directory = getattr(vector_store, "_persist_dir", None)
+        self._directory = Path(directory).resolve() if directory is not None else None
+        database = getattr(vector_store, "_database", None)
+        collection = getattr(vector_store, "_collection_name", None) or database
+        self._key = (self._directory, collection) if self._directory and collection else None
 
-    @timed("kb.keyword_index")
-    async def _ensure_lexical(self) -> None:
-        if self._bm25 is not None:
-            return
+    async def _ensure_lexical(self, *, force: bool = False) -> tuple:
         async with self._lock:
-            if self._bm25 is not None:
-                return
-            records = await self._store.get_all_texts()
-            if not records:
-                self._bm25 = BM25Okapi([[""]])  # empty-safe
-                self._ids, self._texts, self._metas = [], [], []
-                return
-            self._ids = [r[0] for r in records]
-            self._texts = [r[1] for r in records]
-            self._metas = [r[2] for r in records]
-            tokenised = [_tokenize(t) for t in self._texts]
-            self._bm25 = BM25Okapi(tokenised)
-            _log.info("bm25_built", extra={"docs": len(self._ids)})
+            generation = kb_generation(self._directory.parent) if self._key else 0
+            if self._key and not force:
+                cached = plane_cache.get("bm25", self._key, generation)
+                if cached is not None:
+                    return cached
+            with span("kb.keyword_index"):
+                result = self._build_lexical(await self._store.get_all_texts())
+            if self._key and generation == kb_generation(self._directory.parent):
+                plane_cache.put("bm25", self._key, generation, result)
+            return result
+
+    @staticmethod
+    def _build_lexical(records: list) -> tuple:
+        ids = tuple(r[0] for r in records)
+        texts = tuple(r[1] for r in records)
+        metas = tuple(r[2] for r in records)
+        tokens = [_tokenize(text) for text in texts]
+        return BM25Okapi(tokens if any(tokens) else [[""] for _ in texts] or [[""]]), ids, texts, metas
 
     @timed("kb.keyword_snapshot")
-    async def _ensure_lexical_at_version(
-        self, version: int | None = None,
-    ) -> tuple[BM25Okapi, list[str], list[str], list[dict[str, Any]]]:
+    async def _ensure_lexical_at_version(self, version: int | None = None) -> tuple:
         async with self._lock:
-            records = await self._store.get_all_texts(version=version)
-            if not records:
-                _bm25 = BM25Okapi([[""]])  # empty-safe
-                _ids, _texts, _metas = [], [], []
-            else:
-                _ids = [r[0] for r in records]
-                _texts = [r[1] for r in records]
-                _metas = [r[2] for r in records]
-                tokenised = [_tokenize(t) for t in _texts]
-                _bm25 = BM25Okapi(tokenised)
-            return _bm25, _ids, _texts, _metas
+            return self._build_lexical(await self._store.get_all_texts(version=version))
 
     async def rebuild_lexical(self) -> None:
         """Force a rebuild after adding documents to the vector store."""
-        async with self._lock:
-            self._bm25 = None
-        await self._ensure_lexical()
+        await self._ensure_lexical(force=True)
 
     async def aretrieve(
         self, query: str, *, top_k: int = 5,
@@ -143,8 +134,7 @@ class HybridRetriever:
         if top_k < 1:
             raise ValueError("top_k must be positive")
         if version is None:
-            await self._ensure_lexical()
-            bm25, ids, texts, metas = self._bm25, self._ids, self._texts, self._metas
+            bm25, ids, texts, metas = await self._ensure_lexical()
         else:
             # Lexical and vector reads must use exactly the same historical view.
             bm25, ids, texts, metas = await self._ensure_lexical_at_version(version)

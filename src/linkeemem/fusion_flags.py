@@ -17,3 +17,17 @@ def dream_skill_tokens() -> int:
     except ValueError:
         value = 8000
     return min(32000, max(1000, value))
+
+
+def plane_cache_enabled() -> bool:
+    return os.environ.get("LINKEE_PLANE_CACHE", "1").strip() != "0"
+
+
+def dream_score_enabled() -> bool:
+    return os.environ.get("LINKEE_DREAM_SCORE", "1").strip() != "0"
+
+
+def mineru_mode() -> str:
+    """只有显式选择 auto 或 on 才允许把 PDF 交给外部服务。"""
+    mode = os.environ.get("LINKEE_MINERU", "off").strip().lower()
+    return mode if mode in {"auto", "on"} else "off"

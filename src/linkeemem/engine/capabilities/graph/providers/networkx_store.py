@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """NetworkX-backed graph store.
 
 Local, in-memory MultiDiGraph persisted to disk as a JSON document.
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import networkx as nx
+
+from linkeemem.engine.plane_cache import plane_cache
 
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import Edge, Entity, GraphPath, GraphTriple
@@ -72,19 +75,26 @@ class NetworkXGraphStore:
 
     def _load(self) -> None:
         try:
-            doc = json.loads(self._path.read_text(encoding="utf-8"))
+            stat = self._path.stat()
+            self._g = plane_cache.get_or_build(
+                "graph", (self._path.resolve(),), (stat.st_mtime_ns, stat.st_size), self._snapshot,
+            )
         except (OSError, json.JSONDecodeError) as exc:
             _log.warning("graph_load_failed", extra={"err": str(exc)})
             return
+
+    def _snapshot(self) -> nx.MultiDiGraph:
+        doc = json.loads(self._path.read_text(encoding="utf-8"))
+        graph = nx.MultiDiGraph()
         for n in doc.get("nodes", []):
-            self._g.add_node(
+            graph.add_node(
                 n["id"],
                 label=n.get("label", n["id"]),
                 type=n.get("type", "entity"),
                 **(n.get("props") or {}),
             )
         for e in doc.get("edges", []):
-            self._g.add_edge(
+            graph.add_edge(
                 e["src"],
                 e["dst"],
                 key=e.get("key") or e.get("rel"),
@@ -92,6 +102,12 @@ class NetworkXGraphStore:
                 weight=float(e.get("w", 1.0)),
                 **(e.get("props") or {}),
             )
+        return nx.freeze(graph)
+
+    def _writable(self) -> None:
+        # Never mutate a cached graph, even before the first persist.
+        if nx.is_frozen(self._g):
+            self._g = self._g.copy()
 
     async def persist(self) -> None:
         async with self._persist_lock:
@@ -166,6 +182,7 @@ class NetworkXGraphStore:
 
     async def upsert_triples(self, triples: Sequence[GraphTriple]) -> None:
         with self._state_lock:
+            self._writable()
             for t in triples:
                 # Nodes
                 for side, node_id, node_type in (
@@ -199,6 +216,7 @@ class NetworkXGraphStore:
     async def reconcile_profile_triples(self, triples: Sequence[GraphTriple]) -> None:
         """Replace only edges managed by the profile snapshot."""
         with self._state_lock:
+            self._writable()
             stale = [
                 (u, v, key)
                 for u, v, key, data in self._g.edges(keys=True, data=True)
@@ -215,6 +233,7 @@ class NetworkXGraphStore:
     ) -> None:
         """Replace edges produced from one source file while preserving others."""
         with self._state_lock:
+            self._writable()
             stale = [
                 (u, v, key)
                 for u, v, key, data in self._g.edges(keys=True, data=True)
@@ -240,6 +259,7 @@ class NetworkXGraphStore:
     ) -> None:
         """Replace all deterministic lineage edges for one workspace root."""
         with self._state_lock:
+            self._writable()
             stale = [
                 (u, v, key)
                 for u, v, key, data in self._g.edges(keys=True, data=True)
