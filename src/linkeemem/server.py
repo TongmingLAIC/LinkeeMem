@@ -9,7 +9,7 @@ import math
 import os
 from typing import Any, Sequence
 
-from linkeemem import __version__, identity
+from linkeemem import __version__, identity, record_tools
 from linkeemem.settings_store import QUOTA, library_setting
 from linkeemem.auth import (
     AuthContext,
@@ -568,6 +568,13 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
 }
 
+TOOLS.update(record_tools.TOOLS)
+TOOLS["memory_recall"]["inputSchema"]["properties"].update(
+    include=record_tools.STRINGS, between=record_tools.TIME, source_type=record_tools.SELECTION)
+TOOLS["memory_brief"]["inputSchema"]["properties"]["session_key"] = record_tools.TEXT
+for name in ("memory_save", "memory_save_batch"):
+    TOOLS[name]["inputSchema"]["properties"]["evidence"] = record_tools.EVIDENCE
+TOOLS["memory_save_batch"]["inputSchema"]["properties"]["items"]["items"]["properties"]["evidence"] = record_tools.EVIDENCE
 for _tool in TOOLS.values():
     _tool["inputSchema"]["properties"].update(_LIBRARY)
 
@@ -756,6 +763,8 @@ class Server:
                 continue
             extras.append(public)
         tools = [*TOOLS.values(), *extras]
+        if os.getenv("LINKEE_RECORDS", "0") != "1":
+            tools = [tool for tool in tools if tool["name"] not in {"records_ingest", "records_search"}]
         auth = current_auth.get()
         # 列出来的和调得动的用同一个判断：scopes 写成 * 也一样，管理员专属和进程级的工具照样不列。
         if auth is not None:
@@ -801,7 +810,7 @@ class Server:
                 target = targets[0]
             if trace is not None:
                 trace.profile = profile
-            if name in {"memory_save", "memory_save_batch", "memory_import_conversation", "memory_forget",
+            if name in {"records_ingest", "session_checkpoint", "memory_share", "memory_save", "memory_save_batch", "memory_import_conversation", "memory_forget",
                         "memory_rollup_commit", "evolution_ingest", "evolution_run", "evolution_continue",
                         "shortcut_create", "shortcut_delete", "shortcut_update", "shortcut_invoke",
                         "kb_add_text", "kb_add_file", "kb_add_path", "kb_delete_file", "skill_upsert",
@@ -912,7 +921,7 @@ class Server:
                     self._queue_material(name, arguments, result)
                 if auth is not None:
                     result = _without_server_paths(name, result)
-            if rewritten and name in {"memory_save", "memory_save_batch", "kb_add_text", "kb_add_file",
+            if rewritten and name in {"records_ingest", "session_checkpoint", "memory_save", "memory_save_batch", "kb_add_text", "kb_add_file",
                                        "kb_add_path", "db_import_records", "db_import_path"}:
                 result["note"] = "；".join(filter(None, [result.get("note"), "无权写入指定项目，已改为无项目"]))
             return result
@@ -972,7 +981,9 @@ class Server:
                 size = _section_budget(arguments, key)
                 notes.append(f"budget.{key} 需要 0 至 4000 的整数，已使用 {size}")
             if key == "session":
-                blocks[key] = {"items": [], "chars": 0, "truncated": False}
+                rows = record_tools.handoff.latest(self.memory.profile, record_tools.owner(),
+                                                   str(arguments.get("session_key") or ""), current_project.get())
+                blocks[key] = _brief_block(rows[:limit], size, len(rows) > limit)
                 continue
             kinds = ["decision", "workflow", "fact"] if key == "team" else ["preference", "decision"]
             page = self.brief(limit=limit, kinds=kinds, origins=origins, section=key)
@@ -1101,6 +1112,8 @@ class Server:
 
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name in record_tools.TOOLS:
+            return record_tools.call(self, name, arguments)
         if name == "memory_save":
             auth = current_auth.get()
             note = ""
@@ -1125,6 +1138,7 @@ class Server:
                 person=str(arguments.get("person") or ""),
                 layer=layer,
                 supersedes=str(arguments.get("supersedes") or ""),
+                evidence=arguments.get("evidence"),
                 occurred_at=arguments.get("occurredAt") or "",
             )
             if note and isinstance(result, dict):
@@ -1164,6 +1178,8 @@ class Server:
                     notes.append(f"第 {index + 1} 条 content 截断到 4000 字")
                     content = content[:4000]
                 item: dict[str, Any] = {"content": content}
+                if "evidence" in entry:
+                    item["evidence"] = entry["evidence"]
                 if isinstance(entry.get("kind"), str) and entry["kind"]:
                     item["kind"] = entry["kind"]
                 if isinstance(entry.get("metadata"), dict):
@@ -1178,6 +1194,7 @@ class Server:
                     item["metadata"] = {**metadata, "sessionKey": session_key}
             result = self.memory.save_records(
                 items=items,
+                evidence=arguments.get("evidence"),
                 kind=str(arguments.get("kind") or "fact"),
                 scope=str(arguments.get("scope") or "profile"),
                 session_id=session_key,
@@ -1259,8 +1276,18 @@ class Server:
                 quota = library_setting(self.memory.profile, QUOTA, None)
                 if quota is not None and quota < 1:
                     allowed = {**allowed, "team_cap": max(1, int(top_k * quota))}
+            include = arguments.get("include")
+            if include is None:
+                include = library_setting(self.memory.profile, "recall.include", ["memory"])
+            if not isinstance(include, list) or not all(isinstance(x, str) for x in include):
+                include = ["memory"]
+                note = "；".join(filter(None, [note, "include 需要字符串列表，已使用 memory"]))
+            if "memory" not in include and "records" in include:
+                page = record_tools.search(self.memory.profile, arguments, top_k)
+                return _recall_answer(self.memory.profile, page["results"], page["hasMore"], top_k, note)
             page = self.memory.recall_query(
                 query=query,
+                between=arguments.get("between"),
                 top_k=top_k,
                 scope_filter=scope_filter if isinstance(scope_filter, list) else None,
                 layer=layer,
@@ -1277,6 +1304,13 @@ class Server:
             if auth is not None and auth.role == "admin":
                 from linkeemem.engine.capabilities.hooks.audit import audit_private
                 audit_private(auth.workspace, auth.person, name, hits)
+            from linkeemem.evidence import enrich_hits
+            enrich_hits(self.memory.profile, hits, include_evidence="evidence" in include)
+            if "records" in include:
+                records_page = record_tools.search(self.memory.profile, arguments, top_k)
+                combined_count = len(hits) + len(records_page["results"])
+                hits = record_tools.records.merge_results(hits, records_page["results"], top_k)
+                has_more = has_more or records_page["hasMore"] or combined_count > len(hits)
             return _recall_answer(self.memory.profile, hits, has_more, top_k, note)
         if name == "memory_brief":
             limit, note = _count(arguments, "limit", 20, MAX_BRIEF_ITEMS)

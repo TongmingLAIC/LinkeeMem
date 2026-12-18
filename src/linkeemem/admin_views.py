@@ -268,17 +268,8 @@ def _kb_index_counts(storage: Path, backend: str) -> tuple[int, int]:
     return int(row[0]), int(row[1])
 
 
-def kb(workspace: str) -> dict[str, Any]:
-    """资料清单与现有索引统计；向量提供方和索引存储分别展示。"""
-    root = library_root()
-    documents = [
-        {**item, "path": str(item.get("path") or "").replace("\\", "/")}
-        for item in _documents(root / "data" / "profiles" / workspace)
-    ]
-    # 文档数只数资料本身；分块文件和三元组的证据文件算索引产物，在清单里单列。
-    document_count = sum(1 for item in documents if item.get("kind") == "docs")
-    by_kind: Counter[str] = Counter(str(item.get("kind") or "docs") for item in documents)
-    storage = root / "storage" / workspace
+def _kb_backend(storage: Path) -> tuple[str, dict, list[str]]:
+    """识别当前库使用的检索后端，忽略已切换后遗留的索引目录。"""
     keyword_manifest = _read_json(storage / "keyword_index_manifest.json")
     manifest = keyword_manifest or _read_json(storage / "kb_index_manifest.json") or {}
     embedding_provider = str(manifest.get("embedding_provider") or "")
@@ -301,6 +292,22 @@ def kb(workspace: str) -> dict[str, Any]:
             backend = candidates[0]
         elif candidates or manifest:
             backend = "unknown"
+    return backend, manifest, candidates
+
+
+def kb(workspace: str) -> dict[str, Any]:
+    """资料清单与现有索引统计；向量提供方和索引存储分别展示。"""
+    root = library_root()
+    documents = [
+        {**item, "path": str(item.get("path") or "").replace("\\", "/")}
+        for item in _documents(root / "data" / "profiles" / workspace)
+    ]
+    # 文档数只数资料本身；分块文件和三元组的证据文件算索引产物，在清单里单列。
+    document_count = sum(1 for item in documents if item.get("kind") == "docs")
+    by_kind: Counter[str] = Counter(str(item.get("kind") or "docs") for item in documents)
+    storage = root / "storage" / workspace
+    backend, manifest, candidates = _kb_backend(storage)
+    embedding_provider = str(manifest.get("embedding_provider") or "")
     result: dict[str, Any] = {
         "workspace": workspace,
         "available": True,

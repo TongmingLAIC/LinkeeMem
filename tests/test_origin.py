@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_device_awareness import ADMIN_TOKEN, admin_get, isolated_env, make_server, mcp_call, mcp_init  # noqa: E402
 from test_linkeemem import FakePlane, IdleLLM, ReceiptPlane, build  # noqa: E402
-from test_materials import FACTS, add_document, team  # noqa: E402
+from test_materials import DOC, FACTS, add_document, team  # noqa: E402
 from test_model_failures import DECISION, DRAFT, FlakyLLM  # noqa: E402
 
 SUMMARY_WITH_A_PREFERENCE = (
@@ -78,6 +79,7 @@ class WritePathTests(unittest.TestCase):
         loaded = self.server.call_tool("memory_get", {"id": one["id"]})
         self.assertEqual(loaded["item"]["origin"], "agent")
 
+    @patch.dict("os.environ", {"LINKEE_RAW_TURNS": "memory"})
     def test_an_imported_conversation_and_the_users_own_words_are_imports(self):
         server, plane = build(self._tmp.name, IdleLLM(), rounds=1, plane=ReceiptPlane())
         try:
@@ -102,7 +104,7 @@ class WritePathTests(unittest.TestCase):
         )
         self.assertEqual(settled["outcome"]["outcome"], "experience")
         self.llm.script = [FACTS]
-        self.assertTrue(self.server.evolution.note_material(source="kb_add_text", content="发布规范"))
+        self.assertTrue(self.server.evolution.note_material(source="kb_add_text", content=DOC))
         self.assertEqual(self.server.evolution.dream_once()["materials"][0]["saved"], 2)
         self.server.call_tool("memory_save", {"content": "部署安排在周五", "layer": "team"})
         asked = self.server.call_tool("memory_rollup", {"query": "部署"})
@@ -116,7 +118,8 @@ class WritePathTests(unittest.TestCase):
         self.assertEqual(by_content["上线后观察一小时"], "model")  # a fact drawn from the document
         self.assertEqual(by_content["团队决定周五发布"], "model")  # the team summary
         # The user's own words handed in with the conversation are kept as what they are.
-        self.assertEqual(by_content["帮我部署服务"], "import")
+        self.assertNotIn("帮我部署服务", by_content)
+        self.assertIn("帮我部署服务", [row["content"] for row in self.plane.records])
 
 
 class RecallParameterTests(unittest.TestCase):

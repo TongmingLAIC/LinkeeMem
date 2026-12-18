@@ -64,7 +64,7 @@ class BackgroundMixedTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def stored_turns(self) -> list[dict]:
-        return [arguments for name, arguments in self.plane.calls if name == "lk_memory_save" and arguments.get("kind") == "summary"]
+        return self.plane.records
 
     def experiences(self) -> list[dict]:
         return [arguments["metadata"] for name, arguments in self.plane.calls if name == "lk_memory_save" and arguments.get("kind") == "experience"]
@@ -148,15 +148,18 @@ class BackgroundMixedTests(unittest.TestCase):
         self.assertEqual(settled["outcome"]["outcome"], "experience")
         self.assertEqual(sorted(item["content"] for item in self.stored_turns()), ["第1轮", "第2轮", "第3轮"])
 
-    def test_the_same_turn_handed_in_again_outside_a_pass_still_counts_as_a_round(self):
-        # An identical event happening again is another occurrence, not a duplicate submission.
+    def test_identical_batches_count_once_until_new_turns_arrive(self):
         for _ in range(3):
-            self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("打开了设置页")})
+            queued = self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns("打开了设置页")})
+            self.assertEqual(queued["rounds"], 1)
+        self.assertTrue(queued["duplicate"])
         self.assertEqual(self.server.evolution.status()["dream"]["pendingSessions"], 1)
+        for text in ("修改设置", "保存设置"):
+            self.server.call_tool("evolution_ingest", {"sessionKey": "s1", "messages": turns(text)})
         self.llm.script = [SUMMARY, DECISION, DRAFT]
         outcome = self.server.evolution.dream_once()["sessions"][0]["outcome"]
         self.assertEqual(outcome["outcome"], "experience")
-        self.assertEqual(self.llm.prompts[0].count("打开了设置页"), 3)
+        self.assertEqual(self.llm.prompts[0].count("打开了设置页"), 1)
 
     def test_a_session_being_settled_still_counts_as_pending(self):
         # A real agent polling dream_status read "0" the moment the background claimed its conversation
@@ -241,9 +244,9 @@ class AgentModeTests(unittest.TestCase):
         self.assertEqual(final["outcome"], "experience")
         # The same conversation all over again under another key: the turns belong to that other session.
         self.server.call_tool("evolution_run", {"sessionKey": "s2", "messages": rounds[0]})
-        stored = [item for item in self.plane.saved if item["kind"] == "summary"]
+        stored = self.plane.records
         self.assertEqual(sorted(item["content"] for item in stored), ["第1轮", "第1轮", "第2轮", "第3轮"])
-        self.assertEqual(sorted(item["metadata"]["sessionKey"] for item in stored), ["s1", "s1", "s1", "s2"])
+        self.assertEqual(sorted(item["sessionKey"] for item in stored), ["s1", "s1", "s1", "s2"])
 
     def test_continuation_writes_under_the_name_the_conversation_was_submitted_with(self):
         self.server.call_tool("evolution_run", {"sessionKey": "s1", "agentId": "dsh", "messages": turns("帮我部署服务")})
@@ -251,7 +254,7 @@ class AgentModeTests(unittest.TestCase):
         self.continue_("s1", AgentTurns.decision)
         self.continue_("s1", AgentTurns.draft)
         stored = {item["kind"]: item["metadata"]["person"] for item in self.plane.saved}
-        self.assertEqual((stored["summary"], stored["experience"]), ("dsh", "dsh"))
+        self.assertEqual((self.plane.records[-1]["person"], stored["experience"]), ("dsh", "dsh"))
 
     def test_a_name_given_on_the_continuation_call_still_wins(self):
         self.server.call_tool("evolution_run", {"sessionKey": "s2", "agentId": "dsh", "messages": turns("再部署一台")})
@@ -470,8 +473,8 @@ class TeamMixedTests(unittest.TestCase):
                 for output in (AgentTurns.summary, AgentTurns.decision, AgentTurns.draft):
                     last = self.call("evolution_continue", {"sessionKey": "report", "output": output})
                 self.assertEqual(last["structuredContent"]["outcome"], "experience")
-                saved = [item for item in plane.saved if item["kind"] == "summary" and item["metadata"].get("role") == "user"]
-                self.assertEqual({(item["metadata"]["person"], "7788" in item["content"]) for item in saved}, {("zhangsan", True), ("chenji", False)})
+                saved = plane.records
+                self.assertEqual({(item["person"], "7788" in item["content"]) for item in saved}, {("zhangsan", True), ("chenji", False)})
                 written = [item["metadata"]["person"] for item in plane.saved if item["kind"] == "experience"]
                 self.assertEqual(written, ["zhangsan", "chenji"])
             finally:

@@ -79,6 +79,8 @@ class DataPlane(Protocol):
 
     def tool_definitions(self) -> list[dict[str, Any]]: ...
 
+    def ingest_records(self, profile: str, rows: list, **options: Any) -> dict: ...
+
 
 def unwrap(payload: dict[str, Any]) -> dict[str, Any]:
     nested = payload.get("result")
@@ -177,6 +179,11 @@ class EnginePlane:
             return None
         return {"id": row[0], "content": row[1], "metadata": json.loads(row[2]), "kind": "experience"}
 
+    def ingest_records(self, profile: str, rows: list, **options: Any) -> dict:
+        from linkeemem.records import ingest
+
+        return ingest(profile, rows, **options)
+
     def tool_definitions(self) -> list[dict[str, Any]]:
         return list(self._mcp.definitions().values())
 
@@ -204,6 +211,7 @@ class SharedMemory:
         supersedes: str = "",
         occurred_at: Any = "",
         origin: str = "agent",
+        evidence: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Write one memory. ``origin`` is which path wrote it (ORIGINS); no tool argument can set it."""
         if kind not in KINDS:
@@ -222,6 +230,17 @@ class SharedMemory:
         extra = dict(metadata or {})
         occurred = event_time(occurred_at or extra.pop("occurredAt", ""))
         compat_notes: list[str] = []
+        from .evidence import validated
+        extra.pop("_evidence", None)
+        accepted, dropped = validated(self.profile, evidence)
+        if origin == "model" and extra.get("dreamMaterialId") and extra.get("quoteLocator"):
+            accepted.append({"source_kind": "material", "source_ref": extra["dreamMaterialId"],
+                             "locator": extra["quoteLocator"], "method": "model"})
+        if origin == "model" and layer == "team" and isinstance(extra.get("sources"), list):
+            accepted.extend({"source_kind": "memory", "source_ref": ref, "method": "model"}
+                            for ref in extra["sources"] if isinstance(ref, str))
+        if dropped:
+            compat_notes.append(f"{dropped} 项出处不可见或不存在，已跳过")
 
         def write(operation_id: str) -> dict[str, Any]:
             if old_id:
@@ -236,6 +255,14 @@ class SharedMemory:
                 allow_legacy_personal=allow_legacy,
             ) if dedup_enabled() else ""
             if duplicate:
+                if accepted and isinstance(self.plane, EnginePlane):
+                    import sqlite3
+                    from contextlib import closing
+                    from .admin_data import memory_database
+                    from .evidence import insert_evidence
+                    import time
+                    with closing(sqlite3.connect(memory_database(self.profile))) as conn, conn:
+                        insert_evidence(conn, duplicate, accepted, time.time())
                 if old_id:
                     self._archive(operation_id, old_id)
                 return {"id": duplicate, "deduplicated": True}
@@ -265,7 +292,9 @@ class SharedMemory:
             }
             if scope == "session":
                 arguments["session_id"] = session_id or "shared"
-            saved = self.plane.call("lk_memory_save", arguments)
+            from .evidence import writing_evidence
+            with writing_evidence([accepted]):
+                saved = self.plane.call("lk_memory_save", arguments)
             # Confirm the new record exists before retiring the old one, so a
             # failed or skipped write never leaves neither record active.
             _require_saved_id(saved)
@@ -292,6 +321,12 @@ class SharedMemory:
             body["superseded"] = old_id
         if occurred:
             body["occurredAt"] = occurred
+        if isinstance(self.plane, EnginePlane) and not saved.get("deduplicated"):
+            from .proposals import detect_write
+            conflicts = detect_write(self.profile, body["id"])
+            if conflicts:
+                body["conflicts"] = conflicts
+                compat_notes.append("可能和已有记忆冲突，请向用户确认哪一条对")
         if compat_notes:
             body["note"] = "；".join(compat_notes)
         return body
@@ -308,6 +343,7 @@ class SharedMemory:
         layer: str = "member",
         occurred_at: Any = "",
         origin: str = "agent",
+        evidence: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Write many memories through one storage operation.
 
@@ -334,8 +370,12 @@ class SharedMemory:
         device = current_device.get()
         who, _ = _resolve_owner(person, device, agent)
         occurred = event_time(occurred_at)
+        from .evidence import validated
+        common, dropped = validated(self.profile, evidence)
 
         def write(operation_id: str) -> dict[str, Any]:
+            nonlocal dropped
+            evidence_rows = []
             payload: list[dict[str, Any]] = []
             for index, item in enumerate(items):
                 content = str(item.get("content") or "").strip()[:4000]
@@ -354,21 +394,21 @@ class SharedMemory:
                     "origin": origin,
                     "project": current_project.get(),
                 }
+                record.pop("_evidence", None)
+                accepted, omitted = validated(self.profile, item.get("evidence"))
+                dropped += omitted
+                evidence_rows.append(common + accepted)
                 if device is not None:
                     record["device"] = device.to_metadata()
                 if occurred:
                     record["occurredAt"] = occurred
                 payload.append({"content": content, "kind": item_kind, "metadata": record})
-            saved = self.plane.call(
-                "lk_memory_save_batch",
-                {
-                    "operation_id": operation_id,
-                    "profile": self.profile,
-                    "items": payload,
-                    "scope": scope,
+            from .evidence import writing_evidence
+            with writing_evidence(evidence_rows):
+                saved = self.plane.call("lk_memory_save_batch", {
+                    "operation_id": operation_id, "profile": self.profile, "items": payload, "scope": scope,
                     **({"session_id": session_id or "shared"} if scope == "session" else {}),
-                },
-            )
+                })
             ids = _saved_ids(saved)
             if len(ids) != len(payload):
                 raise RuntimeError(f"存储应写入 {len(payload)} 条，实际返回 {len(ids)} 条 id")
@@ -386,6 +426,8 @@ class SharedMemory:
         }
         if device is not None:
             body["device"] = device.to_public()
+        if dropped:
+            body["note"] = f"{dropped} 项出处不可见或不存在，已跳过"
         return body
 
     @timed("memory.import")
@@ -622,6 +664,23 @@ class SharedMemory:
         agent = current_agent.get()
         device = current_device.get()
         who, inferred_owner = _resolve_owner("", device, agent)
+        if os.environ.get("LINKEE_RAW_TURNS", "records").strip().lower() != "memory":
+            import hashlib
+            import time
+
+            rows = []
+            timestamp = time.time_ns() // 1_000_000
+            for index, content in enumerate(contents):
+                key = hashlib.sha256(f"{session_key}\0{index}\0{content}".encode()).hexdigest()
+                rows.append({"id": key, "type": "conversation", "timestamp": timestamp,
+                             "data": {"role": "user", "content": content}})
+            written = 0
+            for start in range(0, len(rows), 500):
+                reply = self.plane.ingest_records(self.profile, rows[start:start + 500], person=who,
+                    project=current_project.get(), session_key=session_key, agent=agent,
+                    device=device.to_metadata() if device else None, raw_turn=True)
+                written += reply["written"]
+            return written
         allow_legacy = inferred_owner and _personal_mode()
 
         def write(operation_id: str) -> int:
@@ -763,6 +822,7 @@ class SharedMemory:
         origins: list[str] | None = None,
         kinds: list[str] | None = None,
         team_cap: int | None = None,
+        between: list | None = None,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -779,6 +839,9 @@ class SharedMemory:
                 arguments["scope_filter"] = scope_filter
             if kinds:
                 arguments["kinds"] = kinds
+            if between is not None:
+                from linkeemem.records import interval
+                arguments["between"] = interval(between)
             if team_cap is not None:
                 arguments["team_cap"] = team_cap
             # Filter in the store so top_k counts only matching memories.

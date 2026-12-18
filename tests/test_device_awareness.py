@@ -575,12 +575,12 @@ class EvolutionDevicePersistenceTests(unittest.TestCase):
                     PERSONAL_TOKEN,
                     sid,
                     "memory_recall",
-                    {"query": "晨间提醒", "device": "watch-s4-dream"},
+                    {"query": "晨间流程", "device": "watch-s4-dream", "include": ["records"]},
                     watch_headers,
                 )
                 self.assertGreaterEqual(recalled["count"], 1)
                 self.assertTrue(
-                    any(hit.get("device", {}).get("id") == "watch-s4-dream" for hit in recalled["results"])
+                    any(hit.get("deviceId") == "watch-s4-dream" for hit in recalled["results"])
                 )
             finally:
                 server.evolution.close()

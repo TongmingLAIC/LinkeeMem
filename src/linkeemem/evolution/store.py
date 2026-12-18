@@ -47,6 +47,11 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def messages_hash(messages: list[dict[str, str]]) -> str:
+    normalized = [(m["role"].strip().lower(), m["content"].strip().replace("\r\n", "\n")) for m in messages]
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
 class EvolutionStore:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -116,6 +121,7 @@ class EvolutionStore:
         # Older databases: claimed work is kept until it finishes, so a model
         # failure or a crash can hand it back instead of losing it.
         self._add_columns("dream_sessions", {
+            "content_sha256": "TEXT NOT NULL DEFAULT ''",
             "attempts": "INTEGER NOT NULL DEFAULT 0",
             "claimed_at": "INTEGER",
             "inflight": "TEXT",
@@ -144,6 +150,8 @@ class EvolutionStore:
         self._add_columns("shortcuts", {"click_count": "INTEGER NOT NULL DEFAULT 0",
                                         "last_click_at": "REAL", "sort_order": "INTEGER"})
         self._forget_processed_materials()
+        self._db.execute("""CREATE TABLE IF NOT EXISTS dream_ingests (
+            session_key TEXT NOT NULL, content_sha256 TEXT NOT NULL, PRIMARY KEY(session_key,content_sha256))""")
         self._db.commit()
 
     def _add_columns(self, table: str, columns: dict[str, str]) -> None:
@@ -502,6 +510,7 @@ class EvolutionStore:
         caller: str = "",
         device_json: str = "",
         run_now: bool = False,
+        digest: str = "",
     ) -> dict[str, Any]:
         """Queue turns for the background.
 
@@ -513,11 +522,17 @@ class EvolutionStore:
         """
         now = _now()
         actor = (workspace, person, role, visible_persons, caller, device_json)
-        with self._locked():
+        with self._locked(), self._db:
+            self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute(
                 "SELECT messages, rounds, chars, inflight, run_now, updated_at FROM dream_sessions WHERE session_key = ?",
                 (session_key,),
             ).fetchone()
+            if digest:
+                added = self._db.execute("INSERT OR IGNORE INTO dream_ingests VALUES (?,?)", (session_key, digest))
+                if not added.rowcount:
+                    return {"rounds": int(row["rounds"]) if row else 0, "chars": int(row["chars"]) if row else 0,
+                            "updatedAt": int(row["updated_at"]) if row else now, "added": 0, "duplicate": True}
             if row:
                 queued = json.loads(row["messages"])
                 settling = json.loads(row["inflight"])["messages"] if row["inflight"] else []
@@ -556,7 +571,8 @@ class EvolutionStore:
                     """,
                     (session_key, agent_id, json.dumps(stored, ensure_ascii=False), rounds, chars, now, *actor, 1 if run_now else 0),
                 )
-            self._db.commit()
+            if digest:
+                self._db.execute("UPDATE dream_sessions SET content_sha256=? WHERE session_key=?", (digest, session_key))
         return {"rounds": rounds, "chars": chars, "added": len(fresh), "updatedAt": now}
 
     def claim_due_sessions(self, *, now: int, idle_ms: int, rounds: int, chars: int) -> list[dict[str, Any]]:
@@ -732,7 +748,7 @@ class EvolutionStore:
         state 是 running（后台已经领走，不能再生成一次）、idle（没有排队）或 taken（已取走）；
         messages 是取走的轮次，只在 taken 时非空。
         """
-        with self._locked():
+        with self._locked(), self._db:
             self._recover_stale_sessions(_now())
             row = self._db.execute(
                 "SELECT status, inflight, messages FROM dream_sessions WHERE session_key = ?",

@@ -26,7 +26,7 @@ from linkeemem.server import INSTRUCTIONS, Server
 try:
     ENGINE_VERSION = version("linkeemem")
 except PackageNotFoundError:
-    ENGINE_VERSION = "0.3.0"
+    ENGINE_VERSION = "0.4.0"
 
 MAX_BODY = 8 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -208,6 +208,7 @@ class HttpTransport:
         # 沉淀时机是整个进程的设置。个人模式下持有共享令牌的人本来就能通过 dream_configure 改它，
         # 所以 /admin/dream 在个人模式也开着；团队模式下只有平台管理令牌能改。
         if personal and route in {
+            "/admin/shares", "/admin/shares/approve", "/admin/shares/reject",
             "/admin/policy",
             "/admin/projects",
             "/admin/private-audit",
@@ -222,7 +223,7 @@ class HttpTransport:
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
         if method in {"POST", "PUT", "DELETE"} and route.startswith((
-            "/admin/memories/", "/admin/experiences/", "/admin/materials/", "/admin/terms",
+            "/admin/memories/", "/admin/experiences/", "/admin/materials/", "/admin/terms", "/admin/records/", "/admin/shares/",
         )):
             from linkeemem.engine.capabilities.memory.providers.migrations import library_error
             from linkeemem.paths import memory_root
@@ -457,6 +458,35 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, result, origin)
+        if route in {"/admin/records", "/admin/records/archive", "/admin/shares",
+                     "/admin/shares/approve", "/admin/shares/reject"}:
+            from linkeemem import records, proposals
+            expected = "GET" if route in {"/admin/records", "/admin/shares"} else "POST"
+            if method != expected:
+                return self._json(405, {"error": "method not allowed"}, origin)
+            data = payload or {}
+            try:
+                workspace = self.server.profile if personal else (
+                    self._workspace(query) if method == "GET" else self._payload_workspace(data))
+                if route == "/admin/records":
+                    bounds = (query or {}).get("between")
+                    result = records.list_page(workspace, person=_query_text(query, "person"),
+                                               source_type=_query_text(query, "type") or None, between=bounds,
+                                               cursor=_query_text(query, "cursor"),
+                                               limit=int(_query_text(query, "limit") or 50))
+                    if not personal:
+                        from linkeemem.engine.capabilities.hooks.audit import audit_private
+                        audit_private(workspace, "admin", route, result["records"])
+                elif route == "/admin/records/archive":
+                    result = records.archive(workspace, ids=data.get("ids"),
+                                             source_type=data.get("source_type", ""), before=data.get("before"))
+                elif route == "/admin/shares":
+                    result = {"shares": proposals.shares(workspace, _query_text(query, "status") or "open")}
+                else:
+                    result = proposals.decide_share(workspace, str(data.get("id") or ""), route.endswith("/approve"))
+                return self._json(200, result, origin)
+            except (ValueError, TypeError, PermissionError) as exc:
+                return self._json(400, {"error": str(exc)}, origin)
         if route == "/admin/settings" and method in {"GET", "POST"}:
             from linkeemem.settings_store import set_library_settings
 

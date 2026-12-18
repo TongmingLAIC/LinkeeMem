@@ -437,3 +437,7 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 **[灵玑 OS](https://linkee.tlaic.ac.cn/)** 是通明湖中心组织研发的开源智能体操作系统框架，探索面向人、机、物协作的基础设施与软件形态。LinkeeMem 作为灵玑的记忆能力组件，为智能体、协作工作空间和操作系统提供共享记忆，让个人和团队的任务经验可以延续和复用。
 
 项目面向研究者、开发者、操作系统厂商与使用者开放协作，欢迎参与对接验证、评测与开发。项目讨论与贡献通过 [GitHub](https://github.com/TongmingLAIC/LinkeeMem) 开展；机构与生态信息见[通明湖中心](https://tlaic.ac.cn/)及[灵玑 OS 生态入口](https://linkee.tlaic.ac.cn/)。
+
+### 记录与证据（0.4.0）
+
+设置 `LINKEE_RECORDS=1` 后，工具列表提供记录写入与检索。新的用户原话默认保存到记录表。召回时传入 `include=["memory","records","evidence"]` 可查看匹配记录和可见出处。成员可保存交接点，并将本人记忆提交给管理平台审批共享。

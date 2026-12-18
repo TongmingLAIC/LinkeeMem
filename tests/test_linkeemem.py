@@ -20,6 +20,7 @@ class FakePlane:
     def __init__(self):
         self.calls = []
         self.saved = []
+        self.records = []
 
     def call(self, name, arguments):
         self.calls.append((name, dict(arguments)))
@@ -56,6 +57,16 @@ class FakePlane:
         if name == "lk_operation_close":
             return {"closed": True}
         return {"ok": True, "profile": arguments.get("profile")}
+
+    def ingest_records(self, profile, rows, **options):
+        written = 0
+        for row in rows:
+            entry = {"profile": profile, "agent": options["agent"], "person": options["person"], "project": options["project"],
+                     "sessionKey": options["session_key"], "content": row["data"]["content"]}
+            if entry not in self.records:
+                self.records.append(entry)
+                written += 1
+        return {"written": written}
 
     def tool_definitions(self):
         return [{"name": "lk_kb_search", "description": "搜索知识库", "inputSchema": {"type": "object"}}]
@@ -238,9 +249,8 @@ class LinkeeMemTests(unittest.TestCase):
                 )
                 self.assertFalse(result["triggered"])
                 self.assertTrue(result["dreaming"])
-                saved = [arguments for name, arguments in plane.calls if name == "lk_memory_save"]
-                self.assertEqual(saved[0]["profile"], "shared")
-                self.assertEqual(saved[0]["metadata"]["agent"], "WorkBuddy")
+                self.assertEqual(plane.records[0]["profile"], "shared")
+                self.assertEqual(plane.records[0]["agent"], "WorkBuddy")
                 created = server.call_tool("shortcut_create", {"description": "今天天气怎么样"})
                 self.assertTrue(created["created"])
                 listed = server.call_tool("shortcut_list", {})
@@ -449,10 +459,10 @@ class LinkeeMemTests(unittest.TestCase):
 
     def test_configured_model_turns_new_material_into_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
-            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision"}]}'])
+            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision","quote":"发布前必须先跑数据库迁移，验证成功后由值班人员通知上线。"}]}'])
             server, plane = build(tmp, llm, rounds=3)
             try:
-                queued = server.evolution.note_material(source="kb_add_text", content="发布前必须先跑迁移")
+                queued = server.evolution.note_material(source="kb_add_text", content="发布前必须先跑数据库迁移，验证成功后由值班人员通知上线。")
                 self.assertTrue(queued)
                 dreamed = server.evolution.dream_once()
                 self.assertEqual(dreamed["materials"][0]["saved"], 1)

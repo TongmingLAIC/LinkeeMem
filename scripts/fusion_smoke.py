@@ -74,6 +74,12 @@ class Smoke:
         await call("device_list")
         await call("term_lookup", text="盘点")
         await call("grants_list")
+        await call("session_checkpoint", session_key="smoke", note="下次核对合成资料")
+        own = await call("memory_save", content="可供团队核对的合成说明")
+        await call("memory_share", id=own["id"])
+        await call("records_ingest", records=[{"type": "conversation", "timestamp": 1780000000000,
+                                               "data": {"role": "user", "content": "合成记录汇总"}}])
+        await call("records_search", query="合成记录汇总")
         summary = await call("memory_rollup", query="海星发布")
         check(summary.get("needsModel") and summary.get("prompt"), "团队汇总未交回宿主")
         committed = await call("memory_rollup_commit", rollupId=summary["rollupId"], output={"items": [
@@ -176,7 +182,7 @@ async def run(url: str = "") -> None:
     with tempfile.TemporaryDirectory() as directory, anyio.fail_after(150):
         root = Path(directory)
         env = environment(root)
-        env.update(LINKEE_LOCAL_CONSOLE="0", NO_PROXY="127.0.0.1,localhost")
+        env.update(LINKEE_RECORDS="1", LINKEE_LOCAL_CONSOLE="0", NO_PROXY="127.0.0.1,localhost")
         if url:
             env.update(LINKEE__EMBEDDING__PROVIDER="openai_compatible", LINKEE__EMBEDDING__API_BASE=url,
                        LINKEE__EMBEDDING__MODEL="smoke", LINKEE__EMBEDDING__DIMENSION="3",

@@ -257,6 +257,11 @@ def _row_to_item(row: tuple, *, score: float = 0.0, match_source: str = "") -> M
 class SQLiteMemoryStore:
     """Embedding-aware, scope-typed memory store in a single local SQLite file."""
 
+    _table = "memory_v2"
+    _vec_table = "memory_vec"
+    _fts_table = "memory_fts"
+    _columns = _COLUMNS
+
     def __init__(
         self,
         *,
@@ -613,6 +618,8 @@ class SQLiteMemoryStore:
         item_id = uuid.uuid4().hex
         ts = time.time()
         meta = dict(metadata or {})
+        from linkeemem.evidence import pending_evidence
+        evidence = next(iter(pending_evidence.get()), [])
         meta["origin"] = _origin(meta)
         meta_json = json.dumps(meta, ensure_ascii=False)
         person, layer = _owner(metadata or {})
@@ -653,6 +660,9 @@ class SQLiteMemoryStore:
                         str(meta.get("project") or ""),
                     ),
                 )
+                if evidence:
+                    from linkeemem.evidence import insert_evidence
+                    insert_evidence(conn, item_id, evidence, ts)
 
         await asyncio.to_thread(_run)
         await self._add_vector(item_id, content)
@@ -676,8 +686,8 @@ class SQLiteMemoryStore:
         now = time.time()
         with closing(self._conn()) as conn, conn:
             conn.executemany(
-                "INSERT OR REPLACE INTO memory_vec (id, model, dim, vec, updated_at) "
-                "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memory_v2 WHERE id=?)",
+                f"INSERT OR REPLACE INTO {self._vec_table} (id, model, dim, vec, updated_at) "
+                f"SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM {self._table} WHERE id=?)",
                 [
                     (item_id, self._model, len(vec), np.asarray(vec, dtype=np.float32).tobytes(), now, item_id)
                     for item_id, vec in pairs
@@ -711,6 +721,8 @@ class SQLiteMemoryStore:
         item_ids = [uuid.uuid4().hex for _ in rows]
         ts = time.time()
         payload = []
+        from linkeemem.evidence import pending_evidence
+        evidence_by_id = dict(zip(item_ids, pending_evidence.get()))
         for item_id, (content, kind, metadata) in zip(item_ids, rows):
             meta = dict(metadata or {})
             meta["origin"] = _origin(meta)
@@ -753,6 +765,10 @@ class SQLiteMemoryStore:
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)",
                     payload,
                 )
+                if evidence_by_id:
+                    from linkeemem.evidence import insert_evidence
+                    for item_id, declared in evidence_by_id.items():
+                        insert_evidence(conn, item_id, declared, ts)
 
         await asyncio.to_thread(_run)
         await self._add_vectors(list(zip(item_ids, [row[0] for row in rows])))
@@ -861,6 +877,7 @@ class SQLiteMemoryStore:
         origins: Sequence[str] | None = None,
         exact: bool = False,
         team_cap: int | None = None,
+        between: Sequence[float] | None = None,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -893,21 +910,16 @@ class SQLiteMemoryStore:
         if not where:
             return []
 
+        if between is not None:
+            where += " AND m.occurred_at BETWEEN ? AND ?"
+            bind.extend(between)
         if exact:
             key = content_key(query)
             if not key:
                 return []
             scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
-        elif not query_terms(query):
-            # Only spaces or punctuation: nothing to look for, by keywords or by meaning.
-            return []
         else:
-            keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
-            vector = await self._by_vector(where, bind, query, top_k)
-            scored = _fuse(keyword, vector) if vector else keyword
-
-        # Equal scores: the most recent event first, then session before profile before global.
-        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+            scored = await self._rank(where, bind, query, top_k)
         # Prefer the first team_cap team entries. Defer the rest until
         # member candidates run out. The caller may ask for a lookahead row.
         if team_cap is not None and not layer and not exact and team_cap < top_k:
@@ -934,6 +946,16 @@ class SQLiteMemoryStore:
         if out:
             await asyncio.to_thread(self._note_recalled, [item.id for item in out])
         return out
+
+    async def _rank(self, where: str, bind: list[Any], query: str, top_k: int) -> list[tuple[float, MemoryItem]]:
+        """Run both retrieval lanes on the visibility-filtered table."""
+        if not query_terms(query):
+            return []
+        keyword = await asyncio.to_thread(self._by_keywords, where, bind, query, top_k)
+        vector = await self._by_vector(where, bind, query, top_k)
+        scored = _fuse(keyword, vector) if vector else keyword
+        scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+        return scored
 
     @timed("memory.store_brief")
     async def brief(
@@ -1067,6 +1089,13 @@ class SQLiteMemoryStore:
         if device_type:
             clauses.append("m.device_type=?")
             bind.append(device_type)
+        self._visibility_filters(clauses, bind, projects=projects, member_scopes=member_scopes,
+                                 member_persons=member_persons, include_team=include_team)
+        return " AND ".join(clauses), bind
+
+    @staticmethod
+    def _visibility_filters(clauses: list[str], bind: list[Any], *, projects, member_scopes,
+                            member_persons, include_team: bool, kind_column: str = "kind") -> None:
         if projects is not None:
             names = list(dict.fromkeys(["", *projects]))
             clauses.append(f"m.project IN ({','.join('?' for _ in names)})")
@@ -1075,7 +1104,7 @@ class SQLiteMemoryStore:
         for subject, grant in (member_scopes or {}).items():
             matches = ["m.layer='member'", "m.person=?"]
             bind.append(subject)
-            for field, key in (("project", "projects"), ("kind", "kinds")):
+            for field, key in (("project", "projects"), (kind_column, "kinds")):
                 values = grant.get(key)
                 if values:
                     matches.append(f"m.{field} IN ({','.join('?' for _ in values)})")
@@ -1094,7 +1123,6 @@ class SQLiteMemoryStore:
             bind.extend(people)
         if visible:
             clauses.append("(" + " OR ".join(visible) + ")")
-        return " AND ".join(clauses), bind
 
     # ------------------------------------------------------------- get
 
@@ -1237,14 +1265,14 @@ class SQLiteMemoryStore:
         norm = float(np.linalg.norm(query))
         if not norm:
             return []
-        key = (self._path.resolve(), self._path.stat().st_ino, self._model, len(query))
+        key = (self._vec_table, self._path.resolve(), self._path.stat().st_ino, self._model, len(query))
         with closing(self._conn()) as conn, conn:
             # One SQLite snapshot for the generation, visibility and returned rows.
             conn.execute("BEGIN")
-            stamp = conn.execute("SELECT max(updated_at),count(*) FROM memory_vec").fetchone()
+            stamp = conn.execute(f"SELECT max(updated_at),count(*) FROM {self._vec_table}").fetchone()
 
             def build() -> tuple[dict[str, int], np.ndarray, np.ndarray]:
-                rows = conn.execute("SELECT id,vec FROM memory_vec WHERE model=? AND dim=?",
+                rows = conn.execute(f"SELECT id,vec FROM {self._vec_table} WHERE model=? AND dim=?",
                                     (self._model, len(query))).fetchall()
                 positions = {row[0]: i for i, row in enumerate(rows)}
                 matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype=np.float32).reshape(len(rows), len(query))
@@ -1259,7 +1287,7 @@ class SQLiteMemoryStore:
             # Only the matrix is shared. Re-evaluate kinds, owner, grants,
             # archiving and every other filter on each request before top-k.
             visible = [row[0] for row in conn.execute(
-                f"SELECT m.id FROM memory_v2 m JOIN memory_vec v ON v.id=m.id "
+                f"SELECT m.id FROM {self._table} m JOIN {self._vec_table} v ON v.id=m.id "
                 f"WHERE {where} AND v.model=? AND v.dim=?", [*bind, self._model, len(query)],
             )]
             if not visible:
@@ -1274,7 +1302,7 @@ class SQLiteMemoryStore:
             wanted = [visible[i] for i in chosen]
             marks = ",".join("?" for _ in wanted)
             records = {row[0]: row for row in conn.execute(
-                f"SELECT {_COLUMNS} FROM memory_v2 m WHERE m.id IN ({marks})", wanted,
+                f"SELECT {self._columns} FROM {self._table} m WHERE m.id IN ({marks})", wanted,
             )}
         return [
             (float(similarity[i]), _row_to_item(records[visible[i]], score=round(float(similarity[i]), 4),
@@ -1288,7 +1316,7 @@ class SQLiteMemoryStore:
         if not norm:
             return []
         rows = self._rows(
-            f"SELECT {_COLUMNS}, v.vec FROM memory_v2 m JOIN memory_vec v ON v.id = m.id "
+            f"SELECT {self._columns}, v.vec FROM {self._table} m JOIN {self._vec_table} v ON v.id = m.id "
             f"WHERE {where} AND v.model=? AND v.dim=?",
             [*bind, self._model, len(query)],
         )
@@ -1322,15 +1350,15 @@ class SQLiteMemoryStore:
         if self._fts:
             # BM25 in SQLite is lower-is-better; negate to get higher-is-better.
             rows = self._rows(
-                f"SELECT {_COLUMNS}, m.terms, -bm25(memory_fts) FROM memory_fts "
-                f"JOIN memory_v2 m ON m.rowid = memory_fts.rowid "
-                f"WHERE memory_fts MATCH ? AND {where} ORDER BY bm25(memory_fts) LIMIT ?",
+                f"SELECT {self._columns}, m.terms, -bm25({self._fts_table}) FROM {self._fts_table} "
+                f"JOIN {self._table} m ON m.rowid = {self._fts_table}.rowid "
+                f"WHERE {self._fts_table} MATCH ? AND {where} ORDER BY bm25({self._fts_table}) LIMIT ?",
                 [fts_match(terms), *bind, max(top_k * 5, 50)],
             )
         else:
             rows = [
                 (*row, None)
-                for row in self._rows(f"SELECT {_COLUMNS}, m.terms FROM memory_v2 m WHERE {where}", bind)
+                for row in self._rows(f"SELECT {self._columns}, m.terms FROM {self._table} m WHERE {where}", bind)
             ]
         wanted = set(terms)
         threshold = min_coverage()

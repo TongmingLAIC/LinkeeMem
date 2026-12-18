@@ -209,6 +209,7 @@ def _waiting_note(rounds: int, timing: dict[str, Any], verb: str) -> str:
 class SessionBuffer:
     rounds: int = 0
     messages: list[dict[str, str]] = field(default_factory=list)
+    digests: set[str] = field(default_factory=set)
 
     @property
     def chars(self) -> int:
@@ -588,6 +589,7 @@ class EvolutionService:
         if not isinstance(raw_items, list):
             return {"id": item["id"], "source": source, "saved": 0, "reason": "缺少 items"}
         saved = 0
+        from linkeemem.evidence import quote_locator
         from linkeemem.memory_port import current_profile
 
         profile_token = current_profile.set(workspace) if workspace else None
@@ -597,7 +599,13 @@ class EvolutionService:
                     continue
                 content = str(raw.get("content") or "").strip()
                 kind = str(raw.get("kind") or "fact")
-                if not content or kind not in _MATERIAL_KINDS:
+                locator = quote_locator(item["content"], raw.get("quote"))
+                if not content or kind not in _MATERIAL_KINDS or locator is None:
+                    continue
+                # 引文必须涵盖输出里的单号及数字，不能借真实引文给编造数值背书。
+                literal_tokens = re.findall(r"(?<![a-zA-Z0-9])[a-zA-Z0-9_-]*\d[a-zA-Z0-9_.-]*", content)
+                cited_tokens = set(re.findall(r"(?<![a-zA-Z0-9])[a-zA-Z0-9_-]*\d[a-zA-Z0-9_.-]*", raw["quote"]))
+                if any(token not in cited_tokens for token in literal_tokens):
                     continue
                 content, _ = protect_terms(profile, item["content"], content)
                 # 资料来自团队公共库。抽出来的事实写成团队层，避免 person=shared 的个人记录谁也召不回。
@@ -606,7 +614,8 @@ class EvolutionService:
                     "content": content[:4000],
                     "kind": kind,
                     "scope": "profile",
-                    "metadata": {"source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"])},
+                    "metadata": {"source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"]),
+                                 "quoteLocator": locator},
                 }
                 if workspace:
                     recorded["person"] = "team"
@@ -627,11 +636,15 @@ class EvolutionService:
         return {"id": item["id"], "source": source, "saved": saved}
 
     @timed("evolution.ingest")
-    def ingest(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]]) -> dict[str, Any]:
+    def ingest(self, *, session_key: str, agent_id: str, messages: list[dict[str, str]],
+               source: str = "conversation") -> dict[str, Any]:
         reason = skip_reason(messages)
         if reason:
             return {"skipped": True, "reason": reason, "persisted": 0, "triggered": False, "outcome": None}
-        persisted = self.memory.save_user_turns(agent_id=agent_id, session_key=session_key, messages=messages)
+        persisted = 0 if source == "trajectory" else self.memory.save_user_turns(
+            agent_id=agent_id, session_key=session_key, messages=messages)
+        from .store import messages_hash
+        digest = messages_hash(messages)
         if self.llm.configured:
             timing = self._default_store.dream_timing()
             if not timing["enabled"]:
@@ -645,7 +658,7 @@ class EvolutionService:
                     "outcome": None,
                 }
             session = self.store.append_dream_session(
-                session_key=session_key, agent_id=agent_id, messages=messages, **self._dream_actor(),
+                session_key=session_key, agent_id=agent_id, messages=messages, digest=digest, **self._dream_actor(),
             )
             body = {
                 "skipped": False,
@@ -658,13 +671,20 @@ class EvolutionService:
                 "accumulateRounds": timing["accumulateRounds"],
                 "outcome": None,
             }
-            if session["rounds"] < timing["accumulateRounds"] and session["chars"] < timing["accumulateMaxChars"]:
+            if session.get("duplicate"):
+                body["duplicate"] = True
+                body["note"] = "这段操作已经在队列里或已沉淀"
+            elif session["rounds"] < timing["accumulateRounds"] and session["chars"] < timing["accumulateMaxChars"]:
                 body["note"] = _waiting_note(session["rounds"], timing, "沉淀")
             return body
         timing = self._default_store.dream_timing()
         key = self._buffer_key(session_key)
         with self._session_lock:
             buffer = self._sessions.setdefault(key, SessionBuffer())
+            if digest in buffer.digests:
+                return {"duplicate": True, "triggered": False, "persisted": persisted, "rounds": buffer.rounds,
+                        "note": "这段操作已经在队列里或已沉淀", "outcome": None}
+            buffer.digests.add(digest)
             buffer.rounds += 1
             buffer.messages.extend(messages)
             rounds = buffer.rounds

@@ -168,3 +168,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 在团队内用 `grants_list` 查看本人能读谁的记忆、谁能读取本人的记忆，并核对项目、类型和到期时间。保存记忆可指定 project，召回可指定项目名、项目名数组或 *。未传时沿用当前项目，未绑定时查全部可见项目。
 
 需要使用常用语时，用 `shortcut_list` 选择当前库的 id，再调用 `shortcut_invoke` 取回正文并计次。
+
+## 系统记录、交接和共享
+
+通过 records_ingest 提交系统记录，用 records_search 按来源与日期查原文。需要核对记忆出处时，向 memory_recall 传 include 中的 evidence。结果带 conflict 时，把两种说法都交给用户确认。阶段结束用 session_checkpoint 写交接摘要，下次以相同 session_key 和 session 分区读取。需要共享本人记忆时调用 memory_share，等待管理端审批。

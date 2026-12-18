@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-FUSION_VERSION = 1
+FUSION_VERSION = 2
 
 
 def read_version(conn: sqlite3.Connection) -> int:
@@ -63,7 +63,45 @@ def enterprise(conn: sqlite3.Connection) -> None:
         owner TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL)""")
 
 
-STEPS = (enterprise,)
+def original_records(conn: sqlite3.Connection) -> None:
+    from linkeemem.evidence import migrate_evidence
+    from linkeemem.proposals import migrate_proposals
+
+    conn.execute("""CREATE TABLE IF NOT EXISTS records (
+        id TEXT PRIMARY KEY, external_id TEXT, source_type TEXT NOT NULL, occurred_at REAL NOT NULL,
+        created_at REAL NOT NULL, person TEXT NOT NULL, layer TEXT NOT NULL DEFAULT 'member',
+        project TEXT NOT NULL DEFAULT '', device_id TEXT, device_type TEXT, agent TEXT, session_key TEXT,
+        text TEXT NOT NULL, data TEXT NOT NULL, anchors TEXT NOT NULL DEFAULT '[]', content_key TEXT NOT NULL,
+        terms TEXT, status TEXT NOT NULL DEFAULT 'active', archived_at REAL, expires_at REAL)""")
+    for statement in (
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rec_external ON records(person,source_type,external_id) WHERE external_id IS NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rec_content ON records(person,source_type,content_key,occurred_at) WHERE external_id IS NULL",
+        "CREATE INDEX IF NOT EXISTS idx_rec_owner ON records(person,layer,project,occurred_at)",
+        "CREATE INDEX IF NOT EXISTS idx_rec_session ON records(session_key,occurred_at)",
+        "CREATE INDEX IF NOT EXISTS idx_rec_expires ON records(expires_at) WHERE expires_at IS NOT NULL",
+        "CREATE TABLE IF NOT EXISTS records_vec (id TEXT PRIMARY KEY,model TEXT,dim INTEGER,vec BLOB NOT NULL,updated_at REAL)",
+        "CREATE TRIGGER IF NOT EXISTS records_vec_ad AFTER DELETE ON records BEGIN DELETE FROM records_vec WHERE id=old.id; END",
+    ):
+        conn.execute(statement)
+    try:
+        conn.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS records_fts
+            USING fts5(terms,content='records',content_rowid='rowid',tokenize='unicode61')""")
+    except sqlite3.OperationalError as exc:
+        if "no such module: fts5" not in str(exc).lower():
+            raise
+    else:
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS records_fts_ai AFTER INSERT ON records BEGIN
+            INSERT INTO records_fts(rowid,terms) VALUES(new.rowid,new.terms); END""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS records_fts_ad AFTER DELETE ON records BEGIN
+            INSERT INTO records_fts(records_fts,rowid,terms) VALUES('delete',old.rowid,old.terms); END""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS records_fts_au AFTER UPDATE OF terms ON records BEGIN
+            INSERT INTO records_fts(records_fts,rowid,terms) VALUES('delete',old.rowid,old.terms);
+            INSERT INTO records_fts(rowid,terms) VALUES(new.rowid,new.terms); END""")
+    migrate_evidence(conn)
+    migrate_proposals(conn)
+
+
+STEPS = (enterprise, original_records)
 
 
 def migrate(conn: sqlite3.Connection) -> None:

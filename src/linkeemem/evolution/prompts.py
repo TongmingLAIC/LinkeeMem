@@ -210,7 +210,8 @@ def material_prompt(*, source: str, content: str) -> str:
 {content[:4000]}
 
 只输出 JSON：
-{{"items":[{{"content":"一句话","kind":"fact"}}]}}
+{{"items":[{{"content":"一句话","kind":"fact","quote":"支持这条事实的资料原文"}}]}}
+每一条都摘录一段连续的 20 至 200 字原文作为 quote，保留原文中的数字、日期和单号。
 
 kind 只能是 fact、preference、decision、workflow、summary。"""
 

@@ -603,11 +603,11 @@ class IsolationRepairTests(unittest.TestCase):
 
     def test_dreamed_material_from_a_workspace_is_team_visible(self):
         with tempfile.TemporaryDirectory() as tmp:
-            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision"}]}'])
+            llm = ScriptedLLM(['{"items":[{"content":"发布前先跑迁移","kind":"decision","quote":"发布前必须先跑数据库迁移，验证成功后由值班人员通知上线。"}]}'])
             server, plane = build(tmp, llm)
             try:
                 self.assertTrue(
-                    server.evolution.note_material(source="ws:alpha:kb_add_text", content="发布说明")
+                    server.evolution.note_material(source="ws:alpha:kb_add_text", content="发布前必须先跑数据库迁移，验证成功后由值班人员通知上线。")
                 )
                 dreamed = server.evolution.dream_once()
                 self.assertEqual(dreamed["materials"][0]["saved"], 1)

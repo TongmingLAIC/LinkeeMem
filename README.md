@@ -437,3 +437,7 @@ Third-party code retains its own licenses and copyright notices; see [NOTICE](NO
 **[Linkee OS](https://linkee.tlaic.ac.cn/)** is an open-source agent operating-system framework led by the center, exploring infrastructure and software for collaboration among people, computing systems and connected things. As the memory component of Linkee OS, LinkeeMem provides shared memory for agents, collaborative workspaces and operating systems, so that the experience of individuals and teams can carry over and be reused.
 
 The project welcomes collaboration with researchers, developers, operating-system vendors and users on integration, evaluation and development. Project discussions and contributions take place on [GitHub](https://github.com/TongmingLAIC/LinkeeMem). Institutional and ecosystem information is available from [Tongming Lake Center](https://tlaic.ac.cn/) and the [Linkee OS ecosystem portal](https://linkee.tlaic.ac.cn/).
+
+### Records and evidence (0.4.0)
+
+Set `LINKEE_RECORDS=1` to list the ingestion and search tools. Raw user turns use the records table by default. Pass `include=["memory","records","evidence"]` to recall memories with records and visible sources. A member can save a session checkpoint and submit a memory for sharing. Review pending shares in LinkeeMemAdmin.

@@ -1,6 +1,7 @@
 """在独立的临时库测量召回和 32 路混合读写，仅使用本地关键词检索。"""
 from __future__ import annotations
 
+import argparse
 import gc
 import json
 import os
@@ -57,13 +58,40 @@ def bench(app: Server) -> dict:
             "p95_ms": round(sorted(latency)[94], 3), "mixed_ok": 32}
 
 
+def bench_records(app: Server, count: int) -> dict:
+    timestamp = "2026-01-01T00:00:00Z"
+    for start in range(0, count, 500):
+        batch = [{"type": "note", "id": str(i), "timestamp": timestamp,
+                  "data": {"text": f"工单 RX{i:06d} 的设备巡检记录"}} for i in range(start, min(start + 500, count))]
+        result = app.call_tool("records_ingest", {"records": batch})
+        if result["written"] != len(batch):
+            raise RuntimeError("记录基准库未写满")
+    latency = []
+    for i in range(100):
+        key = f"RX{i * count // 100:06d}"
+        started = perf_counter_ns()
+        page = app.call_tool("records_search", {"query": key})
+        latency.append((perf_counter_ns() - started) / 1e6)
+        if not page["results"] or key not in page["results"][0]["content"]:
+            raise RuntimeError(f"记录检索未命中 {key}")
+    return {"rows": count, "queries": 100, "p50_ms": round(median(latency), 3),
+            "p95_ms": round(sorted(latency)[94], 3)}
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--records", type=int, default=0, help="生成的合成系统记录条数")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, environment(Path(tmp)), clear=True), \
             patch.dict(DataSettings.model_config, env_file=None):
         os.environ["LINKEE_SLOW_MS"] = "0"
+        os.environ["LINKEE_RECORDS"] = "1"
         app = build_app()
         try:
-            print(json.dumps(bench(app)))
+            result = bench(app)
+            if options.records > 0:
+                result["records"] = bench_records(app, options.records)
+            print(json.dumps(result))
         finally:
             app.evolution.close()
             gc.collect()

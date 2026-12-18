@@ -41,7 +41,8 @@ from linkeemem.http_transport import HttpTransport  # noqa: E402
 
 DOC = "发布规范\n1. 发布前先跑数据库迁移\n2. 迁移通过后再上线\n3. 上线后观察一小时"
 FACTS = json.dumps(
-    {"items": [{"content": "发布前先跑数据库迁移", "kind": "decision"}, {"content": "上线后观察一小时", "kind": "fact"}]},
+    {"items": [{"content": "发布前先跑数据库迁移", "kind": "decision", "quote": DOC},
+               {"content": "上线后观察一小时", "kind": "fact", "quote": DOC}]},
     ensure_ascii=False,
 )
 DRAWN = {"发布前先跑数据库迁移", "上线后观察一小时"}
@@ -178,9 +179,9 @@ class MaterialRetentionTests(unittest.TestCase):
             self.assertEqual(item["metadata"]["dreamSource"], "kb_add_text")
 
     def test_a_preference_drawn_from_a_material_is_linked_to_it_as_well(self):
-        self.store.enqueue_material(source="kb_add_text", content="周会尽量安排在下午")
+        self.store.enqueue_material(source="kb_add_text", content="工作人员建议周会尽量安排在下午，给早班同事预留准备时间。")
         material_id = stored(self.store)[0]["id"]
-        self.llm.script = ['{"items":[{"content":"周会尽量安排在下午","kind":"preference"}]}']
+        self.llm.script = ['{"items":[{"content":"周会尽量安排在下午","kind":"preference","quote":"工作人员建议周会尽量安排在下午，给早班同事预留准备时间。"}]}']
         self.server.evolution.dream_once()
         saved = self.saved()
         self.assertEqual([item["kind"] for item in saved], ["preference"])
@@ -376,8 +377,8 @@ class MaterialWithdrawTests(unittest.TestCase):
             self.assertEqual((memories(world), memories(world, "archived"), memories(world, "all")), ([], [], []))
             self.assertEqual(listed(world)[0]["memoriesTotal"], 0)
             # What was only archived by an earlier withdrawal is deleted when asked for good afterwards.
-            add_document(world, "周会安排在下午三点", "周会制度.md")
-            world.server.evolution.llm.script = ['{"items":[{"content":"周会安排在下午三点","kind":"fact"}]}']
+            add_document(world, "项目周会安排在下午三点，所有参会成员需提前提交周报。", "周会制度.md")
+            world.server.evolution.llm.script = ['{"items":[{"content":"周会安排在下午三点","kind":"fact","quote":"项目周会安排在下午三点，所有参会成员需提前提交周报。"}]}']
             world.server.evolution.dream_once()
             other = {item["label"]: item for item in listed(world)}["周会制度.md"]["id"]
             withdraw(world, other)

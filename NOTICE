@@ -7,3 +7,8 @@ get_anscheck_prompt function from LongMemEval (https://github.com/xiaowu0162/Lon
 Copyright (c) 2024 Di Wu. Licensed under the MIT License; see the adjacent
 LICENSE.txt and SOURCE.json for the license and pinned source revision.
 Local changes are limited to removing trailing whitespace and a terminal blank line.
+
+src/linkeemem/anchors.py adapts identifier extraction from OS-Memory hypermem/standardization.py
+and hypermem/grounding.py (Apache License 2.0). tests/test_records.py adapts an explicit-anchor
+example from its tests/test_import_observations.py. LinkeeMem uses labeled identifiers and
+retains extraction quality and provenance. The Apache License is in src/linkeemem/engine/LICENSE.

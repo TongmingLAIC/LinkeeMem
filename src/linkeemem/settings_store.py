@@ -13,6 +13,12 @@ from linkeemem.evolution.store import EvolutionStore
 
 QUOTA = "recall.layer_quota"
 DEFAULT_QUOTA = 0.5
+RETENTION = {"retention.conversation_days": 90, "retention.system_days": 180, "retention.trajectory_days": 30}
+DEFAULTS = {
+    QUOTA: DEFAULT_QUOTA, "terms.protect": True, "recall.project_default": "current", **RETENTION,
+    "share.require_approval": True, "conflict.check_on_write": True, "conflict.low": 0.6, "conflict.high": 0.92,
+    "recall.include": ["memory"],
+}
 
 
 def _key(profile: str, key: str) -> str:
@@ -46,30 +52,53 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
     """白名单外的键不入库。返回当前生效的值和已忽略的键。"""
     if not isinstance(updates, dict):
         raise ValueError("请用 settings 对象提交库设置")
-    answer: dict[str, Any] = {"workspace": profile, "ignored": [k for k in updates if k not in {QUOTA, "terms.protect", "recall.project_default"}]}
-    if QUOTA in updates:
-        value = updates[QUOTA]
-        if type(value) not in (float, int) or isinstance(value, float) and not math.isfinite(value):
-            value = DEFAULT_QUOTA
-            answer["note"] = f"{QUOTA} 需要 0 到 1 之间的数字，已使用默认值 {DEFAULT_QUOTA}"
-        elif not 0 <= value <= 1:
-            value = max(0, min(1, value))
-            answer["note"] = f"{QUOTA} 超出范围，已调整为 {value}"
-        scoped = _key(profile, QUOTA)
-        with closing(EvolutionStore(load_settings().data_dir)) as store:
-            store.update_dream_timing({scoped: json.dumps(value)})
-    for key, choices in (("terms.protect", (True, False)), ("recall.project_default", ("current", "all"))):
-        if key in updates:
-            value = updates[key]
-            if type(value) is not type(choices[0]) or value not in choices:
-                answer["ignored"].append(key)
-                continue
-            with closing(EvolutionStore(load_settings().data_dir)) as store:
-                store.update_dream_timing({_key(profile, key): json.dumps(value)})
-    saved = library_setting(profile, QUOTA, None)
-    answer["settings"] = {QUOTA: DEFAULT_QUOTA if saved is None else saved}
-    answer["configured"] = [QUOTA] if saved is not None else []
-    for key, fallback in (("terms.protect", True), ("recall.project_default", "current")):
+    answer: dict[str, Any] = {"workspace": profile, "ignored": [k for k in updates if k not in DEFAULTS]}
+    accepted = {}
+    for key, value in updates.items():
+        if key not in DEFAULTS:
+            continue
+        if key == QUOTA:
+            if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
+                value = DEFAULT_QUOTA
+                answer["note"] = f"{QUOTA} 需要 0 到 1 之间的数字，已使用默认值 {value}"
+            elif not 0 <= value <= 1:
+                value = max(0, min(1, value))
+                answer["note"] = f"{QUOTA} 超出范围，已调整为 {value}"
+            valid = True
+        elif key == "recall.include":
+            valid = isinstance(value, list) and value and all(
+                v in ("memory", "records", "events", "evidence") for v in value)
+            if valid:
+                value = list(dict.fromkeys(value))
+        elif key == "recall.project_default":
+            valid = value in ("current", "all")
+        elif key in RETENTION:
+            valid = type(value) is int and value >= 0
+        elif key in ("conflict.low", "conflict.high"):
+            valid = type(value) in (float, int) and 0 <= value <= 1
+        else:
+            valid = isinstance(value, bool)
+        if valid:
+            accepted[key] = value
+        else:
+            answer["ignored"].append(key)
+    if accepted:
+        with closing(EvolutionStore(load_settings().data_dir)) as store, store._locked(), store._db as db:
+            # 一次事务读取并更新上下界，并发修改也不能写出空区间。
+            db.execute("BEGIN IMMEDIATE")
+            pair = {}
+            for key in ("conflict.low", "conflict.high"):
+                saved = db.execute("SELECT value FROM dream_settings WHERE key=?", (_key(profile, key),)).fetchone()
+                pair[key] = accepted.get(key, json.loads(saved[0]) if saved else DEFAULTS[key])
+            if pair["conflict.low"] >= pair["conflict.high"]:
+                for key in pair:
+                    if key in accepted:
+                        accepted.pop(key)
+                        answer["ignored"].append(key)
+            db.executemany("INSERT OR REPLACE INTO dream_settings(key,value) VALUES (?,?)",
+                           [(_key(profile, k), json.dumps(v)) for k, v in accepted.items()])
+    answer.update(settings={}, configured=[])
+    for key, fallback in DEFAULTS.items():
         value = library_setting(profile, key, None)
         answer["settings"][key] = fallback if value is None else value
         if value is not None:

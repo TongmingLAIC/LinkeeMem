@@ -53,6 +53,7 @@ MAX_WORKSPACES = 20
 
 MEMBER_SCOPES = frozenset(
     {
+        "records_ingest", "records_search", "session_checkpoint", "memory_share",
         "grants_list",
         "memory_save",
         "memory_save_batch",
@@ -96,6 +97,7 @@ MEMBER_SCOPES = frozenset(
 )
 TEAM_BOT_SCOPES = frozenset(
     {
+        "records_search",
         "memory_recall",
         "memory_brief",
         "device_list",
@@ -117,6 +119,7 @@ TEAM_BOT_SCOPES = frozenset(
 )
 INGESTOR_SCOPES = frozenset(
     {
+        "records_ingest",
         "memory_save",
         "memory_save_batch",
         "memory_import_conversation",
@@ -169,6 +172,8 @@ class AuthContext:
     def allows(self, tool: str) -> bool:
         # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
         if tool in PROCESS_WIDE_TOOLS:
+            return False
+        if tool == "memory_share" and self.role != "member":
             return False
         if self.role != "admin" and tool in ADMIN_TOOLS:
             return False
