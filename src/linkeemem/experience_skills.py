@@ -9,13 +9,29 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 # 和 SkillsService.upsert 用的是同一条规则。
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
 VERSION = "1.0.0"
+
+
+def version_text(value: Any) -> str:
+    """旧经验未登记版本时视为首版。"""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", value) else VERSION
+
+
+def next_version(value: Any, upgrade: str) -> str:
+    major, minor, patch = map(int, version_text(value).split("."))
+    if upgrade == "major":
+        return f"{major + 1}.0.0"
+    if upgrade == "minor":
+        return f"{major}.{minor + 1}.0"
+    return f"{major}.{minor}.{patch + 1}"
 
 
 def skills_dir(profile: str) -> Path:
@@ -38,6 +54,7 @@ def publish(
     description: str,
     body: str,
     keywords: list[str] | None = None,
+    version: str = VERSION,
 ) -> dict[str, Any]:
     """把一条经验写成一个技能。
 
@@ -46,7 +63,7 @@ def publish(
     """
     try:
         skill = free_name(profile, experience_id=experience_id, wanted=name)
-        write_skill(profile, skill, experience_id=experience_id, description=description, body=body, keywords=keywords)
+        write_skill(profile, skill, experience_id=experience_id, description=description, body=body, keywords=keywords, version=version)
         return {"published": True, "name": skill}
     except Exception as exc:  # noqa: BLE001 - reported to the caller, never raised past the approval
         return {"published": False, "reason": f"{type(exc).__name__}: {exc}"[:300]}
@@ -60,6 +77,8 @@ def write_skill(
     description: str,
     body: str,
     keywords: list[str] | None = None,
+    version: str = VERSION,
+    replace_owner: str = "",
 ) -> None:
     """写出 SKILL.md。名字要先经 free_name 定下来；写不了就抛出来。
 
@@ -78,20 +97,74 @@ def write_skill(
     shown = [str(item).strip() for item in keywords if str(item).strip()]
     directory = skills_dir(profile) / skill
     marker = directory / "SKILL.md"
-    if marker.exists() and _owner(marker) != experience_id:
-        raise ValueError(f"技能 {skill} 已经被别的技能占用")
+    if marker.exists():
+        owner = _owner(marker)
+        if owner != experience_id and not (replace_owner and owner == replace_owner):
+            raise ValueError(f"技能 {skill} 已经被别的技能占用")
     directory.mkdir(parents=True, exist_ok=True)
-    marker.write_text(
+    text = (
         "---\n"
         f"name: {skill}\n"
-        f"version: {json.dumps(VERSION)}\n"
+        f"version: {json.dumps(version_text(version))}\n"
         f"description: {json.dumps(description.strip(), ensure_ascii=False)}\n"
         f"keywords: {json.dumps(shown, ensure_ascii=False)}\n"
         f"experience_id: {experience_id}\n"
         "---\n\n"
-        f"{text}\n",
-        encoding="utf-8",
+        f"{text}\n"
     )
+    _replace_file(marker, text.encode("utf-8"))
+
+
+def _replace_file(marker: Path, data: bytes) -> None:
+    """同目录临时文件加原子替换，读者只会看到完整的技能文件。"""
+    stream = tempfile.NamedTemporaryFile(dir=marker.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(data)
+        temporary.replace(marker)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def restore_publication(
+    profile: str, current_id: str, current_name: str, previous_id: str, previous_name: str,
+    *, body: str, description: str, keywords: list[str], version: str,
+) -> Iterator[None]:
+    """与库事务一起恢复发布状态。只修改这两版经验拥有的 SKILL.md。"""
+    if not (current_name or previous_name):
+        yield
+        return
+    root = skills_dir(profile)
+    before: dict[Path, bytes | None] = {}
+    for name in {current_name, previous_name} - {""}:
+        if not _NAME_RE.fullmatch(name):
+            raise ValueError("技能名不合法，请先检查发布记录")
+        marker = root / name / "SKILL.md"
+        if marker.parent.is_symlink() or marker.is_symlink():
+            raise ValueError("技能目录含符号链接，请先检查发布记录")
+        if marker.exists() and _owner(marker) not in {current_id, previous_id}:
+            raise ValueError("技能已由其他记录占用，未回滚")
+        before[marker] = marker.read_bytes() if marker.exists() else None
+    try:
+        if previous_name:
+            write_skill(profile, previous_name, experience_id=previous_id, body=body,
+                        description=description, keywords=keywords, version=version,
+                        replace_owner=current_id if previous_name == current_name else "")
+        if current_name and current_name != previous_name:
+            current = root / current_name / "SKILL.md"
+            if _owner(current) == current_id:
+                current.unlink()
+        yield
+    except Exception:
+        for marker, original in before.items():
+            if original is not None:
+                if not marker.exists() or marker.read_bytes() != original:
+                    _replace_file(marker, original)
+            elif marker.exists() and _owner(marker) == previous_id:
+                marker.unlink()
+        raise
 
 
 def unpublish(profile: str, skill_name: str, *, experience_id: str = "") -> bool:

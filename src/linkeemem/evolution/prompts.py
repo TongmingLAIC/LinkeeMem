@@ -91,6 +91,7 @@ def decision_prompt(
 2. shortcut：不是多步骤流程，且频次达到阈值。描述用用户原话。若只是把已有常用语里的城市、日期、人名换成别的，action 用 update，newDescription 写成带 {{占位符}} 的泛化句，targetId 填已有常用语 id。已有完全相同的描述不要 create。
 3. skip：闲聊、一次性事务、频次不够、或没有复用价值。
 4. confidence 低于 0.5 会被丢弃，没有把握就直接 skip。
+5. 修订经验时，upgradeType 用 patch（纠错）、minor（补充步骤）或 major（流程不兼容），changeSummary 用一句话描述改动。
 
 只输出一个 JSON 对象。decision 只能是 experience、shortcut、skip 三者之一。action 只能是 create、update、skip 三者之一。skillName 用英文 kebab-case，它是经验的名字，形式与技能稿相同。下面示例里的 skip 只说明字段形状，必须改成你的实际判断。
 
@@ -98,6 +99,8 @@ def decision_prompt(
   "decision": "skip",
   "action": "skip",
   "targetId": "",
+  "upgradeType": "",
+  "changeSummary": "",
   "skillName": "",
   "newDescription": "",
   "tags": [],

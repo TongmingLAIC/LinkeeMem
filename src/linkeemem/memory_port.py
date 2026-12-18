@@ -152,6 +152,7 @@ class EnginePlane:
             "layer": str(metadata.get("layer") or "member"),
             "reviewStatus": str(metadata.get("status") or ""),
             "skillName": str(metadata.get("skillName") or ""),
+            "version": str(metadata.get("version") or "1.0.0"),
         }
 
     def session_experience(self, profile: str, person: str, key: str) -> dict[str, Any] | None:

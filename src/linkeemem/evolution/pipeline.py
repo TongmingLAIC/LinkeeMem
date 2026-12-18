@@ -1239,11 +1239,19 @@ class EvolutionService:
         action = str(payload.get("action") or "create")
         target = str(payload.get("targetId") or "").strip()
         replace = self._replaceable_experience(target) if action == "update" else ""
+        from linkeemem.experience_skills import VERSION, next_version
 
         quality = self._score_experience(content, payload["scoreSummary"]) if "scoreSummary" in payload else {}
         # 旧版一归档就查不到了。先记下它的版本和已发布技能。
         previous = (self.memory.lookup(replace) or {}) if replace else {}
         retired_skill = str(previous.get("skillName") or "")
+        revision: dict[str, Any] = {"version": VERSION}
+        if replace:
+            upgrade = str(payload.get("upgradeType") or "patch")
+            if upgrade not in {"patch", "minor", "major"}:
+                upgrade = "patch"
+            revision = {"version": next_version(previous.get("version"), upgrade),
+                        "upgradeType": upgrade, "changeSummary": clean_note(payload.get("changeSummary"))}
         record = {
             "content": content,
             "kind": "experience",
@@ -1256,6 +1264,7 @@ class EvolutionService:
                 "status": "pending",
                 "form": "skill-md",
                 **quality,
+                **revision,
                 "triggers": draft["triggers"],
                 "unverified": checked.unverified,
                 "redacted": checked.redacted,
@@ -1277,6 +1286,10 @@ class EvolutionService:
                 raise
             replace = ""
             retired_skill = ""
+            revision = {"version": VERSION}
+            record["metadata"].pop("upgradeType", None)
+            record["metadata"].pop("changeSummary", None)
+            record["metadata"].update(revision)
             saved = self.memory.save_record(**record, origin="model")
         if replace and retired_skill:
             self._unpublish_experience_skill(replace, retired_skill)
@@ -1286,6 +1299,7 @@ class EvolutionService:
             confidence = 0.0
         return {
             "outcome": "experience",
+            **revision,
             **quality,
             **({"note": payload["note"]} if payload.get("note") else {}),
             "status": "pending",

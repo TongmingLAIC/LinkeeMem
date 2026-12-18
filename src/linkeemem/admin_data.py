@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from linkeemem.auth import _profile_name
+from linkeemem.experience_skills import version_text
 from linkeemem.evolution.store import STALE_CLAIM_MS
 from linkeemem.engine.capabilities.memory.search_text import content_key, index_terms
 from linkeemem.paths import product_root
@@ -29,6 +30,7 @@ def memory_database(workspace: str) -> Path:
 def _experience_fields(metadata: dict[str, Any]) -> dict[str, Any]:
     score = metadata.get("qualityScore")
     return {
+        "version": version_text(metadata.get("version")),
         "qualityScore": score if type(score) is int and 0 <= score <= 10 else None,
         "draft": metadata.get("draft") is True,
     }
@@ -74,11 +76,26 @@ def get_experience(workspace: str, item_id: str) -> dict[str, Any]:
     if row["kind"] != "experience":
         raise ValueError("经验不存在")
     metadata = row["metadata"]
+    predecessor = str(metadata.get("supersedes") or "")
+    can_rollback = False
+    if predecessor and row["status"] == "active":
+        try:
+            previous = _load(workspace, predecessor)
+        except ValueError:
+            pass
+        else:
+            can_rollback = (
+                previous["kind"] == "experience" and previous["status"] == "archived"
+                and previous["metadata"].get("status") == "approved" and previous["person"] == row["person"]
+            )
     return {
         "id": row["id"],
         **_experience_fields(metadata),
+        "canRollback": can_rollback,
         "qualityDetail": metadata.get("qualityDetail") if isinstance(metadata.get("qualityDetail"), dict) else {},
         "qualityNotes": str(metadata.get("qualityNotes") or ""),
+        "changeSummary": str(metadata.get("changeSummary") or ""),
+        "upgradeType": str(metadata.get("upgradeType") or ""),
         "name": str(metadata.get("name") or "experience"),
         "description": str(metadata.get("description") or ""),
         "person": str(metadata.get("person") or metadata.get("agent") or ""),
@@ -177,7 +194,7 @@ def approve_experience(workspace: str, item_id: str, publish_skill: bool = True)
             experience_skills.write_skill(
                 workspace, planned, experience_id=item_id,
                 description=str(metadata.get("description") or ""), body=content,
-                keywords=_shortcut_keywords(metadata),
+                keywords=_shortcut_keywords(metadata), version=version_text(metadata.get("version")),
             )
             skill = {"published": True, "name": planned}
         except Exception as exc:  # noqa: BLE001 - the approval stands; only the skill is missing
@@ -187,6 +204,68 @@ def approve_experience(workspace: str, item_id: str, publish_skill: bool = True)
                 metadata.pop("skillName", None)
                 _write_metadata(workspace, item_id, metadata)
     return {"id": item_id, "status": "approved", "layer": "team", "skill": skill}
+
+
+def rollback_experience(workspace: str, item_id: str) -> dict[str, Any]:
+    """在同一个写事务内核验修订链和归属，恢复上次审批时的发布状态。"""
+    from linkeemem.experience_skills import restore_publication
+
+    database = memory_database(workspace)
+    if not item_id.strip() or not database.exists():
+        raise ValueError("经验不存在")
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        columns = _columns(connection)
+
+        def read(key: str, state: str) -> tuple[dict[str, Any], str, str]:
+            found = connection.execute(
+                f"SELECT metadata, content, {_person_expr(columns)} FROM memory_v2 "
+                "WHERE id=? AND kind='experience' AND status=?",
+                (key, state),
+            ).fetchone()
+            if not found:
+                raise ValueError("当前经验或上一版不可用，请刷新经验列表")
+            return _object(found[0]), str(found[1] or ""), str(found[2] or "")
+
+        current, _, person = read(item_id, "active")
+        previous_id = str(current.get("supersedes") or "")
+        if not previous_id:
+            raise ValueError("这条经验没有上一版")
+        previous, content, owner = read(previous_id, "archived")
+        if previous.get("status") != "approved" or owner != person:
+            raise ValueError("只可恢复同一作者已通过审批的上一版")
+        if connection.execute(
+            "SELECT 1 FROM memory_v2 WHERE status='active' AND id<>? AND json_extract(metadata,'$.supersedes')=?",
+            (item_id, previous_id),
+        ).fetchone():
+            raise ValueError("上一版已有其他有效修订，请刷新经验列表")
+        version = version_text(previous.get("version"))
+        old_name = str(previous.get("skillName") or "")
+        previous.update(status="approved", layer="team", version=version)
+        now = time.time()
+        archive = ", archived_at=?" if "archived_at" in columns else ""
+        connection.execute(
+            f"UPDATE memory_v2 SET status='archived', updated_at=?{archive} WHERE id=?",
+            (now, now, item_id) if archive else (now, item_id),
+        )
+        restore = (", archived_at=NULL" if archive else "") + (", layer='team'" if "layer" in columns else "")
+        connection.execute(
+            f"UPDATE memory_v2 SET status='active', updated_at=?, metadata=?{restore} WHERE id=?",
+            (now, json.dumps(previous, ensure_ascii=False), previous_id),
+        )
+        with restore_publication(
+            workspace, item_id, str(current.get("skillName") or ""), previous_id, old_name,
+            body=content, description=str(previous.get("description") or ""),
+            keywords=_shortcut_keywords(previous), version=version,
+        ):
+            connection.commit()
+    except (OSError, sqlite3.Error) as exc:
+        raise ValueError("回滚失败，请检查库和技能目录是否可写") from exc
+    finally:
+        connection.close()
+    skill = {"published": True, "name": old_name} if old_name else {"published": False, "skipped": True}
+    return {"id": previous_id, "archivedId": item_id, "status": "approved", "version": version, "skill": skill}
 
 
 def _reason(exc: BaseException) -> str:
@@ -600,7 +679,7 @@ def _follow_experience_skill(workspace: str, row: dict[str, Any], *, active: boo
             experience_skills.write_skill(
                 workspace, skill, experience_id=row["id"],
                 description=str(metadata.get("description") or ""), body=row["content"],
-                keywords=_shortcut_keywords(metadata),
+                keywords=_shortcut_keywords(metadata), version=version_text(metadata.get("version")),
             )
         else:
             experience_skills.unpublish(workspace, skill, experience_id=row["id"])

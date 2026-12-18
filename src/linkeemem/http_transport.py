@@ -350,6 +350,15 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, updated, origin)
+        if route == "/admin/experiences/rollback" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import rollback_experience
+
+            try:
+                workspace = self.server.profile if personal else str(payload.get("workspace") or "")
+                restored = rollback_experience(workspace, str(payload.get("id") or ""))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, restored, origin)
         if route == "/admin/experiences/reject" and method == "POST" and payload is not None:
             from linkeemem.admin_data import reject_experience
 
