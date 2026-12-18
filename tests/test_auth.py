@@ -851,7 +851,7 @@ class ExperienceApprovalTests(unittest.TestCase):
                             "userGoal": "调整主题",
                             "keyContext": "",
                             "toolUsage": [],
-                            "preferences": ["我改用浅色主题"],
+                            "preferences": [{"content": "我改用浅色主题", "quote": "以后改用浅色主题"}],
                         }
                     ),
                     json.dumps({"decision": "skip", "action": "skip", "confidence": 0.9}),
@@ -877,7 +877,7 @@ class ExperienceApprovalTests(unittest.TestCase):
                 server.evolution.ingest(
                     session_key="s-pref",
                     agent_id="cursor",
-                    messages=[{"role": "user", "content": "以后都用浅色主题"}],
+                    messages=[{"role": "user", "content": "以后改用浅色主题"}],
                 )
                 current_auth.reset(current_profile_token)
                 server.evolution.store.update_dream_timing({"idleSeconds": 0, "accumulateRounds": 1})

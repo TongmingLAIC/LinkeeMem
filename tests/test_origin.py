@@ -22,7 +22,7 @@ from test_model_failures import DECISION, DRAFT, FlakyLLM  # noqa: E402
 
 SUMMARY_WITH_A_PREFERENCE = (
     '{"summary":"部署","userGoal":"部署服务","keyContext":"","toolUsage":[],'
-    '"preferences":[{"content":"回答尽量简短"}]}'
+    '"preferences":[{"content":"回答尽量简短","quote":"以后回答尽量简短"}]}'
 )
 EXPERIENCE_DECISION = (
     '{"decision":"experience","action":"create","skillName":"deploy-service","confidence":0.9,"reason":"多步骤"}'
@@ -96,7 +96,9 @@ class WritePathTests(unittest.TestCase):
     def test_what_a_model_writes_is_the_models(self):
         self.llm.script = [SUMMARY_WITH_A_PREFERENCE, EXPERIENCE_DECISION, DRAFT]
         settled = self.server.call_tool(
-            "evolution_run", {"sessionKey": "s1", "messages": [{"role": "user", "content": "帮我部署服务"}]}
+            "evolution_run", {"sessionKey": "s1", "messages": [
+                {"role": "user", "content": "帮我部署服务"}, {"role": "user", "content": "以后回答尽量简短"},
+            ]}
         )
         self.assertEqual(settled["outcome"]["outcome"], "experience")
         self.llm.script = [FACTS]

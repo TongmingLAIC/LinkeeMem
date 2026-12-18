@@ -217,7 +217,7 @@ class AgentModeTests(unittest.TestCase):
         self.assertIn("evolution_run", waiting["note"])
 
     def test_preferences_from_the_summary_are_saved_the_way_the_background_saves_them(self):
-        summary = '{"summary":"部署服务","userGoal":"部署服务","preferences":["回答尽量简短"]}'
+        summary = '{"summary":"部署服务","userGoal":"部署服务","preferences":[{"content":"回答尽量简短","quote":"回答尽量简短"}]}'
         first = self.server.call_tool("evolution_run", {"sessionKey": "s1", "messages": turns("帮我部署服务，回答尽量简短")})
         self.assertEqual(first["step"], "summary")
         decision = self.continue_("s1", summary)

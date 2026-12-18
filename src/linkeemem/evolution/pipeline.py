@@ -7,10 +7,12 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from linkeemem.evolution.config import Settings
+from linkeemem.fusion_flags import dream_preferences
 from linkeemem.evolution.llm import ChatClient, LlmError, LlmNotConfigured, note_error
 from linkeemem.evolution.memory import MemoryPort, count_other_sessions, user_contents
 from linkeemem.evolution.prompts import (
@@ -121,6 +123,27 @@ def extract_json(text: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("JSON 根节点不是对象")
     return value
+
+
+def _squash(text: str) -> str:
+    """对照引文时忽略空白、标点与大小写，保留文字与数字。"""
+    return "".join(c for c in text.lower() if not c.isspace() and not unicodedata.category(c).startswith("P"))
+
+
+def _accept_preference(entry: Any, user_messages: list[str]) -> tuple[str, str] | None:
+    """只核对同一条用户原话内的连续引文，完整核对后才截取存储。"""
+    if not isinstance(entry, dict):
+        return None
+    content, quote = entry.get("content"), entry.get("quote")
+    if not isinstance(content, str) or not isinstance(quote, str):
+        return None
+    content, quote = content.strip(), quote.strip()
+    if not content or len(quote) < 4:
+        return None
+    needle = _squash(quote)
+    if not needle or not any(needle in _squash(text) for text in user_messages):
+        return None
+    return content[:500], quote[:200]
 
 
 def in_session_hits(raw: str, user_messages: list[str]) -> int:
@@ -704,13 +727,11 @@ class EvolutionService:
     @timed("evolution.accept_summary")
     def _accept_summary(self, *, session_key: str, agent_id: str, parsed: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         summary_text = str(parsed.get("summary") or "").strip()
-        # The same preferences the background saves from a summary (execute): the agent's model
-        # listed them just the same.
-        preferences = self._save_session_preferences(parsed.get("preferences"), session_key=session_key)
+        messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+        preferences = self._save_session_preferences(parsed.get("preferences"), session_key=session_key, messages=messages)
         if not summary_text:
             self.store.delete_pending(session_key)
             return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
-        messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
         user_goal = str(parsed.get("userGoal") or "")[:200]
         users = user_contents(messages)
         raw_query = users[0] if users else ""
@@ -809,7 +830,7 @@ class EvolutionService:
         except (LlmNotConfigured, LlmError, ValueError, json.JSONDecodeError) as exc:
             return {"outcome": "skip", "reason": f"摘要失败：{exc}", "retry": _transient(exc)}
         summary_text = str(summary.get("summary") or "").strip()
-        preferences = self._save_session_preferences(summary.get("preferences"), session_key=session_key)
+        preferences = self._save_session_preferences(summary.get("preferences"), session_key=session_key, messages=messages)
         if not summary_text:
             return {"outcome": "skip", "reason": "摘要为空", "preferences": preferences}
         user_goal = str(summary.get("userGoal") or "")[:200]
@@ -962,22 +983,34 @@ class EvolutionService:
             },
         )
 
-    def _save_session_preferences(self, raw: Any, *, session_key: str) -> int:
-        if not isinstance(raw, list):
+    def _save_session_preferences(
+        self, raw: Any, *, session_key: str, messages: list[dict[str, str]],
+    ) -> int:
+        mode = dream_preferences()
+        if mode == "off" or not isinstance(raw, list):
             return 0
         from linkeemem.memory_port import current_agent, current_person
 
         person = current_person.get() or current_agent.get() or ""
+        # user_contents 为召回截断每轮原话，此处要能核对长消息末尾的引文。
+        users = [message["content"] for message in messages if message.get("role") == "user"]
         saved = 0
         for entry in raw[:5]:
-            text = str(entry.get("content") if isinstance(entry, dict) else entry or "").strip()
-            if not text:
-                continue
+            metadata = {"source": "dream", "sessionKey": session_key}
+            if mode == "strict":
+                accepted = _accept_preference(entry, users)
+                if accepted is None:
+                    continue
+                text, metadata["quote"] = accepted
+            else:
+                text = str(entry.get("content") if isinstance(entry, dict) else entry or "").strip()
+                if not text:
+                    continue
             if self._save_preference(
                 text,
                 person=person,
                 layer="member",
-                metadata={"source": "dream", "sessionKey": session_key},
+                metadata=metadata,
                 session_id=session_key,
             ):
                 saved += 1
@@ -992,11 +1025,11 @@ class EvolutionService:
         metadata: dict[str, Any],
         session_id: str = "",
     ) -> bool:
-        """写入一条偏好；同一个人同一层里语义相近的旧偏好用 supersedes 替换。"""
+        """会话偏好核对改口原话，资料抽取与旧模式保留原替换方式。"""
         text = content.strip()[:4000]
         if not text:
             return False
-        replace = self._conflicting_preference(text, person=person, layer=layer)
+        replace = self._conflicting_preference(text, person=person, layer=layer, quote=metadata.get("quote"))
         record: dict[str, Any] = {
             "content": text,
             "kind": "preference",
@@ -1015,8 +1048,11 @@ class EvolutionService:
             self.memory.save_record(**record, origin="model")
         return True
 
-    def _conflicting_preference(self, content: str, *, person: str, layer: str) -> str:
-        """同一个人、同一层里，语义相近的旧偏好会被新偏好替换。"""
+    def _conflicting_preference(self, content: str, *, person: str, layer: str, quote: str | None = None) -> str:
+        if quote is not None and not any(
+            word in quote for word in ("改用", "改成", "换成", "不再", "以后不", "别再", "不要再", "现在改")
+        ):
+            return ""
         text = content.strip()
         if not text:
             return ""

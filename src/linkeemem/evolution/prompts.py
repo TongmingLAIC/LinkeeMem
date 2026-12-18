@@ -3,10 +3,27 @@ from __future__ import annotations
 
 import re
 
+from linkeemem.fusion_flags import dream_preferences
+
 _CJK = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 
 
 def summary_prompt(conversation: str) -> str:
+    mode = dream_preferences()
+    if mode == "strict":
+        preferences = """[
+    {"content": "以用户为主语的一句偏好", "quote": "逐字照抄用户原话", "kind": "preference 或 standing_instruction"}
+  ]"""
+        guidance = """
+只收用户本人明确表达、对以后也有效的个人偏好或长期吩咐。留意“以后”“每次”“一直”“我习惯”“我喜欢”“别再”等说法。
+不要收助手自己的做法、这一次的要求或限制、调用工具的操作指令、用户转述的其他人的要求。原话不要改写，不要推断新条件。
+没有符合条件的偏好时，preferences 返回空数组。"""
+    elif mode == "off":
+        preferences = "[]"
+        guidance = "\n本次不抽取偏好，preferences 必须为空数组。"
+    else:
+        preferences = '["用户在对话中明确表达或改口的长期个人偏好，一句话一条，没有就空数组"]'
+        guidance = ""
     return f"""你是对话摘要助手。下面是一段多轮对话，请生成一段简洁摘要，用于判断是否沉淀为经验或常用语。
 
 对话内容：
@@ -18,8 +35,8 @@ def summary_prompt(conversation: str) -> str:
   "userGoal": "用户的核心目标，一句话",
   "keyContext": "涉及的关键工具、环境或命令",
   "toolUsage": ["工具或命令"],
-  "preferences": ["用户在对话中明确表达或改口的长期个人偏好，一句话一条，没有就空数组"]
-}}"""
+  "preferences": {preferences}
+}}{guidance}"""
 
 
 def decision_prompt(
