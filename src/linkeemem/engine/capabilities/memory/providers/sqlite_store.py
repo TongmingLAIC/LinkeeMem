@@ -819,6 +819,7 @@ class SQLiteMemoryStore:
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         exact: bool = False,
+        team_cap: int | None = None,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -864,6 +865,19 @@ class SQLiteMemoryStore:
 
         # Equal scores: the most recent event first, then session before profile before global.
         scored.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+        # Prefer the first team_cap team entries. Defer the rest until
+        # member candidates run out. The caller may ask for a lookahead row.
+        if team_cap is not None and not layer and not exact and team_cap < top_k:
+            preferred, overflow = [], []
+            seen_team = 0
+            for pair in scored:
+                if (pair[1].metadata or {}).get("layer") == "team":
+                    seen_team += 1
+                    if seen_team > team_cap:
+                        overflow.append(pair)
+                        continue
+                preferred.append(pair)
+            scored = preferred + overflow
         caps = dict(per_scope or {})
         taken: dict[str, int] = {}
         out: list[MemoryItem] = []
@@ -924,10 +938,17 @@ class SQLiteMemoryStore:
         where += " AND NOT (m.kind='experience' AND COALESCE(json_extract(m.metadata,'$.status'),'')<>'approved')"
         # One row more than any caller may list, so the caller can tell whether older memories exist.
         limit = max(1, min(int(limit), MAX_BRIEF_ITEMS + 1))
+        order = "COALESCE(m.occurred_at, m.created_at) DESC, m.created_at DESC"
+        if layer == "team":
+            # Apply the section priority before LIMIT, including pins older than the latest page.
+            order = (
+                "COALESCE(json_extract(m.metadata,'$.pinned'),0) DESC, "
+                "COALESCE(CAST(json_extract(m.metadata,'$.support') AS REAL),0) DESC, "
+                "m.updated_at DESC, m.created_at DESC"
+            )
         rows = await asyncio.to_thread(
             self._rows,
-            f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} "
-            "ORDER BY COALESCE(m.occurred_at, m.created_at) DESC, m.created_at DESC LIMIT ?",
+            f"SELECT {_COLUMNS} FROM memory_v2 m WHERE {where} ORDER BY {order} LIMIT ?",
             [*bind, limit],
         )
         return [_row_to_item(row) for row in rows]

@@ -129,6 +129,7 @@ class MemoryService:
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         exact: bool = False,
+        team_cap: int | None = None,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
         effective_profile = (
@@ -144,6 +145,8 @@ class MemoryService:
             extra_filters["device_id"] = device_id
         if device_type:
             extra_filters["device_type"] = device_type
+        if team_cap is not None:
+            extra_filters["team_cap"] = team_cap
         hits = await self.long_term.recall(
             query,
             profile=effective_profile,

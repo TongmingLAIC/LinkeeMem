@@ -9,6 +9,7 @@ import os
 from typing import Any, Sequence
 
 from linkeemem import identity
+from linkeemem.settings_store import QUOTA, library_setting
 from linkeemem.auth import (
     _profile_name,
     can_forget,
@@ -350,6 +351,12 @@ TOOLS: dict[str, dict[str, Any]] = {
         "inputSchema": {
             **_OBJECT,
             "properties": {
+                "sections": {"type": "array", "items": {"type": "string", "enum": ["team", "member", "session"]},
+                             "description": "另列指定分区。team 按置顶、支持数和更新时间排列，member 只列本人偏好与决定，session 暂为空。"},
+                "budget": {"type": "object", "additionalProperties": False,
+                           "properties": {key: {"type": "integer", "minimum": 0, "maximum": 4000}
+                                          for key in ("team", "member", "session")},
+                           "description": "分区字数预算，团队和个人各默认 800 字，会话默认 600 字。"},
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -685,7 +692,10 @@ class Server:
             for variable, token in reversed(resets):
                 variable.reset(token)
 
-    def brief(self, *, limit: int = 20, kinds: list[str] | None = None, origins: list[str] | None = None) -> RecallPage:
+    def brief(
+        self, *, limit: int = 20, kinds: list[str] | None = None,
+        origins: list[str] | None = None, section: str = "",
+    ) -> RecallPage:
         """The newest memories the caller may see, and whether older ones exist.
 
         Read under the visibility rules of memory_recall: what the reader may not see is dropped in
@@ -698,12 +708,62 @@ class Server:
             allowed = visible_to(auth, store) if store is not None else None
             if allowed is None:
                 return RecallPage([], False)
+        if section:
+            allowed = {**allowed, "section": section}
         page = self.memory.brief(limit=limit, kinds=kinds, origins=origins, **allowed)
         hits = page.hits
         if auth is not None:
             # The store already dropped what this reader may not see; this only guards against a slip there.
             hits = [hit for hit in hits if can_see(hit, auth, store)]
         return RecallPage(hits, page.has_more)
+
+    def _brief_sections(
+        self, answer: dict[str, Any], arguments: dict[str, Any], limit: int, origins: list[str],
+    ) -> None:
+        """各区按独立的查询范围与字数预算读取，不从旧版简报截取。"""
+        sections, budget = arguments.get("sections"), arguments.get("budget", {})
+        defaults = {"team": 800, "member": 800, "session": 600}
+        notes = [answer["note"]] if answer.get("note") else []
+        if not isinstance(sections, list):
+            notes.append("sections 需要 team、member、session 组成的数组，已忽略")
+            sections = []
+        if not isinstance(budget, dict):
+            notes.append("budget 需要分区字数对象，已使用默认值")
+            budget = {}
+        blocks: dict[str, Any] = {}
+        for key in sections:
+            if not isinstance(key, str) or key not in defaults:
+                notes.append("已忽略未知分区，可选 team、member、session")
+                continue
+            if key in blocks:
+                continue
+            size = budget.get(key, defaults[key])
+            if type(size) is not int or not 0 <= size <= 4000:
+                size = min(4000, max(0, size)) if type(size) is int else defaults[key]
+                notes.append(f"budget.{key} 需要 0 至 4000 的整数，已使用 {size}")
+            if key == "session":
+                blocks[key] = {"items": [], "chars": 0, "truncated": False}
+                continue
+            kinds = ["decision", "workflow", "fact"] if key == "team" else ["preference", "decision"]
+            page = self.brief(limit=limit, kinds=kinds, origins=origins, section=key)
+            items = []
+            used = 0
+            truncated = page.has_more
+            for item in page.hits:
+                if used >= size:
+                    truncated = True
+                    break
+                text = item["content"]
+                cap = min(BRIEF_ITEM_CHARS, size - used)
+                if len(text) > cap:
+                    item = {**item, "content": text[:cap - 1] + "…", "truncated": True}
+                    truncated = True
+                items.append(item)
+                used += len(item["content"])
+            blocks[key] = {"items": items, "chars": used, "truncated": truncated}
+        answer["sections"] = blocks
+        if notes:
+            answer["note"] = "；".join(notes)
 
     def handshake_brief(self, *, limit: int = HANDSHAKE_BRIEF_ITEMS) -> str:
         """The brief as a few lines for the handshake; empty when there is nothing to show or it could not be read.
@@ -959,6 +1019,11 @@ class Server:
                 allowed = visible_to(auth, store) if store is not None else None
                 if allowed is None:
                     return _recall_answer(self.memory.profile, [], False, top_k, note)
+            if not layer:
+                # 尚未设置配额的库保持升级前的召回结果和顺序。
+                quota = library_setting(self.memory.profile, QUOTA, None)
+                if quota is not None and quota < 1:
+                    allowed = {**allowed, "team_cap": max(1, int(top_k * quota))}
             page = self.memory.recall_query(
                 query=query,
                 top_k=top_k,
@@ -983,7 +1048,10 @@ class Server:
                 if extra:
                     note = f"{note}；{extra}" if note else extra
             page = self.brief(limit=limit, kinds=kinds, origins=origins)
-            return _brief_answer(self.memory.profile, page.hits, page.has_more, limit, kinds, note)
+            answer = _brief_answer(self.memory.profile, page.hits, page.has_more, limit, kinds, note)
+            if "sections" in arguments:
+                self._brief_sections(answer, arguments, limit, origins)
+            return answer
         if name == "device_list":
             auth = current_auth.get()
             items = list_devices(
@@ -1135,6 +1203,8 @@ def _submitted_metadata(value: Any) -> dict[str, Any]:
     """保留成员提交的原始状态，但自报已通过不能成为团队汇总的审批依据。"""
     metadata = value if isinstance(value, dict) else {}
     auth = current_auth.get()
+    if auth and auth.role != "admin" and "pinned" in metadata:
+        metadata = {k: v for k, v in metadata.items() if k != "pinned"}
     if auth and auth.role != "admin" and (
         metadata.get("shareStatus") == "approved" or metadata.get("status") == "approved"
     ):
@@ -1293,6 +1363,7 @@ def _recall_answer(profile: str, hits: list[dict[str, Any]], has_more: bool, top
         "results": hits,
         "hasMore": has_more,
         "topK": top_k,
+        "quota": {layer: sum(1 for item in hits if item.get("layer") == layer) for layer in ("team", "member")},
     }
     active_dev = current_device.get()
     if active_dev is not None:

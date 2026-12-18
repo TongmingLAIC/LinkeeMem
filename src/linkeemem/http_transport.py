@@ -26,7 +26,7 @@ from linkeemem.server import INSTRUCTIONS, Server
 try:
     ENGINE_VERSION = version("linkeemem")
 except PackageNotFoundError:
-    ENGINE_VERSION = "0.1.1"
+    ENGINE_VERSION = "0.1.2"
 
 MAX_BODY = 8 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -390,6 +390,32 @@ class HttpTransport:
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, withdrawn, origin)
+        if route == "/admin/settings" and method in {"GET", "POST"}:
+            from linkeemem.settings_store import set_library_settings
+
+            try:
+                updates = {}
+                workspace = self._workspace(query)
+                if method == "POST":
+                    if not isinstance(payload, dict):
+                        raise ValueError("请提交 settings 对象")
+                    workspace = self._payload_workspace(payload)
+                    updates = payload.get("settings", payload.get("updates"))
+                    if updates is None:
+                        updates = {k: v for k, v in payload.items() if k != "workspace"}
+                result = set_library_settings(self.server.profile if personal else workspace, updates)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, result, origin)
+        if route == "/admin/memories/pin" and method == "POST" and payload is not None:
+            from linkeemem.admin_data import pin_memory
+
+            try:
+                workspace = self.server.profile if personal else self._payload_workspace(payload)
+                result = pin_memory(workspace, str(payload.get("id") or ""), payload.get("pinned"))
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, result, origin)
         if route == "/admin/memories/update" and method == "POST" and payload is not None:
             from linkeemem.admin_data import update_memory
 

@@ -571,6 +571,7 @@ def list_memories(
             "agent": str(metadata.get("agent") or ""),
             "status": str(metadata.get("status") or ""),
             "recordStatus": str(row_status or "active"),
+            "pinned": metadata.get("pinned") is True,
             "supersedes": str(metadata.get("supersedes") or ""),
             "origin": str(metadata.get("origin") or "agent"),
             "excerpt": str(content or "").replace("\n", " ")[:240],
@@ -601,6 +602,7 @@ def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
         "unverified": metadata.get("unverified", []),
         "redacted": metadata.get("redacted", 0),
         "recordStatus": row["status"],
+        "pinned": metadata.get("pinned") is True,
         "supersedes": str(metadata.get("supersedes") or ""),
         "replacedBy": row["replaced_by"],
         "origin": str(metadata.get("origin") or "agent"),
@@ -630,6 +632,28 @@ def _device_info(metadata: dict[str, Any]) -> dict[str, Any] | None:
     if str(raw.get("platform") or "").strip():
         dev["platform"] = str(raw["platform"])
     return dev
+
+
+def pin_memory(workspace: str, item_id: str, pinned: bool) -> dict[str, Any]:
+    """只更新置顶标记，保留并发写入的其他元数据。"""
+    if not isinstance(pinned, bool):
+        raise ValueError("请用布尔值 pinned 设置或取消置顶")
+    path = memory_database(workspace)
+    if not path.is_file():
+        raise ValueError("找不到库，请检查 workspace")
+    db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)
+    try:
+        with db:
+            changed = db.execute(
+                """UPDATE memory_v2 SET metadata=json_set(COALESCE(metadata,'{}'),'$.pinned',json(?)),
+                       updated_at=? WHERE id=? AND status='active'""",
+                (json.dumps(pinned), time.time(), item_id),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("找不到可置顶的有效记忆，请先刷新列表")
+    finally:
+        db.close()
+    return {"workspace": workspace, "id": item_id, "pinned": pinned}
 
 
 def update_memory(workspace: str, item_id: str, content: str) -> dict[str, Any]:

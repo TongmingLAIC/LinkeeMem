@@ -748,6 +748,7 @@ class SharedMemory:
         include_team: bool = False,
         origins: list[str] | None = None,
         kinds: list[str] | None = None,
+        team_cap: int | None = None,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -764,6 +765,8 @@ class SharedMemory:
                 arguments["scope_filter"] = scope_filter
             if kinds:
                 arguments["kinds"] = kinds
+            if team_cap is not None:
+                arguments["team_cap"] = team_cap
             # Filter in the store so top_k counts only matching memories.
             if layer in LAYERS:
                 arguments["layer"] = layer
@@ -811,6 +814,7 @@ class SharedMemory:
         limit: int = 20,
         kinds: Sequence[str] | None = None,
         origins: Sequence[str] | None = None,
+        section: str = "",
         member_persons: list[str] | None = None,
         include_team: bool = False,
     ) -> RecallPage:
@@ -836,9 +840,16 @@ class SharedMemory:
                 arguments["member_persons"] = list(member_persons)
             if include_team:
                 arguments["include_team"] = True
+            if section:
+                arguments["layer"] = section
+                if section == "member":
+                    owner, _ = _resolve_owner("", current_device.get(), current_agent.get())
+                    arguments["person"] = owner
             payload = self.plane.call("lk_memory_brief", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             hits = [_public_hit(item) for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
+            if section:
+                hits = _filter_layer(hits, layer=section, person=arguments.get("person", ""))
             return hits[:count], len(hits) > count
 
         hits, has_more = self._session("read", "linkee-brief", read)
