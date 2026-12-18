@@ -460,6 +460,34 @@ class IngestService:
             return self._profile_dir.parents[2] / "storage" / self._profile_dir.name
         return self._profile_dir.parent / "storage" / self._profile_dir.name
 
+    def _read_pdf(self, resolved: Path, digest: str) -> tuple[str, list[str]]:
+        from linkeemem.fusion_flags import mineru_mode
+
+        cache = self._profile_storage_dir() / "parse_cache" / f"{digest.removeprefix('sha256:')}.json"
+        mode = mineru_mode()
+        try:
+            entry = json.loads(cache.read_bytes())
+            if (isinstance(entry, dict) and entry.get("mode") == mode
+                    and isinstance(entry.get("text"), str) and isinstance(entry.get("warnings"), list)):
+                return entry["text"], entry["warnings"]
+        except (OSError, ValueError):
+            pass
+        result = extract_document(resolved)
+        temporary = cache.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            if self._file_hash(resolved) == digest:
+                temporary.write_text(json.dumps({"mode": mode, "text": result.text, "warnings": result.warnings},
+                                                ensure_ascii=False), encoding="utf-8")
+                temporary.replace(cache)
+        except OSError:
+            # Read-only deployments must still be able to read the evidence.
+            pass
+        finally:
+            if temporary.exists():
+                temporary.unlink(missing_ok=True)
+        return result.text, result.warnings
+
     @timed("file.read")
     async def raw_file_read(
         self, *, path: str, offset: int = 0, max_chars: int = 20000,
@@ -471,7 +499,10 @@ class IngestService:
         if not resolved.is_file():
             raise CapabilityError("ingest", f"not a file: {resolved}")
         try:
-            if resolved.suffix.lower() in DOCUMENT_EXTS:
+            digest = self._file_hash(resolved)
+            if resolved.suffix.lower() == ".pdf":
+                content, warnings = self._read_pdf(resolved, digest)
+            elif resolved.suffix.lower() in DOCUMENT_EXTS:
                 extracted = extract_document(resolved)
                 content, warnings = extracted.text, extracted.warnings
             elif resolved.suffix.lower() in {".csv", ".tsv"}:
@@ -481,7 +512,7 @@ class IngestService:
         except (RuntimeError, OSError, ValueError) as exc:
             raise CapabilityError("ingest", f"cannot read {resolved.name}: {exc}") from exc
         end = min(offset + max_chars, len(content))
-        return {"path": str(resolved), "sha256": self._file_hash(resolved),
+        return {"path": str(resolved), "sha256": digest,
                 "text": content[offset:end], "offset": offset,
                 "next_offset": end if end < len(content) else None,
                 "total_chars": len(content), "truncated": end < len(content),

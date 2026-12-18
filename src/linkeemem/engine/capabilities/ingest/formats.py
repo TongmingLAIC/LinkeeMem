@@ -1,3 +1,4 @@
+# Derived from DataMind (Apache-2.0); modified by LinkeeMem.
 """Format adapters used by workspace builds.
 
 Adapters return provider-neutral text blocks so KB, Graph, and future export
@@ -240,8 +241,8 @@ def extract_document(path: str | Path) -> ExtractedDocument:
     if suffix == ".pdf":
         # MinerU preserves layout, tables, formulas, and OCR when available.
         # It is accessed only through the hosted API; local installs are not required.
-        mineru_mode = os.getenv("LINKEE_MINERU", "auto").lower()
-        if mineru_mode not in {"off", "pypdf"}:
+        from linkeemem.fusion_flags import mineru_mode
+        if mineru_mode() != "off":
             try:
                 text, blocks = _mineru_text(source)
                 warnings.append("parsed with MinerU API")
