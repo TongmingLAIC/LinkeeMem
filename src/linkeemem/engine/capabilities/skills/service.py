@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from linkeemem.engine.capabilities.embedding import build_embedding
 from linkeemem.engine.config import Settings
 from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
@@ -152,10 +151,15 @@ class SkillsService:
             return [{"name": m.name, "description": m.description, "snippet": m.body[:400],
                      "version": m.version, "content_hash": m.content_hash}
                     for m in ranked[:top_k] if any(term in m.full_text.casefold() for term in terms)]
-        if not self._index_loaded:
-            await self.load()
-        vec = await self._embedding.embed_query(query)
-        hits = await self._store.query(vec, top_k=top_k)
+        try:
+            if not self._index_loaded:
+                await self.load()
+            vec = await self._embedding.embed_query(query)
+            hits = await self._store.query(vec, top_k=top_k)
+        except Exception:
+            # A temporary embedding outage must not hide the local catalog.
+            self._embedding = None
+            return await self.search(query, top_k=top_k)
         return [
             {
                 "name": h.id,
@@ -238,10 +242,8 @@ def build_skills_service(
     skills_dir = settings.data.skills_dir
     store = None
     # Skills indexing only needs creds if we actually want semantic search.
-    has_creds = bool(settings.embedding.api_key or settings.llm.api_key)
-    if has_creds:
+    if embedding is not None:
         try:
-            embedding = embedding or build_embedding(settings.embedding, fallback_llm=settings.llm)
             storage = settings.data.storage_dir / "chroma_skills"
             store = vector_store_registry.create(
                 "chroma",

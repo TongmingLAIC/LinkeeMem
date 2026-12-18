@@ -17,7 +17,7 @@ from linkeemem.engine.capabilities.ingest import (
 from linkeemem.engine.capabilities.kb import build_kb_service, build_kb_tools
 from linkeemem.engine.capabilities.memory import build_memory_service, build_memory_tools
 from linkeemem.engine.capabilities.skills import (
-    SkillsService,
+    build_skills_service,
     build_skills_store_tools,
     build_skills_tools,
 )
@@ -72,9 +72,8 @@ async def assemble_data_plane(settings: Settings, *, enable: set[str] | None = N
     install(kb)
     db = build_db_service(settings, llm_client=client) if "db" in active else None
     graph = build_graph_service(settings) if "graph" in active else None
-    skills = (SkillsService(skills_dir=settings.data.skills_dir,
-        profile_skills_dir=settings.data.profile_skills_dir, embedding=None, vector_store=None)
-        if 'skills' in active else None)
+    skills = (build_skills_service(settings, embedding=build_memory_embedding(settings.embedding))
+              if "skills" in active else None)
     memory = (
         build_memory_service(
             settings, llm_client=fallback_client,
