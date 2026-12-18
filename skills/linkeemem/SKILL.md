@@ -153,3 +153,5 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 不要用 `supersedes` 替换别人的记录，也不要拿它删除无关的记忆；单纯删除用 `memory_forget`。
 - 不要把闲聊、一次性密码和密钥写进 `memory_save`。
 - 不要在用户正在创建技能的对话里再调用 `evolution_ingest`。
+
+需要使用常用语时，用 `shortcut_list` 选择当前库的 id，再调用 `shortcut_invoke` 取回正文并计次。

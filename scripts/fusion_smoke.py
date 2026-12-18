@@ -90,6 +90,7 @@ class Smoke:
         shortcut = await call("shortcut_create", description="核对周报")
         await call("shortcut_update", id=shortcut["id"], description="复核周报")
         check((await call("shortcut_list"))["total"] == 1, "常用语条数出错")
+        check((await call("shortcut_invoke", id=shortcut["id"]))["content"] == "复核周报", "常用语正文不匹配")
         await call("shortcut_delete", id=shortcut["id"])
 
     async def data(self) -> None:

@@ -141,6 +141,8 @@ class EvolutionStore:
         })
         for table in ("dream_sessions", "dream_materials"):
             self._add_columns(table, {"last_error": "TEXT", "last_attempt_at": "REAL"})
+        self._add_columns("shortcuts", {"click_count": "INTEGER NOT NULL DEFAULT 0",
+                                        "last_click_at": "REAL", "sort_order": "INTEGER"})
         self._forget_processed_materials()
         self._db.commit()
 
@@ -346,14 +348,28 @@ class EvolutionStore:
         with self._locked():
             rows = self._db.execute(
                 """
-                SELECT id, description, scene_summary, tags, agent_id, status, created_at, updated_at
+                SELECT id, description, scene_summary, tags, agent_id, status, created_at, updated_at,
+                       click_count, last_click_at, sort_order
                 FROM shortcuts
                 WHERE agent_id = ? AND status = 'active'
-                ORDER BY updated_at DESC LIMIT ?
+                ORDER BY sort_order ASC NULLS LAST, click_count DESC, updated_at DESC LIMIT ?
                 """,
                 (agent_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def invoke_shortcut(self, agent_id: str, shortcut_id: str) -> dict[str, Any]:
+        """按当前库的所有权原子累加使用次数。"""
+        with self._locked(), self._db:
+            args = (agent_id, shortcut_id)
+            cursor = self._db.execute(
+                "UPDATE shortcuts SET click_count=click_count+1,last_click_at=? "
+                "WHERE agent_id=? AND id=? AND status='active'", (_now(), *args))
+            if cursor.rowcount != 1:
+                raise ValueError("常用语不存在，请先调用 shortcut_list 获取当前库的 id")
+            row = self._db.execute(
+                "SELECT description,click_count FROM shortcuts WHERE agent_id=? AND id=?", args).fetchone()
+            return {"id": shortcut_id, "content": row["description"], "clickCount": row["click_count"]}
 
     def shortcut_owner(self, shortcut_id: str) -> str | None:
         with self._locked():

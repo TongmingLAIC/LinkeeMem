@@ -496,6 +496,11 @@ TOOLS: dict[str, dict[str, Any]] = {
         "description": "列出常用语。团队模式下同一团队共用一套常用语。",
         "inputSchema": {**_OBJECT, "properties": {}},
     },
+    "shortcut_invoke": {
+        "name": "shortcut_invoke",
+        "description": "按 shortcut_list 返回的 id 取常用语正文，并记一次使用。",
+        "inputSchema": {**_OBJECT, "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    },
     "shortcut_create": {
         "name": "shortcut_create",
         "description": "新增一条常用语。团队模式下全团队共用，个人私密信息请走 memory_save。",
@@ -1073,6 +1078,10 @@ class Server:
         if name == "shortcut_list":
             items = self.evolution.store.list_shortcuts(self._pool())
             return {"items": items, "total": len(items)}
+        if name == "shortcut_invoke":
+            shortcut_id = str(arguments.get("id") or "").strip()
+            self._own_shortcut(shortcut_id)
+            return self.evolution.store.invoke_shortcut(self._pool(), shortcut_id)
         if name == "shortcut_create":
             description = str(arguments.get("description") or "").strip()
             if not description:

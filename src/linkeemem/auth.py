@@ -82,6 +82,7 @@ MEMBER_SCOPES = frozenset(
         "evolution_status",
         "dream_status",
         "shortcut_list",
+        "shortcut_invoke",
         "shortcut_create",
         "shortcut_update",
         "shortcut_delete",
