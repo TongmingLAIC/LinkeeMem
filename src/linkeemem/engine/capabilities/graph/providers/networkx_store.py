@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import networkx as nx
+from filelock import FileLock
 
 from linkeemem.engine.plane_cache import plane_cache
 
@@ -46,6 +47,7 @@ class NetworkXGraphStore:
         self._path = Path(persist_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._g: nx.MultiDiGraph = nx.MultiDiGraph()
+        self._base: dict[str, Any] = {"nodes": [], "edges": []}
         self._dirty = False
         self._mutation_revision = 0
         self._state_lock = threading.RLock()
@@ -107,6 +109,7 @@ class NetworkXGraphStore:
     def _writable(self) -> None:
         # Never mutate a cached graph, even before the first persist.
         if nx.is_frozen(self._g):
+            self._base = self._document_locked()
             self._g = self._g.copy()
 
     async def persist(self) -> None:
@@ -130,6 +133,7 @@ class NetworkXGraphStore:
                 # A mutation may have happened while the captured document
                 # was being written. In that case the newer state is not on
                 # disk yet and must remain dirty for the next persist call.
+                self._base = doc
                 if self._mutation_revision == captured_revision:
                     self._dirty = False
 
@@ -163,7 +167,39 @@ class NetworkXGraphStore:
         }
 
     def _write_document(self, doc: dict[str, Any]) -> None:
-        """Atomically write one detached document through a unique temp file."""
+        """Apply only this writer's changes to the latest graph under the device writer's lock."""
+        with FileLock(str(self._path) + ".lock", timeout=15):
+            latest = {"nodes": [], "edges": []}
+            if self._path.exists():
+                latest = json.loads(self._path.read_text(encoding="utf-8"))
+
+            def index(document: dict[str, Any], field: str) -> dict[Any, dict]:
+                if field == "nodes":
+                    return {node["id"]: node for node in document.get(field, [])}
+                return {(e["src"], e["dst"], e.get("key") or e.get("rel")): e for e in document.get(field, [])}
+
+            merged = {}
+            removed = {}
+            for field in ("nodes", "edges"):
+                base = index(self._base, field)
+                changed = index(doc, field)
+                current = index(latest, field)
+                for key in base.keys() - changed.keys():
+                    if current.get(key) == base[key]:
+                        removed[key] = current.pop(key)
+                for key, value in changed.items():
+                    if base.get(key) != value:
+                        current[key] = value
+                merged[field] = current
+
+            # A node orphaned locally might have gained a new edge in another writer.
+            for source, target, _ in merged["edges"]:
+                for node in (source, target):
+                    if node in removed:
+                        merged["nodes"].setdefault(node, removed[node])
+            self._replace_document({field: list(rows.values()) for field, rows in merged.items()})
+
+    def _replace_document(self, doc: dict[str, Any]) -> None:
         fd, temporary = tempfile.mkstemp(
             prefix=f".{self._path.name}.", suffix=".tmp", dir=self._path.parent,
         )
@@ -272,6 +308,7 @@ class NetworkXGraphStore:
 
     async def reset(self) -> None:
         with self._state_lock:
+            self._writable()
             self._g = nx.MultiDiGraph()
             self._mutation_revision += 1
             self._dirty = True
