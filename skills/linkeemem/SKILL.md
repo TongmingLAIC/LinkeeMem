@@ -114,7 +114,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 多人记录需要汇总为团队记忆时，调用同一连接的 `memory_rollup`。企业版由有权限的 `admin` 执行，确认 `memory_rollup` 和 `memory_rollup_commit` 均可调用。`memory_rollup` 返回 `prompt` 后：
 
 1. 用当前智能体的模型只输出 JSON。
-2. 调用 `memory_rollup_commit`，把模型输出放进 `output`。
+2. 每个条目的 `sources` 必须是本次候选编号的非空数组，例如 ["c1"]。调用 `memory_rollup_commit` 时一并传入本次的 `rollupId` 与模型输出 `output`，查看 `dropped` 里的拒绝原因。没有候选时跳过提交。
 3. 提交后的内容写入 `layer=team`，供当前库或工作空间内有团队召回权限的身份检索。个人原始记录仍保留。
 
 沉淀经验时，向目标连接提交与该域有关的对话。`evolution_ingest` 在同一个连接下用同一个 `sessionKey` 连续提交，每次调用算一轮，默认提交一次就开始生成；服务把要攒的轮次调大了的话，没攒够时返回里的 `note` 会说明还差几轮。企业版里 `sessionKey` 按成员各算各的，两位成员用同一个值互不影响；个人版里多个智能体共用一个库，各用自己的 `sessionKey`，不要撞名。生成的待评测经验写入同一工作空间或个人库，`kind` 为 `experience`，正文仍是 SKILL.md。评测通过后再考虑复用：
@@ -145,7 +145,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 要立刻生成时，在当前连接有权限的情况下调用 `evolution_run`。服务已配置 `LINKEE_LLM_*` 时，由服务完成模型步骤。若返回 `needsModel` 但当前身份缺少 `evolution_continue`（例如 `ingestor`），把 `sessionKey` 和提交人的名字交给团队管理员，或已获授权阅读这位成员记忆的成员：对方用同一个 `sessionKey` 调用 `evolution_continue`，并填 `person` 为提交人的名字，生成的经验记在提交人名下。
 
-企业经验评测后，由有权限的人员在 LinkeeMemAdmin 管理平台审批。审批通过后，经验进入 `team` 层，并写进团队的技能库，用 `skill_search` 能找到；平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。MCP 中的 `evolution_*` 负责生成，`memory_rollup*` 负责团队汇总。
+个人模式在内置页面的记忆详情评测经验。偏好须附用户逐字引文 `quote`，不要把临时指令当作长期偏好。企业经验评测后，由有权限的人员在 LinkeeMemAdmin 管理平台审批。审批通过后，经验进入 `team` 层，并写进团队的技能库，用 `skill_search` 能找到；平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。MCP 中的 `evolution_*` 负责生成，`memory_rollup*` 负责团队汇总。
 
 ## 不要做的事
 

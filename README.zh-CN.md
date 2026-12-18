@@ -91,8 +91,9 @@
 
 几个约定：
 
-- `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
-- 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。
+- `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。团队汇总只接收团队层或已审批的来源。先用 `memory_rollup` 获取候选，再将返回的 `rollupId` 和每项的来源编号 `sources` 交给 `memory_rollup_commit`。
+- 会话偏好默认核对用户原话（`LINKEE_DREAM_PREFERENCES=strict`），设为 `legacy` 可恢复旧规则，`off` 关闭抽取。新经验需要任务重复出现。个人模式可在记忆详情评测经验。见[升级说明](docs/升级说明.md)。
+- 后台默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后开始沉淀；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。
 - 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理，单独存在 `data/evolution/evolution.sqlite`。
 - 模型出错时记忆的读写不受影响，只是经验和事实暂时生成不了。超时、限流和服务端错误会放回队列重试，最多 3 次；`evolution_status` 的 `lastModelError` 记录最近一次失败的时间和原因。
 
