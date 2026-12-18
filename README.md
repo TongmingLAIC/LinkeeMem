@@ -208,6 +208,28 @@ Document, table and graph tools need `operation_begin` first; pass the returned 
 
 One agent can connect to several LinkeeMem instances at once, for example a personal domain and an enterprise domain. Each instance holds its own memory, and the tool names are the same. Every instance therefore states its domain in the three places the model reads: the handshake instructions (what the domain is called and what it holds), a tag at the start of every tool description (for example "【个人域】"), and a `domain` field at the front of every tool result. The agent uses these to tell which set of tools reaches which memory.
 
+When the agent should use one MCP connection, the local personal instance can act as a memory gateway. Its default configuration file is `data/gateway.json`; override it with `LINKEE_GATEWAY`. For example:
+
+```json
+{
+  "upstreams": [{
+    "name": "Enterprise A",
+    "url": "https://mem.example.com/mcp",
+    "token_file": "gateway/enterprise-a.token",
+    "keywords": ["project name", "customer"]
+  }],
+  "bindings": [{
+    "path": "D:/work/project/**",
+    "domain": "Enterprise A",
+    "team": "engineering",
+    "project": "project name"
+  }],
+  "default_query": "personal"
+}
+```
+
+The gateway reads `token_file` relative to the configuration directory. On POSIX, set its permissions to `0600`. On Windows, only the current user may have access. At the start of a work session, call `domains_list`, then use `domain_bind` to select the domain, team and project. In the default personal mode, unbound queries stay in the personal library even when they contain a work keyword. Bind the session or set the domain explicitly to query an enterprise. A work keyword in a write returns `needsDomain` and requires user confirmation. The gateway only runs in personal mode. An enterprise instance ignores the gateway configuration and reports that in `/health`.
+
 | Setting | Default | Where it shows |
 | --- | --- | --- |
 | `LINKEE_DOMAIN_NAME` | “个人域” without a team public key, “企业域” with one | The tag and the `domain` field |

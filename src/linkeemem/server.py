@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import contextvars
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 import logging
 import math
 import os
 from typing import Any, Sequence
 
-from linkeemem import identity
+from linkeemem import __version__, identity
 from linkeemem.settings_store import QUOTA, library_setting
 from linkeemem.auth import (
+    AuthContext,
     _profile_name,
+    contexts_for,
     can_forget,
     can_see,
     current_access,
@@ -55,6 +58,7 @@ from linkeemem.memory_port import (
 from linkeemem.paths import SHARED_AGENT, prepare_environment, product_root, shared_profile
 
 from linkeemem.request_trace import timed, span
+from linkeemem.gateway import Gateway
 
 INSTRUCTIONS = (
     "LinkeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
@@ -510,8 +514,16 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "term_lookup": {
         "name": "term_lookup",
-        "description": "从文本识别当前库和项目的专有名词、别名与释义。",
-        "inputSchema": {**_OBJECT, "properties": {"text": {"type": "string", "maxLength": 4000}}, "required": ["text"]},
+        "description": "传 text 识别专有名词、别名与释义，或传 list=true 只列出当前库和项目的术语及别名。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "text": {"type": "string", "minLength": 1, "maxLength": 4000},
+                "list": {"type": "boolean", "const": True},
+                "project": {"type": "string"},
+            },
+            "oneOf": [{"required": ["text"]}, {"required": ["list"]}],
+        },
     },
     "shortcut_list": {
         "name": "shortcut_list",
@@ -560,6 +572,127 @@ for _tool in TOOLS.values():
     _tool["inputSchema"]["properties"].update(_LIBRARY)
 
 
+_TEAM_READS = frozenset({"memory_recall", "memory_brief", "records_search"})
+_PROJECT_WRITES = frozenset({
+    "memory_save", "memory_save_batch", "memory_import_conversation", "evolution_ingest", "evolution_run",
+    "records_ingest", "session_checkpoint", "memory_share",
+})
+_TEAM_TIMEOUT = 2.0
+
+
+def _team_tool(tool: dict[str, Any], teams: list[str]) -> dict[str, Any]:
+    """动态补上该令牌能使用的团队列表，不能修改共享的 MCP schema。"""
+    schema = tool["inputSchema"]
+    selector: dict[str, Any] = {"type": "string", "enum": teams, "description": "指定一个团队，默认使用令牌的默认团队。"}
+    if tool["name"] in _TEAM_READS:
+        selector = {
+            "description": "一个或一组团队 ID，省略或 * 将查询所有可读团队。",
+            "oneOf": [{"type": "string", "enum": [*teams, "*"]},
+                      {"type": "array", "items": {"type": "string", "enum": teams}, "minItems": 1}],
+        }
+    elif tool["name"] in _PROJECT_WRITES:
+        selector["description"] = "指定一个写入团队，省略时优先使用项目所属团队，再用令牌的默认团队。"
+    return {**tool, "inputSchema": {**schema, "properties": {**schema.get("properties", {}), "team": selector}}}
+
+
+def _team_targets(auth: AuthContext, name: str, arguments: dict[str, Any]) -> list[AuthContext]:
+    contexts = {ctx.workspace: ctx for ctx in contexts_for(auth) if ctx.allows(name)}
+    requested = arguments.get("team")
+    if name in _TEAM_READS:
+        if "team" not in arguments or requested == "*":
+            names = list(contexts)
+        else:
+            names = requested if isinstance(requested, list) else [requested]
+    else:
+        if "team" not in arguments:
+            requested = auth.workspace
+            store = current_access.get()
+            if name in _PROJECT_WRITES and store is not None:
+                project = resolve_project(arguments, auth, current_request_headers.get())
+                if project:
+                    matches = [team for team in auth.workspaces if project in store.projects(team)]
+                    if len(matches) > 1:
+                        raise ValueError("当前项目属于多个团队，请显式指定 team")
+                    if matches:
+                        requested = matches[0]
+        names = [requested]
+    if not contexts:
+        raise PermissionError(f"无权调用 {name}")
+    if not names or any(not isinstance(x, str) or x not in contexts for x in names):
+        label = "可写团队" if name in _PROJECT_WRITES else "可用团队"
+        raise PermissionError(f"team 不在授权范围，{label}为 {', '.join(contexts)}")
+    return [contexts[key] for key in dict.fromkeys(names)]
+
+
+def _team_rank(groups: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    # 不同库中的 id 互不相关。每条记忆只出现在一张榜里，RRF 同分保留团队顺序。
+    ranked = [(1 / (60 + rank), {**item, "team": team}) for team, items in groups.items()
+              for rank, item in enumerate(items, 1)]
+    return [item for _, item in sorted(ranked, key=lambda pair: -pair[0])]
+
+
+def _merge_teams(
+    name: str, arguments: dict[str, Any], profile: str, results: dict[str, dict[str, Any]], notes: list[str],
+) -> dict[str, Any]:
+    pages = list(results.values())
+    for team, page in results.items():
+        if page.get("note"):
+            notes.append(f"{team}：{page['note']}")
+    note = "；".join(notes)
+    first = pages[0] if pages else {}
+    hits = _team_rank({team: page["results"] for team, page in results.items()})
+    if name == "memory_brief":
+        limit = _count(arguments, "limit", 20, MAX_BRIEF_ITEMS)[0]
+    else:
+        limit = _top_k(arguments, 8 if name == "memory_recall" else 20)[0]
+    more = len(hits) > limit or any(page.get("hasMore") for page in pages)
+    hits = hits[:limit]
+    if name == "memory_brief":
+        answer = _brief_answer(profile, hits, more, limit, first.get("kinds", list(BRIEF_KINDS)), note)
+        if "sections" in arguments:
+            answer["sections"] = {}
+            for key in first.get("sections", {}):
+                blocks = {team: page["sections"][key] for team, page in results.items()}
+                rows = _team_rank({team: block["items"] for team, block in blocks.items()})
+                truncated = len(rows) > limit or any(block["truncated"] for block in blocks.values())
+                answer["sections"][key] = _brief_block(rows[:limit], _section_budget(arguments, key), truncated)
+    elif name == "records_search":
+        answer = {"results": hits, "hasMore": more}
+        if note:
+            answer["note"] = note
+        if any("events" in page for page in pages):
+            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:limit]
+    else:
+        answer = _recall_answer(profile, hits, more, limit, note)
+        if "currentDevice" in first:
+            answer["currentDevice"] = first["currentDevice"]
+    return answer
+
+
+def _section_budget(arguments: dict[str, Any], key: str) -> int:
+    default = 600 if key == "session" else 800
+    budget = arguments.get("budget")
+    value = budget.get(key) if isinstance(budget, dict) else None
+    return min(4000, max(0, value)) if type(value) is int else default
+
+
+def _brief_block(rows: list[dict[str, Any]], size: int, truncated: bool) -> dict[str, Any]:
+    items = []
+    used = 0
+    for item in rows:
+        if used >= size:
+            truncated = True
+            break
+        text = item["content"]
+        cap = min(BRIEF_ITEM_CHARS, size - used)
+        if len(text) > cap:
+            item = {**item, "content": text[:cap - 1] + "…", "truncated": True}
+            truncated = True
+        items.append(item)
+        used += len(item["content"])
+    return {"items": items, "chars": used, "truncated": truncated}
+
+
 class Server:
     def __init__(self, evolution: EvolutionService, memory: SharedMemory, plane: DataPlane, profile: str) -> None:
         self.evolution = evolution
@@ -568,6 +701,12 @@ class Server:
         self.profile = profile
         self.client_name = ""
         self.client_info: dict[str, Any] | None = None
+        self._team_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="linkee-team")
+        self.gateway = Gateway.load()
+
+    def close(self) -> None:
+        self.gateway.close()
+        self._team_pool.shutdown(wait=False, cancel_futures=True)
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         request_id = message.get("id")
@@ -586,8 +725,8 @@ class Server:
                     "protocolVersion": params.get("protocolVersion", "2025-06-18"),
                     "capabilities": {"tools": {}},
                     # 和正式入口一样，报出这个实例的名字和域的身份。
-                    "serverInfo": {"name": identity.server_name(), "version": "0.1.0"},
-                    "instructions": identity.instructions(INSTRUCTIONS),
+                    "serverInfo": {"name": identity.server_name(), "version": __version__},
+                    "instructions": self.gateway.instructions(INSTRUCTIONS),
                 }
             elif method == "ping":
                 result = {}
@@ -620,7 +759,13 @@ class Server:
         auth = current_auth.get()
         # 列出来的和调得动的用同一个判断：scopes 写成 * 也一样，管理员专属和进程级的工具照样不列。
         if auth is not None:
-            tools = [tool for tool in tools if auth.allows(str(tool.get("name") or ""))]
+            contexts = contexts_for(auth)
+            authorized = []
+            for tool in tools:
+                teams = [ctx.workspace for ctx in contexts if ctx.allows(str(tool.get("name") or ""))]
+                if teams:
+                    authorized.append(_team_tool(tool, teams) if len(contexts) > 1 else tool)
+            tools = authorized
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
         if tool_profile() == "compact":
@@ -628,9 +773,14 @@ class Server:
                 {**tool, "description": COMPACT_TOOLS[str(tool.get("name") or "")]}
                 for tool in tools if str(tool.get("name") or "") in COMPACT_TOOLS
             ]
-        return tools
+        return self.gateway.tools(tools)
 
     def call_tool(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
+        if self.gateway.enabled and current_auth.get() is None:
+            return self.gateway.dispatch(name, arguments, caller, self._call_tool_local)
+        return self._call_tool_local(name, arguments, caller)
+
+    def _call_tool_local(self, name: str, arguments: dict[str, Any], caller: str = "agent") -> dict[str, Any]:
         from linkeemem.request_trace import request, span
 
         auth = current_auth.get()
@@ -638,6 +788,17 @@ class Server:
         with request(name, profile, caller, person=auth.person if auth else "") as trace:
             if auth is None and isinstance(arguments, dict):
                 profile = _library_name(arguments.get("profile")) or self.profile
+            target = auth
+            if auth is not None and isinstance(arguments, dict) and (len(auth.workspaces) > 1 or "team" in arguments):
+                targets = _team_targets(auth, name, arguments)
+                arguments = {k: v for k, v in arguments.items() if k != "team"}
+                profile = targets[0].workspace if len(targets) == 1 else auth.workspace
+                if trace is not None:
+                    trace.profile = profile
+                if name in _TEAM_READS and len(auth.workspaces) > 1:
+                    with span(name, "tool"):
+                        return self._team_read(name, arguments, caller, profile, targets)
+                target = targets[0]
             if trace is not None:
                 trace.profile = profile
             if name in {"memory_save", "memory_save_batch", "memory_import_conversation", "memory_forget",
@@ -652,7 +813,35 @@ class Server:
                 if error:
                     raise ValueError(error)
             with span(name, "tool"):
+                if target is not auth:
+                    return self._as_team(target, name, arguments, caller)
                 return self._call(name, arguments, caller)
+
+    def _as_team(self, target: AuthContext, name: str, arguments: dict[str, Any], caller: str) -> dict[str, Any]:
+        token = current_auth.set(target)
+        try:
+            return self._call(name, arguments, caller)
+        finally:
+            current_auth.reset(token)
+
+    def _team_read(
+        self, name: str, arguments: dict[str, Any], caller: str, profile: str, targets: list[AuthContext],
+    ) -> dict[str, Any]:
+        # 每次提交都要单独复制上下文，保留可见范围、客户端和请求追踪。超时不等慢任务退出。
+        futures = {ctx.workspace: self._team_pool.submit(
+            contextvars.copy_context().run, self._as_team, ctx, name, dict(arguments), caller,
+        ) for ctx in targets}
+        done, pending = wait(futures.values(), timeout=_TEAM_TIMEOUT)
+        for task in pending:
+            task.cancel()
+        results = {}
+        notes = []
+        for team, task in futures.items():
+            if task not in done or isinstance(task.exception(), TimeoutError):
+                notes.append(f"{team} 查询超时，已跳过")
+            else:
+                results[team] = task.result()
+        return _merge_teams(name, arguments, profile, results, notes)
 
     def _call(self, name: str, arguments: Any, caller: str | None = None) -> dict[str, Any]:
         with span("request.prepare"):
@@ -780,28 +969,14 @@ class Server:
                 continue
             size = budget.get(key, defaults[key])
             if type(size) is not int or not 0 <= size <= 4000:
-                size = min(4000, max(0, size)) if type(size) is int else defaults[key]
+                size = _section_budget(arguments, key)
                 notes.append(f"budget.{key} 需要 0 至 4000 的整数，已使用 {size}")
             if key == "session":
                 blocks[key] = {"items": [], "chars": 0, "truncated": False}
                 continue
             kinds = ["decision", "workflow", "fact"] if key == "team" else ["preference", "decision"]
             page = self.brief(limit=limit, kinds=kinds, origins=origins, section=key)
-            items = []
-            used = 0
-            truncated = page.has_more
-            for item in page.hits:
-                if used >= size:
-                    truncated = True
-                    break
-                text = item["content"]
-                cap = min(BRIEF_ITEM_CHARS, size - used)
-                if len(text) > cap:
-                    item = {**item, "content": text[:cap - 1] + "…", "truncated": True}
-                    truncated = True
-                items.append(item)
-                used += len(item["content"])
-            blocks[key] = {"items": items, "chars": used, "truncated": truncated}
+            blocks[key] = _brief_block(page.hits, size, page.has_more)
         answer["sections"] = blocks
         if notes:
             answer["note"] = "；".join(notes)
@@ -1207,10 +1382,14 @@ class Server:
                 if acting is not None:
                     current_person.reset(acting)
         if name == "term_lookup":
-            from linkeemem.terms import lookup
+            from linkeemem.terms import list_terms, lookup
 
-            text = str(arguments.get("text") or "")
-            if not text.strip():
+            if "list" in arguments:
+                if arguments["list"] is not True or "text" in arguments:
+                    raise ValueError("请单独提供 list=true 或 text")
+                return {"terms": list_terms(self.memory.profile)}
+            text = arguments.get("text")
+            if not isinstance(text, str) or not text.strip():
                 raise ValueError("请在 term_lookup 的 text 里提供要查找的文本")
             result = {"terms": lookup(self.memory.profile, text[:4000])}
             if len(text) > 4000:
@@ -1521,6 +1700,7 @@ def main() -> None:
             sdk.instructions = f"{sdk.instructions}{server.handshake_brief()}"
         run_stdio(sdk)
     finally:
+        server.close()
         server.evolution.close()
         if console is not None:
             console.close()

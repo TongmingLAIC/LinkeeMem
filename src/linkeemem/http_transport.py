@@ -26,7 +26,7 @@ from linkeemem.server import INSTRUCTIONS, Server
 try:
     ENGINE_VERSION = version("linkeemem")
 except PackageNotFoundError:
-    ENGINE_VERSION = "0.2.0"
+    ENGINE_VERSION = "0.3.0"
 
 MAX_BODY = 8 * 1024 * 1024
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -73,6 +73,10 @@ class HttpTransport:
     def __post_init__(self) -> None:
         self.console_dir = Path(self.console_dir)
         if self.gate is not None:
+            if self.server.gateway.enabled:
+                from linkeemem.gateway import Gateway
+                self.server.gateway.close()
+                self.server.gateway = Gateway.load(team_mode=True)
             self.server.evolution.access_store = self.gate.store
         self._bridge = _ProtocolBridge(self.server) if self.allow_mcp else None
         self.instance = instance_id(self.server.profile, self.gate is not None)
@@ -87,6 +91,9 @@ class HttpTransport:
             return self._json(200, {
                 "ok": True, "instance": self.instance, "version": ENGINE_VERSION,
                 "fusion_version": migrations.FUSION_VERSION, "read_only_libraries": migrations.read_only_libraries(),
+                "gateway": getattr(getattr(self.server, "gateway", None), "health", lambda: {
+                    "enabled": False, "errors": [], "upstreams": {},
+                })(),
             }, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))

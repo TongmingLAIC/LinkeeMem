@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 import tempfile
 import threading
@@ -192,7 +193,39 @@ async def run(url: str = "") -> None:
             print(f"无模型，{mode}，通过 {len(tools)} 个工具")
 
 
+async def gateway_smoke() -> None:
+    # 只给临时令牌设置权限，上游使用回环地址。列表探测失败时仍可返回配置的域。
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_gateway import protect
+
+    with tempfile.TemporaryDirectory() as directory, anyio.fail_after(60):
+        root = Path(directory)
+        token = root / "demo.token"
+        token.write_text("fixture-gateway-token-only", encoding="ascii")
+        protect(token)
+        config = root / "gateway.json"
+        config.write_text(json.dumps({"upstreams": [{
+            "name": "Demo", "url": "http://127.0.0.1:0/mcp", "token_file": token.name,
+            "timeout_seconds": 0.2, "keywords": ["工单"],
+        }]}), encoding="utf-8")
+        env = {**environment(root), "LINKEE_GATEWAY": str(config), "LINKEE_LOCAL_CONSOLE": "0"}
+        params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "scripts/run_mcp.py")],
+                                       cwd=root, env=env)
+        async with Client(params, client_info=Implementation(name="Smoke", version="1")) as client:
+            smoke = Smoke(client, root)
+            definitions = {tool.name for tool in (await client.list_tools()).tools}
+            check({"domains_list", "domain_bind"} <= definitions, "网关工具缺失")
+            domains = (await smoke.call("domains_list"))["domains"]
+            check([item["name"] for item in domains] == ["personal", "Demo"], "域名清单错误")
+            check((await smoke.call("domain_bind", domain="Demo"))["binding"]["domain"] == "Demo", "绑定失败")
+            check((await smoke.call("domain_bind", domain="personal"))["binding"]["domain"] == "personal", "解绑失败")
+            result = await smoke.call("memory_recall", query="含工单关键词的本地查询")
+            check(result["domain"] == "personal", "默认查询未留在本机")
+        print("网关 stdio 通过域列表、绑定、解绑和本地查询")
+
+
 if __name__ == "__main__":
     anyio.run(run)
     with local_embeddings() as url:
         anyio.run(run, url)
+    anyio.run(gateway_smoke)

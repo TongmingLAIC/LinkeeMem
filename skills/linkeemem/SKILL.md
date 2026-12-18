@@ -7,6 +7,15 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 
+### 本机记忆网关
+
+个人实例可选配置 `LINKEE_GATEWAY` 指向 `gateway.json`。启用后工具标签显示“【记忆网关】”，先调 `domains_list` 查看上游，再在工作会话开始时用 `domain_bind` 绑定域、团队和项目。调用返回里的 `binding` 表示本次会话绑定状态。
+
+- 在默认 personal 模式下，未绑定时所有查询只访问个人库。请先绑定工作域或显式指定 `domain` 再查询企业资料。
+- 写入时显式指定 `domain` 或使用已绑定的工作域。关键词只能提示归属，出现 `needsDomain` 时先询问用户，再带 `domain` 重试或调用 `domain_bind`。
+- 没有绑定且内容未命中已配置的工作域关键词时，写入留在个人库。不要把个人内容复制到工作域。
+- 网关只在个人模式启用。上游令牌放在 `token_file`，POSIX 权限设为 `0600`；不要写入 `gateway.json` 或对话。
+
 ## 选择连接
 
 | 内容 | MCP 连接 | 库与身份 |

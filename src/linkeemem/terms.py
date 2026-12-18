@@ -67,6 +67,11 @@ def matches(text: str, words: tuple | list) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def list_terms(profile: str) -> list[dict[str, Any]]:
+    """网关路由仅需当前库和项目的名称与别名，省略释义等其余字段。"""
+    return [{"term": row["term"], "aliases": list(row["aliases"])} for row in vocabulary(_path(profile))]
+
+
 def lookup(profile: str, text: str) -> list[dict[str, Any]]:
     found = matches(text, vocabulary(_path(profile)))
     return [{k: list(row[k]) if k == "aliases" else row[k] for k in _FIELDS} for row in found]

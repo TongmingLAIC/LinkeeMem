@@ -27,7 +27,9 @@ HIT = set("id content score kind scope agent person layer origin sessionKey crea
 @contextmanager
 def legacy_app(fixture: Path) -> Iterator[tuple[Server, Path]]:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        data = shutil.copytree(fixture / "data", Path(tmp) / "data")
+        data = shutil.copytree(FIXTURE / "data", Path(tmp) / "data")
+        if fixture != FIXTURE:
+            shutil.copytree(fixture / "data", data, dirs_exist_ok=True)
         with patch.dict(os.environ, environment(data), clear=True), \
                 patch.dict(DataSettings.model_config, env_file=None):
             app = build_app()

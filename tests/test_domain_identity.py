@@ -12,7 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from linkeemem import identity
+from linkeemem import __version__, identity
 from linkeemem.auth import generate_keypair, load_gate, sign_rs256
 from linkeemem.http_transport import HttpTransport
 from test_http import TOKEN, decode, initialize, post
@@ -104,7 +104,7 @@ class McpIdentityTests(unittest.TestCase):
         with settings():
             transport = HttpTransport(self.server(), TOKEN, set())
             opened, session = self.open(transport)
-            self.assertEqual(opened["serverInfo"], {"name": "linkeemem", "version": "0.1.0"})
+            self.assertEqual(opened["serverInfo"], {"name": "linkeemem", "version": __version__})
             self.check(opened, decode(post(transport, rpc(2, "tools/list"), session=session))["result"]["tools"], "个人域")
             saved = decode(post(transport, rpc(3, "tools/call", {"name": "memory_save", "arguments": {"content": "周会在周一"}}), session=session))["result"][
                 "structuredContent"

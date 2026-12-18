@@ -53,6 +53,27 @@ class TermTests(unittest.TestCase):
         self.request("/import", {"rows": [{"term": "应撤销"}, {}]}, status=400)
         self.assertEqual(len(self.request()["items"]), 1)
 
+    def test_gateway_list_is_scoped_and_excludes_definitions(self):
+        from jsonschema import Draft202012Validator
+        from linkeemem.server import TOOLS
+
+        self.request(data={**WORD, "definition": "内部释义"})
+        self.request(data={"term": "望舒", "project": "alpha", "aliases": ["WS"]})
+        self.request(data={"term": "青松", "project": "beta"})
+        expected = {"term": WORD["term"], "aliases": WORD["aliases"]}
+        self.assertEqual(self.server.call_tool("term_lookup", {"list": True})["terms"], [expected])
+        args = {"list": True, "project": "alpha"}
+        schema = Draft202012Validator(TOOLS["term_lookup"]["inputSchema"])
+        schema.validate(args)
+        schema.validate({"text": "WMS"})
+        self.assertCountEqual(self.server.call_tool("term_lookup", args)["terms"],
+                              [expected, {"term": "望舒", "aliases": ["WS"]}])
+        for args in ({}, {"list": False}, {"list": 1}, {"text": "WMS", "list": True}, {"text": 1}):
+            with self.subTest(args=args):
+                self.assertFalse(schema.is_valid(args))
+                with self.assertRaises(ValueError):
+                    self.server.call_tool("term_lookup", args)
+
     def test_packs_are_explicit_and_repeatable(self):
         self.assertFalse(self.request()["items"])
         for pack in PACKS:

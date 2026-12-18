@@ -18,6 +18,7 @@ from starlette.routing import Route
 
 from linkeemem.auth import current_access, current_auth
 from linkeemem.device import current_client_info, current_request_headers, current_stdio_auto_device
+from linkeemem.gateway.binding import current_roots
 
 SESSION_HEADER = "mcp-session-id"
 # 握手名最多记这么多条；超过后最久没用的先丢。
@@ -88,6 +89,7 @@ def create_server(
     call_tool: Callable[[str, dict[str, Any], str], dict[str, Any]],
     *,
     handshakes: HandshakeRegistry | None = None,
+    gateway: Any = None,
 ) -> Server:
     # 不同团队的召回可以并行；SQLite WAL 和每个工具自己开的操作会话负责串写。
     # 以前容量为 1 时，一次经验生成在等模型，其他团队的召回也会卡住。
@@ -121,15 +123,31 @@ def create_server(
                     break
         caller = header_agent or caller or "agent"
 
+        roots: tuple[str, ...] = ()
+        client_params = ctx.session.client_params
+        capabilities = getattr(client_params, "capabilities", None)
+        if (gateway is not None and gateway.enabled and getattr(capabilities, "roots", None)
+                and ctx.session.can_send_request):
+            try:
+                listed = await ctx.session.send_request(
+                    types.ListRootsRequest(), types.ListRootsResult, request_read_timeout_seconds=0.5,
+                )
+                roots = tuple(str(root.uri) for root in listed.roots if getattr(root, "uri", ""))
+            except Exception:
+                # roots/list 是可选能力，客户端未实现时继续使用环境变量和请求头。
+                roots = ()
+
         def run() -> dict[str, Any]:
             auth_token = current_auth.set(auth)
             access_token = current_access.set(access)
             remote_token = _mark_remote(remote)
             headers_token = current_request_headers.set(headers)
             info_token = current_client_info.set(client_info_dict)
+            roots_token = current_roots.set(roots)
             try:
                 return call_tool(params.name, params.arguments or {}, caller)
             finally:
+                current_roots.reset(roots_token)
                 current_client_info.reset(info_token)
                 current_request_headers.reset(headers_token)
                 _reset_remote(remote_token)
@@ -191,15 +209,26 @@ def create_mcp_server(server: Any, *, instructions: str, handshakes: HandshakeRe
     工具名不动，客户端给工具加的前缀也就不变；变的是模型看得到的三处：握手说明、每个工具的描述、
     每个工具的返回。同时接入个人域和企业域的智能体靠它们分辨哪一套工具通向哪一份记忆。
     """
-    from linkeemem import identity
+    from linkeemem import __version__, identity
 
+    active_gateway = getattr(server, "gateway", None)
+    gateway_enabled = bool(active_gateway and active_gateway.enabled)
+    shown_instructions = active_gateway.instructions(instructions) if active_gateway else identity.instructions(instructions)
+    list_tools = server.tool_definitions if gateway_enabled else lambda: identity.tagged_tools(server.tool_definitions())
+    if gateway_enabled:
+        call_tool = lambda name, arguments, caller="agent": server.call_tool(name, arguments, caller)
+    else:
+        call_tool = lambda name, arguments, caller="agent": identity.tagged_result(
+            server.call_tool(name, arguments, caller),
+        )
     return create_server(
         identity.server_name(),
-        "0.1.0",
-        identity.instructions(instructions),
-        lambda: identity.tagged_tools(server.tool_definitions()),
-        lambda name, arguments, caller="agent": identity.tagged_result(server.call_tool(name, arguments, caller)),
+        __version__,
+        shown_instructions,
+        list_tools,
+        call_tool,
         handshakes=handshakes,
+        gateway=active_gateway,
     )
 
 

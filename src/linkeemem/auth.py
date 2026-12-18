@@ -10,7 +10,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,7 @@ ADMIN_MANAGEMENT_TOOLS = frozenset(
 )
 OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
 CLOCK_SKEW = 30
+MAX_WORKSPACES = 20
 
 MEMBER_SCOPES = frozenset(
     {
@@ -155,6 +156,15 @@ class AuthContext:
     device: Any = None
     proj: str = ""
     proj_any: bool = False
+    workspaces: tuple[str, ...] = ()
+    roles: dict[str, str] = field(default_factory=dict, hash=False)
+    # 跨团队令牌的显式 scopes 只能收窄各团队的角色权限。
+    scope_limit: frozenset[str] | None = field(default=None, repr=False)
+    device_layer_defaulted: bool = field(default=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.workspaces:
+            object.__setattr__(self, "workspaces", (self.workspace,))
 
     def allows(self, tool: str) -> bool:
         # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
@@ -170,6 +180,30 @@ class AuthContext:
         if self.role == "ingestor":
             return mode == "write"
         return mode in {"read", "write"}
+
+
+def _team_scopes(role: str, limit: frozenset[str] | None) -> frozenset[str]:
+    if limit is None:
+        return ROLE_SCOPES[role]
+    projects = frozenset(x for x in limit if x.startswith(("proj:", "project:")))
+    allowed = ROLE_SCOPES[role] if "*" in limit else ROLE_SCOPES[role] & limit
+    return allowed | projects
+
+
+def contexts_for(auth: AuthContext) -> list[AuthContext]:
+    """按签发顺序拆分，角色与权限仅在各自的库中生效。"""
+    if len(auth.workspaces) == 1:
+        return [auth]
+    contexts = []
+    for workspace in auth.workspaces:
+        role = auth.roles.get(workspace, auth.role)
+        device = auth.device
+        if device is not None and auth.device_layer_defaulted:
+            device = replace(device, layer="team" if role == "team_bot" else "member")
+        contexts.append(replace(auth, workspace=workspace, workspaces=(workspace,), role=role,
+                                roles={workspace: role}, scopes=_team_scopes(role, auth.scope_limit),
+                                device=device))
+    return contexts
 
 
 @dataclass(frozen=True)
@@ -405,8 +439,25 @@ class AccessGate:
         role = str(claims.get("role") or "member").strip()
         if role not in ROLES:
             raise AuthError("令牌角色不正确")
+        teams = claims.get("wss", [workspace])
+        if (not isinstance(teams, list) or not 1 <= len(teams) <= MAX_WORKSPACES or workspace not in teams
+                or not all(isinstance(x, str) and _profile_name(x) for x in teams)
+                or len(set(teams)) != len(teams)):
+            raise AuthError("令牌 wss 需包含默认团队 ws，且最多 20 个不重复的合法团队名")
+        roles = claims.get("roles", {})
+        if not isinstance(roles, dict) or any(
+            team not in teams or not isinstance(value, str) or value not in ROLES
+            for team, value in roles.items()
+        ):
+            raise AuthError("令牌 roles 的团队或角色不正确")
+        roles = {team: roles.get(team, role) for team in teams}
+        role = roles[workspace]
         client = str(claims.get("client") or person).strip()[:80] or person
         scopes = _scopes(claims.get("scopes"), role)
+        limit = None
+        if len(teams) > 1 and claims.get("scopes") is not None:
+            limit = scopes
+            scopes = _team_scopes(role, limit)
         device = None
         raw_device = claims.get("device")
         if isinstance(raw_device, dict):
@@ -420,7 +471,9 @@ class AccessGate:
         if not isinstance(proj, str) or (proj and not PROJECT_RE.fullmatch(proj)):
             raise AuthError("令牌 proj 需要合法项目名")
         return AuthContext(workspace, person, role, client, scopes, jti, device=device,
-                           proj=proj, proj_any=claims.get("proj_any") is True)
+                           proj=proj, proj_any=claims.get("proj_any") is True,
+                           workspaces=tuple(teams), roles=roles, scope_limit=limit,
+                           device_layer_defaulted=isinstance(raw_device, dict) and not raw_device.get("layer"))
 
     def admin_ok(self, header: str) -> bool:
         scheme, _, rest = header.strip().partition(" ")

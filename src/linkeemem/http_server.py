@@ -203,7 +203,12 @@ def main() -> None:
         raise SystemExit(1) from exc
     if gate is not None:
         os.environ["LINKEE_AUTH_MODE"] = "jwt"
-    serve(HttpTransport(build_app(), token, origins, gate=gate), host, port)
+    app = build_app()
+    try:
+        serve(HttpTransport(app, token, origins, gate=gate), host, port)
+    finally:
+        app.close()
+        app.evolution.close()
 
 
 if __name__ == "__main__":

@@ -208,6 +208,28 @@ uv run --locked python scripts/run_http.py
 
 同一个智能体可以同时接入几个 LinkeeMem 实例，比如一个个人域、一个企业域。它们各管一份互不相通的记忆，工具名相同。每个实例会把自己的域写进模型看得到的三处：握手说明（这个域叫什么、存放什么）、每个工具描述开头的标签（例如“【个人域】”）、每个工具返回里的 `domain` 字段。智能体靠这些分辨哪一套工具通向哪一份记忆。
 
+如果不想让智能体直接持有多个 MCP 连接，可把本机个人实例配置为记忆网关。默认配置文件是 `data/gateway.json`，也可用 `LINKEE_GATEWAY` 指定。网关示例：
+
+```json
+{
+  "upstreams": [{
+    "name": "企业A",
+    "url": "https://mem.example.com/mcp",
+    "token_file": "gateway/enterprise-a.token",
+    "keywords": ["项目名", "客户"]
+  }],
+  "bindings": [{
+    "path": "D:/work/project/**",
+    "domain": "企业A",
+    "team": "研发一组",
+    "project": "项目名"
+  }],
+  "default_query": "personal"
+}
+```
+
+服务把 `token_file` 按配置文件所在的数据目录读取。POSIX 系统要求文件权限为 `0600`；Windows 要求只有当前用户可访问。工作会话开始时调用 `domains_list` 查看上游，再用 `domain_bind` 绑定域、团队和项目。默认 personal 模式下，未绑定会话的查询只访问个人库。查询企业资料前绑定工作域或显式传入 domain。未绑定的写入命中工作域关键词时会返回 `needsDomain`，须先问用户。网关只在个人模式启用，团队模式会忽略此配置并在 `/health` 报告。
+
 | 设置 | 默认值 | 写在哪里 |
 | --- | --- | --- |
 | `LINKEE_DOMAIN_NAME` | 不配团队公钥时是“个人域”，配了是“企业域” | 标签和 `domain` 字段 |
