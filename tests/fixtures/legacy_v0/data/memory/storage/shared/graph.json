@@ -1,0 +1,292 @@
+{
+  "nodes": [
+    {
+      "id": "设备0",
+      "label": "设备0",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "北区",
+      "label": "北区",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备1",
+      "label": "设备1",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备2",
+      "label": "设备2",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备3",
+      "label": "设备3",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备4",
+      "label": "设备4",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备5",
+      "label": "设备5",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备6",
+      "label": "设备6",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备7",
+      "label": "设备7",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备8",
+      "label": "设备8",
+      "type": "entity",
+      "props": {}
+    },
+    {
+      "id": "设备9",
+      "label": "设备9",
+      "type": "entity",
+      "props": {}
+    }
+  ],
+  "edges": [
+    {
+      "src": "设备0",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:5046b916ea3de8429c9e7efe97397c233d924c4d7efd7ab6bf5f6879ffe0a897",
+            "source_version": "sha256:b5dcee87aa10e5712f750697e978fa2d147dffcfed6a1e196f1da47d111d58b3",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/b5dcee87aa10e5712f750697e978fa2d147dffcfed6a1e196f1da47d111d58b3.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备1",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:97a5957dbc7e5c8ab6ad5b9f54e61999cea55e7a7377c76e8069dd0e2dc408de",
+            "source_version": "sha256:085ad467d4ce347aa298d633555e51f7334756cf09aae63174e4ad5b9c0619a4",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/085ad467d4ce347aa298d633555e51f7334756cf09aae63174e4ad5b9c0619a4.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备2",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:ba4af5b8c7dae2d22ed259b690b9343dbc814b39b0ac4ad0a6d9ce77a6da0a32",
+            "source_version": "sha256:4dfe30d7da9b9dcafc7a319fc723c45b716e1944e782f44da7eecd637db3770b",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/4dfe30d7da9b9dcafc7a319fc723c45b716e1944e782f44da7eecd637db3770b.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备3",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:9339031d53ee8f0c6ef4d1f8872932786976e6d3653d4e4935deb17e410675eb",
+            "source_version": "sha256:8608f4595eb370cdb40ab45ffc14243fedf4190ecca5c110823dd40d443ef358",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/8608f4595eb370cdb40ab45ffc14243fedf4190ecca5c110823dd40d443ef358.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备4",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:0dd36d3c4955b810e87fbad53245ed8f11c8e95feb72b7263d9eb974c028a48f",
+            "source_version": "sha256:7932658f185e2660946f998f3c38d2a59238d979bc31e4e6e1372656535ec1b9",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/7932658f185e2660946f998f3c38d2a59238d979bc31e4e6e1372656535ec1b9.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备5",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:8a952b73530672f971f893f7208cd2b25e4a0cb344bae5b5c60ae1b8d4a1b9ae",
+            "source_version": "sha256:62d19cf5b26a5bc3274f6016d8723299493e34f79b0c29d831c8a2973a66127b",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/62d19cf5b26a5bc3274f6016d8723299493e34f79b0c29d831c8a2973a66127b.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备6",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:f7ebfe26f593f2dbb9cc25e4076bd92df3112c71dd3fc9e63ec7a68f5b6a0978",
+            "source_version": "sha256:ec2d5c261c3b22427efb5c476b5bdc501e60a643fe6b7ea7253fa32767659ae9",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/ec2d5c261c3b22427efb5c476b5bdc501e60a643fe6b7ea7253fa32767659ae9.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备7",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:1034e73767173988533d19c0fb42d52b810ea16f84d919a52dae4ebbc1d69ab2",
+            "source_version": "sha256:687ac8f0569b511b0c2107f886e1ac45a4f5dfd0aaa54c16eed7accc0ed7ed9b",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/687ac8f0569b511b0c2107f886e1ac45a4f5dfd0aaa54c16eed7accc0ed7ed9b.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备8",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:6884b14fcad24ed5a5eaa6a983554091ddeade7e59265cf8b12f581f92c156d3",
+            "source_version": "sha256:2b8ac8ccdb39a44ee7dc7158c5f14f3d63b79ccd9a33f7dd9e333903c2a32acd",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/2b8ac8ccdb39a44ee7dc7158c5f14f3d63b79ccd9a33f7dd9e333903c2a32acd.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    },
+    {
+      "src": "设备9",
+      "dst": "北区",
+      "key": "位于\u001fruntime",
+      "rel": "位于",
+      "w": 1.0,
+      "props": {
+        "source": null,
+        "evidence": [
+          {
+            "source_id": "assertion:750833ace22de9970329b075eec1bd32f45f44b995dc84578ffd3e59732e601f",
+            "source_version": "sha256:faa2585b11011f51956f7f7895d3b418ab25297dcd75055ea751cbf0b73a334e",
+            "locator": {
+              "uri": "memory/data/profiles/shared/triplets/evidence/faa2585b11011f51956f7f7895d3b418ab25297dcd75055ea751cbf0b73a334e.json",
+              "provided_source": null
+            },
+            "method": "explicit",
+            "pipeline_version": "explicit-v1"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "embedding_provider": "openai_compatible",
+  "embedding_model": "fixture",
+  "dimension": 3,
+  "chunk_size": 512,
+  "chunk_overlap": 64,
+  "corpus_hash": "a7868f556ba37f31bfab75269a8f4032b5bff1b7fe98170b93bdfee6975dd5b5",
+  "fingerprint": "441ab23d83d107fe6052ec168df9656a6daac2ed72a754e014d5e2a12179e6fd"
+}
