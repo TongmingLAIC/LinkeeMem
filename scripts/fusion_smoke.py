@@ -1,0 +1,192 @@
+"""在两个隔离目录中通过 MCP stdio 冒烟，分别验证纯关键词与本地假向量。"""
+from __future__ import annotations
+
+import hashlib
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Iterator
+
+import anyio
+from mcp import Client, Implementation, StdioServerParameters
+
+from make_legacy_fixture import ROOT, environment
+from test_mcp_regressions import EmbeddingsHandler
+
+
+@contextmanager
+def local_embeddings() -> Iterator[str]:
+    requested = threading.Event()
+
+    class Handler(EmbeddingsHandler):
+        def do_POST(self) -> None:
+            super().do_POST()
+            if self.path == "/v1/embeddings":
+                requested.set()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1"
+        finally:
+            server.shutdown()
+            thread.join()
+        check(requested.is_set(), "假向量服务没有收到请求")
+
+
+def check(condition: bool, detail: str) -> None:
+    if not condition:
+        raise AssertionError(detail)
+
+
+class Smoke:
+    def __init__(self, client: Client, root: Path) -> None:
+        self.client = client
+        self.root = root
+        self.used: set[str] = set()
+
+    async def call(self, tool: str, **args: Any) -> dict[str, Any]:
+        result = await self.client.call_tool(tool, args)
+        if result.is_error or not isinstance(result.structured_content, dict):
+            raise AssertionError(f"{tool}: {result.content}")
+        body = result.structured_content
+        for receipt in body.get("results", []):
+            if isinstance(receipt, dict) and receipt.get("status") == "failed":
+                raise AssertionError(f"{tool}: {receipt}")
+        self.used.add(tool)
+        return body
+
+    async def product(self) -> None:
+        call = self.call
+        saved = await call("memory_save", content="海星发布定在周三", kind="decision", person="tester")
+        await call("memory_save_batch", items=[{"content": "青松仓库已签收"}])
+        messages = [{"role": "user", "content": "请统计三份报告的页数"}]
+        await call("memory_import_conversation", messages=messages, sessionKey="demo")
+        check((await call("memory_get", id=saved["id"]))["found"], "写入后无法读取")
+        page = await call("memory_recall", query="海星发布")
+        check(saved["id"] in {r["id"] for r in page["results"]}, "召回缺少刚写入的决定")
+        await call("memory_brief")
+        await call("device_list")
+        summary = await call("memory_rollup", query="海星发布")
+        check(summary.get("needsModel") and summary.get("prompt"), "团队汇总未交回宿主")
+        await call("memory_rollup_commit", output={"items": []})
+        await call("memory_forget", id=saved["id"])
+        check(not (await call("evolution_status"))["llmConfigured"], "冒烟环境误启用了模型")
+        await call("dream_status")
+        await call("dream_configure", accumulateRounds=1)
+        for tool in ("evolution_ingest", "evolution_run"):
+            outcome = await call(tool, messages=messages, sessionKey=tool)
+            check(outcome.get("needsModel") and outcome.get("step") == "summary" and outcome.get("prompt"),
+                  f"{tool} 未交回摘要提示词")
+        skipped = await call("evolution_continue", sessionKey="evolution_run", output={"summary": ""})
+        check(skipped.get("outcome") == "skip", "空摘要应跳过生成")
+        shortcut = await call("shortcut_create", description="核对周报")
+        await call("shortcut_update", id=shortcut["id"], description="复核周报")
+        check((await call("shortcut_list"))["total"] == 1, "常用语条数出错")
+        await call("shortcut_delete", id=shortcut["id"])
+
+    async def data(self) -> None:
+        folder = self.root / "memory/data/profiles/shared/uploads"
+        docs = folder / "docs"
+        docs.mkdir(parents=True, exist_ok=True)
+        note = docs / "launch.md"
+        note.write_text("launch checklist", encoding="utf-8")
+        csv = folder / "inventory.csv"
+        csv.write_text("name,count\nrelay,42\n", encoding="utf-8")
+        operation = await self.call("operation_begin", mode="write", pin_workspace=False)
+        op = operation["operation_id"]
+
+        async def call(tool: str, **args: Any) -> dict[str, Any]:
+            return await self.call(tool, operation_id=op, **args)
+
+        try:
+            await call("kb_add_text", text="release sentinel", source="policy.md")
+            await call("kb_add_file", path=str(note), copy_to_profile=False)
+            await call("kb_add_path", path=str(docs), copy_to_profile=False)
+            await call("kb_list_documents")
+            check((await call("kb_count"))["chunks"] >= 2, "知识库文档不足")
+            hits = await call("kb_search", query="sentinel")
+            check(any("sentinel" in r["text"] for r in hits["results"]), "文档检索漏掉关键词")
+            await call("raw_file_read", path=str(note))
+            await call("kb_delete_file", path=str(folder.parent / "notes/policy.md"))
+            await call("db_import_records", table="tickets", records=[{"code": "WX001"}])
+            await call("db_list_tables")
+            await call("db_describe_table", table="tickets")
+            rows = await call("db_query_sql", sql="SELECT code FROM tickets")
+            check("WX001" in str(rows), "表格查询缺少已导入的单号")
+            await call("db_import_path", path=str(csv))
+            csv.write_text("name,count\nrelay,43\n", encoding="utf-8")
+            await call("db_update_path", path=str(csv))
+            await call("db_delete_path", path=str(csv))
+
+            triples = [{"subject": "Alice", "relation": "owns", "object": "Launch"}]
+            await call("graph_upsert_triples", triples=triples)
+            await call("graph_schema")
+            await call("graph_search_entities", query="Alice")
+            await call("graph_traverse", start="Alice")
+            check("Launch" in str(await call("graph_neighbors", entity="Alice")), "图谱缺少相邻节点")
+            await call("graph_build_lineage", path=str(docs))
+            version = "sha256:" + hashlib.sha256(note.read_bytes()).hexdigest()
+            await call("graph_replace_source", path=str(note), expected_version=version, triples=triples)
+            await call("graph_forget_source", path=str(note))
+            await call("skill_upsert", name="verify-launch", description="复核发布", body="先核对清单。")
+            await call("skill_list")
+            await call("skill_search", query="verify-launch")
+            await call("skill_get", name="verify-launch")
+
+            await call("workspace_inspect", path=str(docs))
+            build_id = (await call("build_start", path=str(docs)))["build_id"]
+            await call("build_status", build_id=build_id)
+            await call("build_freeze", build_id=build_id)
+            check((await call("build_verify", build_id=build_id))["ok"], "冻结后校验失败")
+            exported = await call("build_export", build_id=build_id, output_path=str(self.root / "export"))
+            check(exported["artifacts_exported"] > 0, "构建导出为空")
+            await call("workspace_retention", mode="all")
+            prepared = await call("workspace_prepare", path=str(docs))
+            # 仅发布图谱快照，显式提交抽取结果。默认的 SQLite、Chroma 不要求外置数据库。
+            source = prepared["sources"][0]
+            graph_sources = [{"uri": source["uri"], "version": source["version"], "triples": triples}]
+            await call("workspace_publish", path=str(docs), surfaces=["graph"], graph_sources=graph_sources)
+            revision = (await call("workspace_prepare", path=str(docs)))["current_revision"]
+            await call("workspace_protect", revision=revision)
+            await call("workspace_migrate")
+            migrated = await call("workspace_prepare", path=str(docs))
+            check(migrated["current_revision"] != revision, "迁移未生成新版本")
+            await call("workspace_history")
+            await call("workspace_rollback", revision=revision)
+            restored = await call("workspace_prepare", path=str(docs))
+            check(restored["current_revision"] == revision, "回滚未恢复原版本")
+            await call("workspace_gc", dry_run=True)
+        finally:
+            await self.call("operation_close", operation_id=op)
+
+
+async def run(url: str = "") -> None:
+    with tempfile.TemporaryDirectory() as directory, anyio.fail_after(150):
+        root = Path(directory)
+        env = environment(root)
+        env.update(LINKEE_LOCAL_CONSOLE="0", NO_PROXY="127.0.0.1,localhost")
+        if url:
+            env.update(LINKEE__EMBEDDING__PROVIDER="openai_compatible", LINKEE__EMBEDDING__API_BASE=url,
+                       LINKEE__EMBEDDING__MODEL="smoke", LINKEE__EMBEDDING__DIMENSION="3",
+                       LINKEE__RETRIEVAL__STRATEGY="simple")
+        params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "scripts/run_mcp.py")],
+                                       cwd=root, env=env)
+        async with Client(params, client_info=Implementation(name="Smoke", version="1")) as client:
+            smoke = Smoke(client, root)
+            tools = {t.name for t in (await client.list_tools()).tools}
+            await smoke.product()
+            await smoke.data()
+            check(smoke.used == tools, f"漏测或未列出 {sorted(tools ^ smoke.used)}")
+            mode = "本地假向量" if url else "无向量"
+            print(f"无模型，{mode}，通过 {len(tools)} 个工具")
+
+
+if __name__ == "__main__":
+    anyio.run(run)
+    with local_embeddings() as url:
+        anyio.run(run, url)
