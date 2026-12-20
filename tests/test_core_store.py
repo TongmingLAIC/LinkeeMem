@@ -39,7 +39,7 @@ class CoreStoreTests(unittest.TestCase):
             db.execute("INSERT INTO memories(id,text,recorded_at) VALUES ('a','合成记忆',?)", (stamp,))
             with self.store.read() as pending:
                 self.assertIsNone(pending)
-        self.assertEqual(self.store.version(), 1)
+        self.assertEqual(self.store.version(), CORE_VERSION)
         with self.store.read() as db:
             self.assertIs(db.row_factory, sqlite3.Row)
             self.assertEqual(dict(db.execute("SELECT * FROM schema_meta")),
@@ -129,7 +129,7 @@ class CoreStoreTests(unittest.TestCase):
                 self._reject()
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute("UPDATE schema_meta SET value=? WHERE key=?",
-                               ("core" if key == "mode" else "1", key))
+                               ("core" if key == "mode" else str(CORE_VERSION), key))
 
     def _reject(self) -> None:
         before = self.path.read_bytes()
@@ -146,7 +146,7 @@ class CoreStoreTests(unittest.TestCase):
         legacy.parent.mkdir()
         for first in (True, False):
             legacy.write_bytes(b"legacy")
-            self.assertEqual(self.store.version(), 0 if first else 1)
+            self.assertEqual(self.store.version(), 0 if first else CORE_VERSION)
             if first:
                 with self.assertRaisesRegex(ValueError, "legacy"):
                     with self.store.read():

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Iterator
@@ -12,7 +13,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
-CORE_VERSION = 1
+CORE_VERSION = 2
 _LOCKS: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
 _GUARD = threading.Lock()
 
@@ -22,10 +23,10 @@ def _write_lock(path: Path) -> threading.Lock:
         return _LOCKS.setdefault(path, threading.Lock())
 
 
-def _create(db: sqlite3.Connection) -> None:
+def _create_v1(db: sqlite3.Connection) -> None:
     # 逐条执行，避免 executescript 隐式提交调用方事务。
     db.execute("CREATE TABLE schema_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-    db.executemany("INSERT INTO schema_meta VALUES (?, ?)", (("mode", "core"), ("core_version", str(CORE_VERSION))))
+    db.executemany("INSERT INTO schema_meta VALUES (?, ?)", (("mode", "core"), ("core_version", "1")))
     db.execute("""
         CREATE TABLE memories (
             id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL,
@@ -48,6 +49,79 @@ def _create(db: sqlite3.Connection) -> None:
     db.execute("CREATE INDEX idx_memories_content ON memories(content_key, status)")
 
 
+def _segments_v2(db: sqlite3.Connection) -> None:
+    from .search_text import create_index
+
+    db.execute("""
+        CREATE TABLE sources (
+            id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, person TEXT NOT NULL,
+            layer TEXT NOT NULL DEFAULT 'member', project TEXT NOT NULL DEFAULT '',
+            device_id TEXT NOT NULL DEFAULT '', device_type TEXT NOT NULL DEFAULT '',
+            agent TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '', content_hash TEXT NOT NULL DEFAULT '',
+            occurred_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
+            meta TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(meta))
+        )
+    """)
+    db.execute("""
+        CREATE TABLE segments (
+            id TEXT PRIMARY KEY NOT NULL, source_id TEXT NOT NULL REFERENCES sources(id),
+            seq INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, text TEXT NOT NULL,
+            locator TEXT NOT NULL DEFAULT '', occurred_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '', content_key TEXT NOT NULL DEFAULT '',
+            terms TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active',
+            archived_at TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '',
+            meta TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(meta)), external_id TEXT NOT NULL DEFAULT '',
+            UNIQUE(source_id, seq)
+        )
+    """)
+    db.execute("CREATE INDEX idx_segments_key ON segments(kind, content_key, occurred_at)")
+    db.execute("CREATE INDEX idx_segments_external ON segments(kind, external_id) WHERE external_id<>''")
+    db.execute("""CREATE TRIGGER segments_preserve BEFORE UPDATE OF
+        id,source_id,seq,kind,text,locator,occurred_at,created_at,content_key,meta,external_id ON segments
+        BEGIN SELECT RAISE(ABORT, '原文片段不可修改，请归档后重新写入'); END""")
+    db.execute("""
+        CREATE TABLE evidence (
+            memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+            segment_id TEXT NOT NULL REFERENCES segments(id), method TEXT NOT NULL DEFAULT 'agent',
+            confidence REAL NOT NULL DEFAULT 1.0 CHECK(confidence BETWEEN 0 AND 1),
+            created_at TEXT NOT NULL DEFAULT '', withdrawn_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(memory_id, segment_id)
+        )
+    """)
+    db.execute("CREATE INDEX idx_evidence_segment ON evidence(segment_id, withdrawn_at)")
+    db.execute("""CREATE INDEX idx_memories_subject ON memories(person, layer, project, subject, kind)
+                  WHERE status='active' AND subject<>''""")
+    create_index(db)
+
+
+def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
+    """备份包含 WAL 中的已提交内容。备份完成后才启动版本变更事务。"""
+    folder = path.parent
+    base = folder.parents[1] if folder.parent.name == "storage" else folder
+    root = (base.parent if base.name == "memory" else base) / "backup"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    destination = root / f"{stamp}-core-v{version}" / folder.name / path.name
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=False)
+        with TemporaryDirectory(dir=destination.parent) as tmp:
+            staged = Path(tmp) / path.name
+            with closing(sqlite3.connect(staged)) as copy:
+                db.backup(copy)
+                if _version(copy) != version or copy.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError("核心库备份校验失败，未升级。请检查库文件和磁盘空间。")
+            staged.replace(destination)
+    except (sqlite3.Error, OSError) as exc:
+        raise ValueError("核心库备份失败，未升级。请检查备份目录权限和磁盘空间。") from exc
+
+
+def _migrate(db: sqlite3.Connection, version: int) -> None:
+    for target, step in enumerate((_create_v1, _segments_v2), 1):
+        if target > version:
+            step(db)
+            db.execute("UPDATE schema_meta SET value=? WHERE key='core_version'", (str(target),))
+
+
 def _version(db: sqlite3.Connection) -> int:
     try:
         meta = dict(db.execute("SELECT key, value FROM schema_meta WHERE key IN ('mode','core_version')"))
@@ -61,7 +135,12 @@ def _version(db: sqlite3.Connection) -> int:
             recorded_at,superseded_at,status,supersedes,superseded_by,confidence,source_tier,origin,
             conflict_group,terms,metadata,updated_at,scope,session_id,public_kind,content_key,archived_at
             FROM memories LIMIT 0""")
-        return int(raw)
+        version = int(raw)
+        if version >= 2:
+            db.execute("SELECT id, person, layer, project, session_key FROM sources LIMIT 0")
+            db.execute("SELECT id, source_id, status, expires_at, text, meta, terms FROM segments LIMIT 0")
+            db.execute("SELECT memory_id, segment_id, withdrawn_at FROM evidence LIMIT 0")
+        return version
     except sqlite3.DatabaseError as exc:
         raise ValueError("core.db 已损坏或不是兼容的核心库，请核对目录或从备份恢复。") from exc
 
@@ -151,13 +230,17 @@ class Store:
                 if legacy.exists():
                     raise ValueError("该库已有旧版 memory.db，请使用 legacy 模式或另选空库。")
                 with _target(self.path) as path, closing(_connect(path, "rw" if path == self.path else "rwc")) as db, db:
+                    version = 0
                     if path == self.path:
                         version = _version(db)
                         if version > CORE_VERSION:
                             raise ValueError(f"core_version={version} 高于当前版本，只能读取，请升级后再写入。")
+                        if version < CORE_VERSION:
+                            _backup(db, path, version)
+                    db.execute("PRAGMA foreign_keys=ON")
                     db.execute("PRAGMA journal_mode=WAL")
                     db.execute("PRAGMA synchronous=NORMAL")
                     db.execute("BEGIN IMMEDIATE")
-                    if path != self.path:
-                        _create(db)
+                    if version < CORE_VERSION:
+                        _migrate(db, version)
                     yield db

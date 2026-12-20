@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import os
 import stat
 import threading
@@ -205,9 +206,10 @@ def _redirected(path: Path) -> bool:
 
 
 class CorePlane:
-    """C0 只支持直接读写。按请求解析库，不能跨团队复用数据库路径。"""
+    """按请求解析核心库，不能跨团队复用数据库路径。"""
 
-    tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget"})
+    tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
+                       "records_ingest", "memory_import_conversation", "evolution_ingest"})
 
     @staticmethod
     def library(profile: str) -> Core:
@@ -225,7 +227,8 @@ class CorePlane:
 
     @staticmethod
     def draft(content: str, kind: str, scope: str, session_id: str, record: dict[str, Any],
-              occurred: str, supersedes: str = "") -> MemoryDraft:
+              occurred: str, supersedes: str = "", *, subject: str = "",
+              evidence: Sequence[dict] = ()) -> MemoryDraft:
         from linkeemem.core import MemoryDraft
 
         metadata = dict(record)
@@ -234,10 +237,23 @@ class CorePlane:
         return MemoryDraft(text=content, kind=kind, scope=scope, session_id=session_id,
                            person=record["person"], layer=record["layer"], project=record["project"],
                            origin=record["origin"], metadata=metadata, occurred_at=occurred,
-                           supersedes=supersedes, content_key=content_key(content))
+                           supersedes=supersedes, content_key=content_key(content), subject=subject,
+                           evidence=tuple(ref["source_ref"] for ref in evidence))
 
     def item(self, profile: str, item_id: str) -> dict[str, Any] | None:
-        memory = self.library(profile).get(item_id)
+        core = self.library(profile)
+        if item_id.startswith("seg_"):
+            segment = core.segment(item_id)
+            if not segment:
+                return None
+            return {
+                "id": item_id, "content": segment["text"], "kind": "record",
+                "scope": "profile", "session_id": segment["session_key"],
+                "created_at": segment["created_at"], "occurred_at": segment["occurred_at"],
+                "status": segment["status"], "sourceType": segment["kind"], "locator": segment["locator"],
+                "metadata": {"origin": "import", **{k: segment[k] for k in ("person", "layer", "project", "agent")}},
+            }
+        memory = core.get(item_id)
         if memory is None:
             return None
         # 旧 MCP 客户端把被取代的条目视为已归档，库中仍保留双向取代关系。
@@ -246,6 +262,8 @@ class CorePlane:
             "scope": memory.scope, "session_id": memory.session_id,
             "created_at": memory.recorded_at, "occurred_at": memory.occurred_at,
             "status": "archived" if memory.status == "superseded" else memory.status,
+            "subject": memory.subject, "conflictGroup": memory.conflict_group,
+            "supersededBy": memory.superseded_by,
             "metadata": {**memory.metadata, "person": memory.person, "layer": memory.layer,
                          "project": memory.project, "origin": memory.origin, "supersedes": memory.supersedes},
         }
@@ -263,7 +281,13 @@ class CorePlane:
         raise ValueError("LINKEE_CORE=core 暂不支持此操作，请使用 legacy 模式和独立的旧库")
 
     def ingest_records(self, profile: str, rows: list, **options: Any) -> dict:
-        raise ValueError("LINKEE_CORE=core 暂不支持记录接入")
+        from .segment_embedding import segment_provider
+        from .settings_store import RETENTION, library_setting
+
+        core = self.library(profile)
+        retention = {k: library_setting(profile, k, fallback) for k, fallback in RETENTION.items()}
+        with segment_provider() as provider:
+            return core.ingest(rows, retention=retention, provider=provider, **options)
 
 
 def core_health() -> dict[str, Any]:
@@ -308,9 +332,19 @@ class SharedMemory:
 
     def _evidence(self, declared: Any) -> tuple[list[dict], int]:
         if isinstance(self.plane, CorePlane):
-            if declared:
-                raise ValueError("LINKEE_CORE=core 暂不支持 evidence，未写入。请在旧库使用 legacy 模式")
-            return [], 0
+            if declared is None:
+                return [], 0
+            if not isinstance(declared, list):
+                raise ValueError("evidence 请提供片段 id 数组")
+            accepted = []
+            for entry in declared:
+                ref = entry
+                if isinstance(entry, dict) and entry.get("source_kind") in ("record", "segment"):
+                    ref = entry.get("source_ref")
+                if not isinstance(ref, str) or not ref.strip():
+                    raise ValueError("evidence 请使用片段 id，或传 source_kind=segment 和 source_ref")
+                accepted.append({"source_kind": "segment", "source_ref": ref.strip()})
+            return accepted, 0
         from .evidence import validated
         return validated(self.profile, declared)
 
@@ -329,6 +363,7 @@ class SharedMemory:
         occurred_at: Any = "",
         origin: str = "agent",
         evidence: list[dict] | None = None,
+        subject: str = "",
     ) -> dict[str, Any]:
         """Write one memory. ``origin`` is which path wrote it (ORIGINS); no tool argument can set it."""
         if kind not in KINDS:
@@ -413,9 +448,12 @@ class SharedMemory:
                 self._archive(operation_id, old_id)
             return saved
 
+        retired, pending = [], []
         if isinstance(self.plane, CorePlane):
-            draft = self.plane.draft(content, kind, scope, session_id, record, occurred, old_id)
-            item_id, duplicate = self.plane.library(self.profile).remember(draft, deduplicate=dedup_enabled())
+            draft = self.plane.draft(content, kind, scope, session_id, record, occurred, old_id,
+                                     subject=subject, evidence=accepted)
+            item_id, duplicate, retired, pending = self.plane.library(self.profile).remember_detailed(
+                draft, deduplicate=dedup_enabled())
             saved = {"id": item_id, "deduplicated": duplicate}
         else:
             saved = self._session("write", session_id or "shared", write)
@@ -433,8 +471,13 @@ class SharedMemory:
             body["device"] = device.to_public()
         if saved.get("deduplicated"):
             body["deduplicated"] = True
-        if old_id:
-            body["superseded"] = old_id
+        if old_id or retired:
+            body["superseded"] = old_id or retired[0]
+        if len(retired) > 1:
+            body["supersededIds"] = retired
+        if pending:
+            body["conflicts"] = pending
+            compat_notes.append("同一主题有不同说法，均已保留，请向用户确认")
         if occurred:
             body["occurredAt"] = occurred
         if isinstance(self.plane, EnginePlane) and not saved.get("deduplicated"):
@@ -529,10 +572,15 @@ class SharedMemory:
                 raise RuntimeError(f"存储应写入 {len(payload)} 条，实际返回 {len(ids)} 条 id")
             return {"ids": ids}
 
+        changes = []
         if isinstance(self.plane, CorePlane):
-            drafts = [self.plane.draft(row["content"], row["kind"], scope, session_id,
-                                       row["metadata"], occurred) for row in payload]
-            result = {"ids": self.plane.library(self.profile).remember_many(drafts)}
+            drafts = [self.plane.draft(row["content"], row["kind"], scope, session_id, row["metadata"],
+                                       occurred, subject=item.get("subject", ""), evidence=refs)
+                      for row, item, refs in zip(payload, items, evidence_rows, strict=True)]
+            results = self.plane.library(self.profile).remember_many_detailed(drafts)
+            result = {"ids": [row[0] for row in results]}
+            changes = [{"id": mid, "supersededIds": retired, "conflicts": pending}
+                       for mid, _, retired, pending in results if retired or pending]
         else:
             result = self._session("write", session_id or "batch", write)
         body: dict[str, Any] = {
@@ -546,6 +594,10 @@ class SharedMemory:
         }
         if device is not None:
             body["device"] = device.to_public()
+        if changes:
+            body["changes"] = changes
+            if any(change["conflicts"] for change in changes):
+                body["note"] = "同一主题有不同说法，均已保留，请向用户确认"
         if dropped:
             body["note"] = f"{dropped} 项出处不可见或不存在，已跳过"
         return body
@@ -559,6 +611,7 @@ class SharedMemory:
         occurred_at: Any = "",
         person: str = "",
         layer: str = "member",
+        raw_turn: bool = False,
     ) -> dict[str, Any]:
         """Store each turn of a past conversation as its own memory, with speaker and time.
 
@@ -572,8 +625,9 @@ class SharedMemory:
             raise ValueError(f"不支持的 layer：{layer}")
         if not isinstance(messages, list) or not messages:
             raise ValueError("messages 不能为空")
-        if len(messages) > MAX_IMPORT_TURNS:
-            raise ValueError(f"一次最多导入 {MAX_IMPORT_TURNS} 轮，请分批调用")
+        limit = 500 if raw_turn and isinstance(self.plane, CorePlane) else MAX_IMPORT_TURNS
+        if len(messages) > limit:
+            raise ValueError(f"一次最多导入 {limit} 轮，请分批调用")
         default_time = event_time(occurred_at)
         agent = current_agent.get()
         device = current_device.get()
@@ -581,6 +635,8 @@ class SharedMemory:
         allow_legacy = inferred_owner and layer == "member" and _personal_mode()
         key = session_key.strip() or "imported"
         turns: list[tuple[str, dict[str, Any], str]] = []
+        segments = []
+        now = datetime.now(timezone.utc).isoformat()
         for index, message in enumerate(messages):
             if not isinstance(message, dict):
                 raise ValueError(f"第 {index + 1} 轮不是对象")
@@ -589,6 +645,15 @@ class SharedMemory:
                 continue
             speaker = str(message.get("speaker") or message.get("role") or "").strip()[:80]
             when = event_time(message.get("occurredAt") or "") or default_time
+            if isinstance(self.plane, CorePlane):
+                role = str(message.get("role") or "").strip()[:80] or speaker or "unknown"
+                row = {"type": "conversation", "timestamp": when or now,
+                       "data": {"content": text, "role": role, "speaker": speaker, "turn": index}}
+                # 缺少时间的历史消息重试时不应因为本次导入时钟变化而重复入库。
+                identifier = f"{speaker}\0{role}\0{when}\0{text}"
+                row["id"] = "turn_" + hashlib.sha256(identifier.encode()).hexdigest()
+                segments.append(row)
+                continue
             content = (f"{speaker}：{text}" if speaker else text)[:4000]
             metadata: dict[str, Any] = {
                 "source": "conversation",
@@ -606,7 +671,7 @@ class SharedMemory:
             if when:
                 metadata["occurredAt"] = when
             turns.append((content, metadata, when))
-        if not turns:
+        if not turns and not segments:
             raise ValueError("messages 里没有可保存的内容")
 
         def write(operation_id: str) -> dict[str, Any]:
@@ -636,7 +701,15 @@ class SharedMemory:
                 ids.append(_require_saved_id(saved))
             return {"ids": ids, "deduplicated": duplicates}
 
-        result = self._session("write", key, write)
+        if isinstance(self.plane, CorePlane):
+            reply = self.plane.ingest_records(
+                self.profile, segments, person=who, layer=layer, project=current_project.get(),
+                session_key=key, agent=agent, device=device.to_metadata() if device else None,
+                raw_turn=raw_turn, strict=True,
+            )
+            result = {"ids": reply["ids"], "deduplicated": reply["duplicates"], "note": reply["note"]}
+        else:
+            result = self._session("write", key, write)
         body: dict[str, Any] = {
             "sessionKey": key,
             "profile": self.profile,
@@ -646,6 +719,8 @@ class SharedMemory:
             "deduplicated": result["deduplicated"],
             "ids": result["ids"],
         }
+        if result.get("note"):
+            body["note"] = result["note"]
         if device is not None:
             body["device"] = device.to_public()
         return body
@@ -784,8 +859,7 @@ class SharedMemory:
         agent = current_agent.get()
         device = current_device.get()
         who, inferred_owner = _resolve_owner("", device, agent)
-        if os.environ.get("LINKEE_RAW_TURNS", "records").strip().lower() != "memory":
-            import hashlib
+        if isinstance(self.plane, CorePlane) or os.environ.get("LINKEE_RAW_TURNS", "records").strip().lower() != "memory":
             import time
 
             rows = []
@@ -1172,6 +1246,13 @@ class SharedMemory:
         hit = _public_hit(item)
         hit["status"] = str(item.get("status") or "active")
         hit["supersedes"] = str(_meta(item).get("supersedes") or "")
+        if isinstance(self.plane, CorePlane):
+            for field in ("subject", "supersededBy", "conflictGroup", "sourceType", "locator"):
+                if item.get(field):
+                    hit[field] = item[field]
+            if not item_id.startswith("seg_"):
+                refs = self.plane.library(self.profile).evidence(item_id)
+                hit["evidence"] = [{"source_kind": "segment", "source_ref": ref} for ref in refs]
         return {"id": item_id, "found": True, "item": hit}
 
     @timed("memory.forget")
@@ -1179,7 +1260,13 @@ class SharedMemory:
         if isinstance(self.plane, CorePlane):
             from linkeemem.engine.core.contracts import IngestReceipt, SourceRef, SurfaceWriteResult
 
-            deleted, revision = self.plane.library(self.profile).archive_with_revision(item_id, hard=hard)
+            core = self.plane.library(self.profile)
+            if item_id.startswith("seg_"):
+                if hard:
+                    raise ValueError("原文片段只支持归档，请去掉 hard 后重试")
+                deleted, revision = core.archive_segment(item_id)
+            else:
+                deleted, revision = core.archive_with_revision(item_id, hard=hard)
             return IngestReceipt(
                 profile=self.profile, revision=revision, session_id="linkee-forget",
                 source=SourceRef.from_text(item_id, kind="memory", tool="memory_forget"),

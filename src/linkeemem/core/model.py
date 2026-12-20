@@ -42,6 +42,8 @@ class MemoryDraft:
     origin: str = "agent"
     supersedes: str = ""
     content_key: str = ""
+    subject: str = ""
+    evidence: tuple[str, ...] = ()
 
     def validate(self) -> None:
         if not isinstance(self.text, str) or not self.text.strip():
@@ -56,9 +58,13 @@ class MemoryDraft:
             raise ValueError("不支持的 layer，请使用 member 或 team")
         if self.origin != "agent":
             raise ValueError("核心当前仅支持 origin=agent 直接写入，其他来源请使用 legacy 模式")
-        for name in ("person", "project", "session_id", "occurred_at", "supersedes", "content_key"):
+        for name in ("person", "project", "session_id", "occurred_at", "supersedes", "content_key", "subject"):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} 必须是字符串")
+        if not isinstance(self.evidence, tuple) or any(
+            not isinstance(ref, str) or not ref.strip() for ref in self.evidence
+        ):
+            raise ValueError("evidence 必须由非空片段 id 组成")
         if not isinstance(self.metadata, dict) or not all(isinstance(k, str) for k in self.metadata):
             raise ValueError("metadata 必须是 JSON 对象")
 

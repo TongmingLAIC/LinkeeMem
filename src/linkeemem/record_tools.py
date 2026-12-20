@@ -121,6 +121,12 @@ def call(app: Any, name: str, args: dict) -> dict:
     stamped = stamp_save(auth, args) if auth else args
     person = owner(str(stamped.get("person") or ""))
     device = current_device.get()
+    if app.core_mode:
+        return app.plane.ingest_records(
+            profile, args.get("records"), person=person, project=current_project.get(),
+            device=device.to_public() if device else {}, agent=current_agent.get(), session_key=key,
+        )
+
     def queue(messages: list[dict]) -> None:
         app.evolution.ingest(session_key=app._scoped_session(key, person), agent_id=app._pool(),
                              messages=messages, source="trajectory")

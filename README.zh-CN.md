@@ -158,7 +158,7 @@ uv run --locked python scripts/render_mcp_config.py
 
 首次生成的 `integrations/mcp.json` 包含本机绝对路径，默认使用精简工具档。再次运行会保留这份文件，只刷新 `integrations/` 中带 `__PROJECT_ROOT__` 的三份平台模板。移动仓库后，请更新客户端中的路径，或先备份并重命名本地配置再重新生成。Windows 用 PowerShell 启动 `scripts/run_mcp.ps1`，macOS 和 Linux 用 Bash 启动 `scripts/run_mcp.sh`。`LINKEE_PROFILE` 选择记忆库，默认 `shared`。
 
-**新核心预览（C0）**　默认 `LINKEE_CORE=legacy`。在独立测试实例中设 `LINKEE_PROFILE=core-preview`（选择未使用的库名）和 `LINKEE_CORE=core`，重启后刷新工具清单。只提供 `memory_save`、`memory_save_batch`、`memory_get` 和 `memory_forget`。请保留保存回执中的 id。预览版使用独立的 `core.db`，不迁移原库，暂不支持内容检索、资料接入、后台整理或管理平台。恢复原库名和 `legacy` 后重启即可切回。[升级说明](docs/升级说明.md)
+**新核心预览（C1）**　默认 `LINKEE_CORE=legacy`。请在独立测试实例选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新工具清单。用 `records_ingest`、`memory_import_conversation` 或 `evolution_ingest` 导入脱敏片段，把回执中的片段 id 传给 `memory_save` 或 `memory_save_batch` 的 `evidence`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。C0 预览库首次写入前会备份并升级，旧引擎的 `memory.db` 保持原样。预览暂不支持按内容召回、后台整理和管理平台。恢复原库名和 `legacy` 后重启即可切回。[升级说明](docs/升级说明.md)
 
 ### 启动
 

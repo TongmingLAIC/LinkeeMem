@@ -48,13 +48,18 @@ class CoreAccessTests(unittest.TestCase):
         }, self.session(token))["result"]
         self.assertTrue(result.get("isError"), result)
 
-    def test_team_catalogue_and_handshake_are_limited_to_direct_operations(self) -> None:
+    def test_team_catalogue_and_handshake_are_limited_to_available_operations(self) -> None:
         self.assertIn("新核心", handshake(self.transport, self.owner)["instructions"])
         tools = listed(self.transport, self.owner, self.session(self.owner))
         self.assertEqual({t["name"] for t in tools},
-                         {"memory_save", "memory_save_batch", "memory_get", "memory_forget"})
-        for term in ("memory_recall", "memory_forget_topic", "summary", "evidence"):
+                         {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
+                          "memory_import_conversation", "records_ingest", "evolution_ingest"})
+        for term in ("memory_recall", "memory_forget_topic", "summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
+        save = next(t for t in tools if t["name"] == "memory_save")
+        self.assertIn("evidence", save["inputSchema"]["properties"])
+        self.assertIn("subject", save["inputSchema"]["properties"])
+        self.assertNotIn("subject", TOOLS["memory_save"]["inputSchema"]["properties"])
         self.assertIn("evidence", TOOLS["memory_save"]["inputSchema"]["properties"])
         self.assertEqual(self.transport.handle("GET", "/admin/memories", {}, b"").status, 404)
         self.assertFalse(self.db.exists())
@@ -96,7 +101,7 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(self.transport.handle("GET", "/health", {}, b"").body)
 
         self.assertEqual(health()["memory_mode"], "core")
-        self.assertEqual(health()["core_version"], 1)
+        self.assertEqual(health()["core_version"], 2)
         self.assertFalse(self.db.exists())
         mid = self.call(self.owner, "memory_save", content="可读取")["id"]
         with self.assertRaisesRegex(ValueError, "core.db"):
@@ -115,6 +120,28 @@ class CoreAccessTests(unittest.TestCase):
                 build_app()
             self.call(self.owner, "memory_save", content="运行中的实例仍使用新核心")
         self.assertTrue(self.db.exists())
+        self.assertFalse(self.db.with_name("memory.db").exists())
+
+    def test_team_segment_ids_cannot_bypass_scope_or_project_checks(self) -> None:
+        policy = self.transport.gate.store
+        policy.set_projects("alpha", {"A": {"members": ["zhangsan"]}})
+        row = {"type": "note", "data": {"text": "项目原话"}, "timestamp": "2026-01-02"}
+        ref, = self.call(self.owner, "records_ingest", person="lisi", profile="other",
+                         project="A", records=[row])["ids"]
+        item = self.call(self.owner, "memory_get", id=ref)["item"]
+        self.assertEqual((item["person"], item["project"]), ("zhangsan", "A"))
+        self.denied(self.other, "memory_get", id=ref)
+        self.denied(self.other, "memory_forget", id=ref)
+        self.denied(self.other, "memory_save", content="引用他人", project="A", evidence=[ref])
+        self.denied(self.owner, "memory_save", content="跨项目引用", evidence=[ref])
+        mid = self.call(self.owner, "memory_save", content="我的结论", project="A", evidence=[ref])["id"]
+        self.assertEqual(self.call(self.owner, "memory_get", id=mid)["item"]["evidence"][0]["source_ref"], ref)
+        policy.set_projects("alpha", {"A": {"members": ["lisi"]}})
+        self.denied(self.owner, "memory_get", id=ref)
+        self.denied(self.owner, "memory_forget", id=ref)
+        self.denied(self.other, "memory_get", id=ref)
+        self.assertEqual(self.call(self.admin, "memory_get", id=ref)["item"]["content"], "项目原话")
+        self.assertFalse((self.storage / "other").exists())
         self.assertFalse(self.db.with_name("memory.db").exists())
 
     def test_legacy_store_refuses_a_renamed_core_database(self) -> None:

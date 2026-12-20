@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from linkeemem.auth import current_project
+from linkeemem.core.search_text import contains as contains, matches as matches
 from linkeemem.paths import memory_root
 
 PACKS = ("仓储", "应急", "制造")
@@ -49,22 +50,6 @@ def vocabulary(path: Path, project: str | None = None) -> tuple[dict[str, Any], 
 
 def _path(profile: str) -> Path:
     return memory_root() / "storage" / profile / "memory.db"
-
-
-def contains(text: str, word: str) -> bool:
-    if not word:
-        return False
-    if word.isascii():
-        return bool(re.search(r"(?<![a-zA-Z0-9])" + re.escape(word) + r"(?![a-zA-Z0-9])", text, re.I))
-    return word.casefold() in text.casefold()
-
-
-def matches(text: str, words: tuple | list) -> list[dict[str, Any]]:
-    found = {}
-    for row in words:
-        if any(contains(text, word) for word in (row["term"], *row["aliases"])):
-            found.setdefault(row["term"], row)
-    return list(found.values())
 
 
 def list_terms(profile: str) -> list[dict[str, Any]]:

@@ -7,7 +7,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 
-如果握手说明标明新核心试用模式，只用 `memory_save`、`memory_save_batch`、`memory_get` 和 `memory_forget` 中当前身份有权调用的工具。保存后保留 id，后续凭 id 读取或归档。没有 id 时告知用户暂不支持按内容检索。跳过下文的摘要、召回、网关和后台流程，不提交 `summary` 或 `evidence`。
+握手说明标明新核心试用模式时，以当前身份的工具清单为准。用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话，`evolution_ingest` 只保存对话原话。将回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。只引用同人、同层、同项目的有效片段。单个属性明确时用稳定的 `subject`，遇到 `conflicts` 请用户确认。用 `memory_get` 查看记忆和引用的片段，用 `memory_forget` 归档。保留 id，暂不调用摘要、内容检索、网关或后台流程。
 
 ### 本机记忆网关
 

@@ -1,43 +1,22 @@
 """原始记录的写入、检索与归档。每一批使用一个库事务。"""
 from __future__ import annotations
 
-import hashlib
 import json
-import math
 import sqlite3
 import time
-import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from linkeemem import anchors
 from linkeemem.auth import _profile_name
+from linkeemem.core.ingest import parse_record, seconds as _seconds
 from linkeemem.engine.capabilities.embedding.factory import build_memory_embedding
 from linkeemem.engine.capabilities.memory.providers.sqlite_store import SQLiteMemoryStore
-from linkeemem.engine.capabilities.memory.search_text import index_terms
 from linkeemem.engine.config import Settings
 from linkeemem.memory_port import run_on_own_loop
 from linkeemem.paths import memory_root
-from linkeemem.redact import clean_data, redact
 from linkeemem.settings_store import RETENTION, library_setting
 from linkeemem.terms import vocabulary
-
-# 必填、至少包含一个、拼接顺序。
-_FIELDS = {
-    "screen": (("app",), ("title", "text", "ocr"), ("app", "title", "text", "ocr")),
-    "gallery": ((), ("caption", "ocr", "location"), ("caption", "ocr", "location")),
-    "sms": (("sender", "text"), (), ("sender", "text")),
-    "push": (("app",), ("title", "text"), ("app", "title", "text")),
-    "calendar": (("title", "start"), (), ("title", "start", "end", "location", "participants")),
-    "clipboard": (("text",), (), ("text",)),
-    "position": ((), ("place", "address"), ("place", "address")),
-    "chat": (("app", "text"), (), ("app", "peer", "text")),
-    "recording": (("transcript",), (), ("transcript",)),
-    "note": ((), ("title", "text"), ("title", "text")),
-    "conversation": (("role", "content"), (), ("content",)),
-    "trajectory": (("role", "content"), (), ("content",)),
-}
 
 
 class _RecordStore(SQLiteMemoryStore):
@@ -61,25 +40,6 @@ def _store(profile: str, *, embedding: bool = False) -> _RecordStore:
     return _RecordStore(db_path=path, embedding=provider)
 
 
-def _seconds(raw: Any) -> float:
-    if isinstance(raw, str):
-        try:
-            value = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
-            return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
-        except (ValueError, OverflowError, OSError):
-            pass
-    if not isinstance(raw, bool):
-        try:
-            value = float(raw)
-            if math.isfinite(value):
-                seconds = value / 1000
-                datetime.fromtimestamp(seconds, timezone.utc)
-                return seconds
-        except (TypeError, ValueError, OverflowError, OSError):
-            pass
-    raise ValueError("请提供 ISO 时间或毫秒时间戳")
-
-
 def interval(between: Any) -> list[float] | None:
     if between is None:
         return None
@@ -95,66 +55,10 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
-def _field(data: dict, key: str) -> str:
-    value = data.get(key)
-    if key in {"participants", "items"} and isinstance(value, list):
-        return " ".join(x.strip() for x in value if isinstance(x, str))
-    if key in {"start", "end"} and type(value) in {float, int}:
-        return str(value)
-    return value.strip() if isinstance(value, str) else ""
-
-
 def _prepare(raw: Any, checkpoint: bool, words: tuple) -> tuple[dict, list[str]]:
-    if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
-        raise ValueError("请提供记录对象及 data 对象")
-    kind = raw.get("type")
-    if not isinstance(kind, str) or not kind.strip():
-        raise ValueError("请提供 type")
-    notes = []
-    if kind not in _FIELDS and kind != "custom":
-        kind = "custom"
-        notes.append("未知 type 已按 custom 写入")
-    at = _seconds(raw.get("timestamp"))
-    data, count = clean_data(raw["data"], position=kind == "position")
-    data.pop("_redacted", None)
-    if kind == "custom":
-        required, one, order = (), (), tuple(k for k, v in data.items() if isinstance(v, str))
-    elif checkpoint and kind == "conversation" and data.get("checkpoint") is True:
-        required, one, order = ("note",), (), ("note", "items")
-    else:
-        if data.get("checkpoint") is True:
-            raise ValueError("交接点请使用 session_checkpoint")
-        required, one, order = _FIELDS[kind]
-    for key in required:
-        if not _field(data, key):
-            raise ValueError(f"请补充 data.{key}")
-    if one and not any(_field(data, key) for key in one):
-        raise ValueError("请至少提供一项：" + "、".join(one))
-    text = " ".join(v for key in order if (v := _field(data, key)))
-    if kind == "sms":
-        text = _field(data, "sender") + "：" + _field(data, "text")
-    elif kind == "chat" and _field(data, "peer"):
-        text = _field(data, "app") + " " + _field(data, "peer") + "：" + _field(data, "text")
-    if not text:
-        raise ValueError("请提供非空字符串字段")
-    text, extra = redact(text)
-    given, n = clean_data(raw.get("anchors"))
-    count += extra + n
-    if count:
-        data["_redacted"] = count
-    if len(text) > 6000:
-        text = text[:6000]
-        notes.append("检索正文已截至 6000 字")
-    external = raw.get("id")
-    if external is not None and not isinstance(external, str):
-        raise ValueError("id 需要字符串")
-    extracted = [a for a in anchors.extract(text, given) if "<" not in a["value"]]
-    return {
-        "id": "rec_" + uuid.uuid4().hex, "external_id": (external or "").strip() or None,
-        "source_type": kind, "occurred_at": at, "text": text, "data": _json(data),
-        "anchors": _json(extracted), "content_key": hashlib.sha256((kind + text).encode()).hexdigest(),
-        "terms": index_terms(text, words),
-    }, notes
+    row, notes = parse_record(raw, checkpoint, words)
+    row.update(data=_json(row["data"]), anchors=_json(row["anchors"]))
+    return row, notes
 
 
 _INSERT = """INSERT INTO records (id,external_id,source_type,occurred_at,created_at,person,layer,project,
