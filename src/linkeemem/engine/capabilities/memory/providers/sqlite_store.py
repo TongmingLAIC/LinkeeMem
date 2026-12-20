@@ -328,6 +328,7 @@ class SQLiteMemoryStore:
         try:
             from . import migrations
 
+            migrations.require_legacy(self._path)
             version = migrations.version_at(self._path)
             if version > migrations.FUSION_VERSION:
                 self.read_only = migrations.message(version)
@@ -337,6 +338,7 @@ class SQLiteMemoryStore:
                 self._init_schema_inner()
                 return
             with _schema_lock(self._path), FileLock(f"{self._path}.schema.lock", timeout=SCHEMA_LOCK_TIMEOUT_S):
+                migrations.require_legacy(self._path)
                 version = migrations.version_at(self._path)
                 if version > migrations.FUSION_VERSION:
                     self.read_only = migrations.message(version)

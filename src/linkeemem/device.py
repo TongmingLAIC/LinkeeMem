@@ -17,8 +17,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import closing
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,7 +28,7 @@ from filelock import FileLock
 
 from linkeemem.paths import product_root
 
-from linkeemem.request_trace import timed, span
+from linkeemem.request_trace import timed
 
 DEVICE_TYPES = frozenset({"phone", "watch", "pc", "tablet", "speaker", "car", "server", "unknown"})
 _TYPE_ALIASES = {
@@ -519,15 +519,26 @@ def ensure_devices_table(conn: sqlite3.Connection) -> None:
     )
 
 
-def _connect_db(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30.0)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.OperationalError:
-        pass
-    conn.execute("PRAGMA busy_timeout=5000")
-    return conn
+@contextmanager
+def _device_writer(path: Path) -> Iterator[sqlite3.Connection | None]:
+    from linkeemem.engine.capabilities.memory.providers.migrations import library_error
+
+    # 读请求也会触发设备记账。与两种引擎的首次建库共用一把锁，锁内复核后才能打开写连接。
+    with FileLock(f"{path}.schema.lock", timeout=15):
+        try:
+            blocked = bool(library_error(path))
+        except (OSError, ValueError, sqlite3.Error):
+            blocked = True  # 无法确认归属时跳过附带的记账，让主操作自行报告库错误。
+        if blocked:
+            yield None
+            return
+        with closing(sqlite3.connect(path, timeout=30.0)) as conn, conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
+            conn.execute("PRAGMA busy_timeout=5000")
+            yield conn
 
 
 @timed("device.update")
@@ -551,7 +562,8 @@ def touch_device(
         clean_agent = ""
     layer = "team" if (team_mode and device.layer == "team") else "member"
     now = time.time()
-    cache_key = (str(_memory_db_path(profile)), device.id)
+    db_path = _memory_db_path(profile)
+    cache_key = (str(db_path), device.id)
     signature = (owner, layer, device.type, device.name, device.platform, clean_agent, bool(device.verified), bool(team_mode))
 
     with _registry_lock:
@@ -559,12 +571,13 @@ def touch_device(
         if cached is not None and cached[1] == signature and (now - cached[0]) < _TOUCH_INTERVAL_SECONDS:
             return False
 
-    db_path = _memory_db_path(profile)
     should_project = (not team_mode) or (layer == "team") or team_graph_devices_enabled()
     topology_changed = False
     agents: list[str] = []
 
-    with FileLock(f"{db_path}.devices.lock", timeout=15), closing(_connect_db(db_path)) as conn, conn:
+    with _device_writer(db_path) as conn:
+        if conn is None:
+            return False
         ensure_devices_table(conn)
         row = conn.execute(
             """
@@ -658,7 +671,9 @@ def touch_device(
             layer=layer,
         )
         if synced:
-            with FileLock(f"{db_path}.devices.lock", timeout=15), closing(_connect_db(db_path)) as conn, conn:
+            with _device_writer(db_path) as conn:
+                if conn is None:
+                    return True  # 首次记账已经提交，投影期间库转为只读，不再回写标记。
                 conn.execute(
                     "UPDATE devices SET graph_synced = 1 WHERE profile = ? AND device_id = ?",
                     (profile, device.id),
@@ -802,7 +817,7 @@ def list_devices(
     if not db_path.exists():
         return []
     wanted_type = normalize_device_type(device_type) if device_type.strip() else ""
-    with closing(sqlite3.connect(db_path, timeout=30.0)) as conn:
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=30.0)) as conn:
         has_devices = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'"
         ).fetchone()

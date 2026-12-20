@@ -7,6 +7,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 
+如果握手说明标明新核心试用模式，只用 `memory_save`、`memory_save_batch`、`memory_get` 和 `memory_forget` 中当前身份有权调用的工具。保存后保留 id，后续凭 id 读取或归档。没有 id 时告知用户暂不支持按内容检索。跳过下文的摘要、召回、网关和后台流程，不提交 `summary` 或 `evidence`。
+
 ### 本机记忆网关
 
 个人实例可选配置 `LINKEE_GATEWAY` 指向 `gateway.json`。启用后工具标签显示“【记忆网关】”，先调 `domains_list` 查看上游，再在工作会话开始时用 `domain_bind` 绑定域、团队和项目。调用返回里的 `binding` 表示本次会话绑定状态。

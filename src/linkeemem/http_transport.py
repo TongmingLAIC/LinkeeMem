@@ -87,6 +87,12 @@ class HttpTransport:
         route = parsed.path.rstrip("/") or "/"
         origin = header_map.get("origin", "").strip()
         if route == "/health" and method == "GET":
+            if getattr(self.server, "core_mode", False):
+                from linkeemem.memory_port import core_health
+                return self._json(200, {
+                    "ok": True, "instance": self.instance, "version": ENGINE_VERSION,
+                    "gateway": self.server.gateway.health(), **core_health(),
+                }, origin)
             from linkeemem.engine.capabilities.memory.providers import migrations
             return self._json(200, {
                 "ok": True, "instance": self.instance, "version": ENGINE_VERSION,
@@ -95,6 +101,8 @@ class HttpTransport:
                     "enabled": False, "errors": [], "upstreams": {},
                 })(),
             }, origin)
+        if getattr(self.server, "core_mode", False) and (route.startswith("/admin") or route in CONSOLE_FILES):
+            return self._json(404, {"error": "LINKEE_CORE=core 暂不提供管理接口，请使用 /mcp"}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
         if route == "/mcp" and not self.allow_mcp:
@@ -714,7 +722,8 @@ class _ProtocolBridge:
         # 每个传输实例各记各的握手，测试里多个实例并存时互不串扰。
         self._server = server
         self._handshakes = HandshakeRegistry()
-        sdk = create_mcp_server(server, instructions=INSTRUCTIONS, handshakes=self._handshakes)
+        sdk = create_mcp_server(server, instructions=getattr(server, "instructions", INSTRUCTIONS),
+                                handshakes=self._handshakes)
         self._app = streamable_http_app(sdk, MAX_BODY, [])
         self._new_session_id = lambda: uuid.uuid4().hex
         self._ready = threading.Event()

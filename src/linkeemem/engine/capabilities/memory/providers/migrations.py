@@ -12,8 +12,10 @@ FUSION_VERSION = 4
 def read_version(conn: sqlite3.Connection) -> int:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").fetchone():
         return 0
-    row = conn.execute("SELECT value FROM schema_meta WHERE key='fusion_version'").fetchone()
-    return int(row[0]) if row else 0
+    meta = dict(conn.execute("SELECT key, value FROM schema_meta WHERE key IN ('mode', 'core_version', 'fusion_version')"))
+    if "core_version" in meta or meta.get("mode", "legacy") != "legacy":
+        raise ValueError("此库的模式标记与 legacy 不匹配，请核对数据库和 LINKEE_CORE 配置。")
+    return int(meta.get("fusion_version", 0))
 
 
 def message(version: int) -> str:
@@ -125,6 +127,7 @@ def migrate(conn: sqlite3.Connection) -> None:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+            conn.execute("INSERT OR IGNORE INTO schema_meta VALUES ('mode', 'legacy')")
             step(conn)
             conn.execute("INSERT OR REPLACE INTO schema_meta VALUES ('fusion_version',?)", (str(version),))
 
@@ -143,7 +146,17 @@ def ensure_library(profile: str) -> Path:
     return path
 
 
+def require_legacy(path: Path) -> None:
+    """Check ownership before opening a legacy database, including first creation."""
+    if path.name.lower() == "core.db" or (path.name.lower() == "memory.db" and path.with_name("core.db").exists()):
+        raise ValueError("此库已使用 core.db，请设置 LINKEE_CORE=core 并重启，或为 legacy 选择独立的库名。")
+
+
 def library_error(path: Path) -> str:
+    try:
+        require_legacy(path)
+    except ValueError as exc:
+        return str(exc)
     version = version_at(path)
     if version > FUSION_VERSION:
         return message(version)

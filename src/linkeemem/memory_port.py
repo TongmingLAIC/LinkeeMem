@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import contextvars
 import os
+import stat
 import threading
 from datetime import datetime, timezone
-from typing import Any, NamedTuple, Protocol, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, Sequence
+
+if TYPE_CHECKING:
+    from linkeemem.core import Core, MemoryDraft
 
 # normalize_content is shared with the store, so its exact-match key and the dedup check agree.
 from linkeemem.auth import current_project
 from linkeemem.device import DeviceContext, current_device, default_personal_owner, normalize_device_type
-from linkeemem.engine.capabilities.memory.search_text import normalize_content
+from linkeemem.engine.capabilities.memory.search_text import content_key, normalize_content
 # memory_brief's limits and defaults live with its engine tool, next to memory_recall's.
 from linkeemem.engine.capabilities.memory.tools import BRIEF_KINDS as BRIEF_KINDS, BRIEF_ORIGINS as BRIEF_ORIGINS, MAX_BRIEF_ITEMS
 from linkeemem.evolution.memory import user_contents
@@ -188,6 +193,110 @@ class EnginePlane:
         return list(self._mcp.definitions().values())
 
 
+def _redirected(path: Path) -> bool:
+    """拒绝链接及 Windows 目录联接，允许首次写入前的空路径。"""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+class CorePlane:
+    """C0 只支持直接读写。按请求解析库，不能跨团队复用数据库路径。"""
+
+    tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget"})
+
+    @staticmethod
+    def library(profile: str) -> Core:
+        from linkeemem.auth import _profile_name
+        from linkeemem.core import Core
+        from linkeemem.paths import memory_root
+
+        if not _profile_name(profile):
+            raise ValueError("请提供有效的库名")
+        root = memory_root() / "storage"
+        folder = root / profile
+        if any(_redirected(p) for p in (root, folder, folder / "core.db")):
+            raise ValueError("核心库不支持重定向路径，请选择独立的库名")
+        return Core(folder / "core.db")
+
+    @staticmethod
+    def draft(content: str, kind: str, scope: str, session_id: str, record: dict[str, Any],
+              occurred: str, supersedes: str = "") -> MemoryDraft:
+        from linkeemem.core import MemoryDraft
+
+        metadata = dict(record)
+        if current_device.get() is None:
+            metadata.pop("device", None)
+        return MemoryDraft(text=content, kind=kind, scope=scope, session_id=session_id,
+                           person=record["person"], layer=record["layer"], project=record["project"],
+                           origin=record["origin"], metadata=metadata, occurred_at=occurred,
+                           supersedes=supersedes, content_key=content_key(content))
+
+    def item(self, profile: str, item_id: str) -> dict[str, Any] | None:
+        memory = self.library(profile).get(item_id)
+        if memory is None:
+            return None
+        # 旧 MCP 客户端把被取代的条目视为已归档，库中仍保留双向取代关系。
+        return {
+            "id": memory.id, "content": memory.text, "kind": memory.public_kind,
+            "scope": memory.scope, "session_id": memory.session_id,
+            "created_at": memory.recorded_at, "occurred_at": memory.occurred_at,
+            "status": "archived" if memory.status == "superseded" else memory.status,
+            "metadata": {**memory.metadata, "person": memory.person, "layer": memory.layer,
+                         "project": memory.project, "origin": memory.origin, "supersedes": memory.supersedes},
+        }
+
+    def lookup_memory(self, profile: str, item_id: str) -> dict[str, Any] | None:
+        item = self.item(profile, item_id)
+        if not item or item["status"] != "active":
+            return None
+        return {**_public_hit(item), "profile": profile}
+
+    def tool_definitions(self) -> list[dict[str, Any]]:
+        return []
+
+    def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        raise ValueError("LINKEE_CORE=core 暂不支持此操作，请使用 legacy 模式和独立的旧库")
+
+    def ingest_records(self, profile: str, rows: list, **options: Any) -> dict:
+        raise ValueError("LINKEE_CORE=core 暂不支持记录接入")
+
+
+def core_health() -> dict[str, Any]:
+    """只检查核心库版本，不在健康检查中初始化或迁移库。"""
+    import sqlite3
+    from linkeemem.core.store import CORE_VERSION, Store
+    from linkeemem.paths import memory_root
+
+    read_only = []
+    root = memory_root() / "storage"
+    if _redirected(root):
+        return {"memory_mode": "core", "core_version": CORE_VERSION, "read_only_libraries": [],
+                "ok": False, "error": "核心库不支持重定向的 storage 目录"}
+    for path in root.glob("*/core.db"):
+        try:
+            if (_redirected(path.parent) or _redirected(path)
+                    or path.with_name("memory.db").exists() or Store(path).version() > CORE_VERSION):
+                read_only.append(path.parent.name)
+        except (OSError, ValueError, sqlite3.Error):
+            read_only.append(path.parent.name)
+    return {"memory_mode": "core", "core_version": CORE_VERSION, "read_only_libraries": sorted(read_only)}
+
+
+def create_plane() -> DataPlane:
+    """每个服务启动时选定一个后端，不在请求过程中热切换。"""
+    mode = os.environ.get("LINKEE_CORE", "").strip().lower() or "legacy"
+    if mode == "legacy":
+        return EnginePlane()
+    if mode == "core":
+        return CorePlane()
+    raise ValueError("LINKEE_CORE 只能设置为 legacy 或 core，请检查配置后重启")
+
+
 class SharedMemory:
     def __init__(self, plane: DataPlane, profile: str) -> None:
         self.plane = plane
@@ -196,6 +305,14 @@ class SharedMemory:
     @property
     def profile(self) -> str:
         return current_profile.get() or self._profile
+
+    def _evidence(self, declared: Any) -> tuple[list[dict], int]:
+        if isinstance(self.plane, CorePlane):
+            if declared:
+                raise ValueError("LINKEE_CORE=core 暂不支持 evidence，未写入。请在旧库使用 legacy 模式")
+            return [], 0
+        from .evidence import validated
+        return validated(self.profile, declared)
 
     @timed("memory.save")
     def save_record(
@@ -230,9 +347,8 @@ class SharedMemory:
         extra = dict(metadata or {})
         occurred = event_time(occurred_at or extra.pop("occurredAt", ""))
         compat_notes: list[str] = []
-        from .evidence import validated
         extra.pop("_evidence", None)
-        accepted, dropped = validated(self.profile, evidence)
+        accepted, dropped = self._evidence(evidence)
         if origin == "model" and extra.get("dreamMaterialId") and extra.get("quoteLocator"):
             accepted.append({"source_kind": "material", "source_ref": extra["dreamMaterialId"],
                              "locator": extra["quoteLocator"], "method": "model"})
@@ -241,6 +357,17 @@ class SharedMemory:
                             for ref in extra["sources"] if isinstance(ref, str))
         if dropped:
             compat_notes.append(f"{dropped} 项出处不可见或不存在，已跳过")
+
+        record = {
+            **extra, "source": "linkeemem", "agent": agent, "person": who, "layer": layer,
+            "origin": origin, "project": current_project.get(),
+        }
+        if device is not None:
+            record["device"] = device.to_metadata()
+        if old_id:
+            record["supersedes"] = old_id
+        if occurred:
+            record["occurredAt"] = occurred
 
         def write(operation_id: str) -> dict[str, Any]:
             if old_id:
@@ -266,22 +393,6 @@ class SharedMemory:
                 if old_id:
                     self._archive(operation_id, old_id)
                 return {"id": duplicate, "deduplicated": True}
-            # origin comes after the caller's metadata on purpose: a caller cannot claim another path wrote this.
-            record = {
-                **extra,
-                "source": "linkeemem",
-                "agent": agent,
-                "person": who,
-                "layer": layer,
-                "origin": origin,
-                "project": current_project.get(),
-            }
-            if device is not None:
-                record["device"] = device.to_metadata()
-            if old_id:
-                record["supersedes"] = old_id
-            if occurred:
-                record["occurredAt"] = occurred
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
@@ -302,7 +413,12 @@ class SharedMemory:
                 self._archive(operation_id, old_id)
             return saved
 
-        saved = self._session("write", session_id or "shared", write)
+        if isinstance(self.plane, CorePlane):
+            draft = self.plane.draft(content, kind, scope, session_id, record, occurred, old_id)
+            item_id, duplicate = self.plane.library(self.profile).remember(draft, deduplicate=dedup_enabled())
+            saved = {"id": item_id, "deduplicated": duplicate}
+        else:
+            saved = self._session("write", session_id or "shared", write)
         body = {
             "id": _saved_id(saved),
             "scope": scope,
@@ -370,39 +486,38 @@ class SharedMemory:
         device = current_device.get()
         who, _ = _resolve_owner(person, device, agent)
         occurred = event_time(occurred_at)
-        from .evidence import validated
-        common, dropped = validated(self.profile, evidence)
+        common, dropped = self._evidence(evidence)
+
+        evidence_rows = []
+        payload: list[dict[str, Any]] = []
+        for index, item in enumerate(items):
+            content = str(item.get("content") or "").strip()[:4000]
+            if not content:
+                raise ValueError(f"第 {index + 1} 条没有 content")
+            item_kind = str(item.get("kind") or kind)
+            if item_kind not in KINDS:
+                raise ValueError(f"第 {index + 1} 条 kind 不支持：{item_kind}")
+            extra = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            record = {
+                **extra,
+                "source": "linkeemem",
+                "agent": agent,
+                "person": who,
+                "layer": layer,
+                "origin": origin,
+                "project": current_project.get(),
+            }
+            record.pop("_evidence", None)
+            accepted, omitted = self._evidence(item.get("evidence"))
+            dropped += omitted
+            evidence_rows.append(common + accepted)
+            if device is not None:
+                record["device"] = device.to_metadata()
+            if occurred:
+                record["occurredAt"] = occurred
+            payload.append({"content": content, "kind": item_kind, "metadata": record})
 
         def write(operation_id: str) -> dict[str, Any]:
-            nonlocal dropped
-            evidence_rows = []
-            payload: list[dict[str, Any]] = []
-            for index, item in enumerate(items):
-                content = str(item.get("content") or "").strip()[:4000]
-                if not content:
-                    raise ValueError(f"第 {index + 1} 条没有 content")
-                item_kind = str(item.get("kind") or kind)
-                if item_kind not in KINDS:
-                    raise ValueError(f"第 {index + 1} 条 kind 不支持：{item_kind}")
-                extra = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-                record = {
-                    **extra,
-                    "source": "linkeemem",
-                    "agent": agent,
-                    "person": who,
-                    "layer": layer,
-                    "origin": origin,
-                    "project": current_project.get(),
-                }
-                record.pop("_evidence", None)
-                accepted, omitted = validated(self.profile, item.get("evidence"))
-                dropped += omitted
-                evidence_rows.append(common + accepted)
-                if device is not None:
-                    record["device"] = device.to_metadata()
-                if occurred:
-                    record["occurredAt"] = occurred
-                payload.append({"content": content, "kind": item_kind, "metadata": record})
             from .evidence import writing_evidence
             with writing_evidence(evidence_rows):
                 saved = self.plane.call("lk_memory_save_batch", {
@@ -414,7 +529,12 @@ class SharedMemory:
                 raise RuntimeError(f"存储应写入 {len(payload)} 条，实际返回 {len(ids)} 条 id")
             return {"ids": ids}
 
-        result = self._session("write", session_id or "batch", write)
+        if isinstance(self.plane, CorePlane):
+            drafts = [self.plane.draft(row["content"], row["kind"], scope, session_id,
+                                       row["metadata"], occurred) for row in payload]
+            result = {"ids": self.plane.library(self.profile).remember_many(drafts)}
+        else:
+            result = self._session("write", session_id or "batch", write)
         body: dict[str, Any] = {
             "ids": result["ids"],
             "count": len(result["ids"]),
@@ -1042,8 +1162,11 @@ class SharedMemory:
                 "lk_memory_get", {"operation_id": operation_id, "profile": self.profile, "item_id": item_id},
             )
 
-        found = self._session("read", "linkee-get", read)
-        item = found.get("item") if isinstance(found, dict) else None
+        if isinstance(self.plane, CorePlane):
+            item = self.plane.item(self.profile, item_id)
+        else:
+            found = self._session("read", "linkee-get", read)
+            item = found.get("item") if isinstance(found, dict) else None
         if not isinstance(item, dict):
             return {"id": item_id, "found": False}
         hit = _public_hit(item)
@@ -1053,6 +1176,19 @@ class SharedMemory:
 
     @timed("memory.forget")
     def forget(self, item_id: str, *, hard: bool = False) -> dict[str, Any]:
+        if isinstance(self.plane, CorePlane):
+            from linkeemem.engine.core.contracts import IngestReceipt, SourceRef, SurfaceWriteResult
+
+            deleted, revision = self.plane.library(self.profile).archive_with_revision(item_id, hard=hard)
+            return IngestReceipt(
+                profile=self.profile, revision=revision, session_id="linkee-forget",
+                source=SourceRef.from_text(item_id, kind="memory", tool="memory_forget"),
+                results=[SurfaceWriteResult(
+                    surface="memory", operation="memory_forget", items_written=1,
+                    details={"id": item_id, "deleted": deleted, "hard": hard},
+                )],
+            ).model_dump(mode="json")
+
         def write(operation_id: str) -> dict[str, Any]:
             return self.plane.call(
                 "lk_memory_forget",

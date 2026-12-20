@@ -158,6 +158,8 @@ uv run --locked python scripts/render_mcp_config.py
 
 The first run creates `integrations/mcp.json` with absolute paths and the compact tool profile. Running the command again preserves the local file and refreshes the Windows, macOS and Linux templates in `integrations/`. If you move the checkout, update the paths in your client or back up and rename the local file before regenerating it. The templates use `__PROJECT_ROOT__`. Windows runs `scripts/run_mcp.ps1` in PowerShell. macOS and Linux run `scripts/run_mcp.sh` in Bash. `LINKEE_PROFILE` selects the library and defaults to `shared`.
 
+**Core preview (C0)**　The default is `LINKEE_CORE=legacy`. On a separate test instance, set `LINKEE_PROFILE=core-preview` (choose an unused name) and `LINKEE_CORE=core`, then restart and refresh the tool list. Only `memory_save`, `memory_save_batch`, `memory_get` and `memory_forget` are available. Keep the IDs returned by saves. The preview uses a separate `core.db` and leaves existing data in place. Search, document ingestion, background maintenance and the admin console are unavailable. Restore the original profile and `legacy` setting and restart to switch back. [Upgrade notes](docs/升级说明.md)
+
 ### Start
 
 The local stdio MCP server is started by the MCP client according to the configuration above and communicates over standard input and output; it does not need to be run by hand. On start it also opens a built-in page that listens on this machine only, by default at `http://127.0.0.1:8766/`; the address is in the start-up log. When started manually in a terminal, the process waits for protocol messages:
