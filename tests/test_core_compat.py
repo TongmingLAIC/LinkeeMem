@@ -23,7 +23,7 @@ from linkeemem.server import Server, build_app
 MODES = ("legacy", "core")
 DIRECT = {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
           "memory_import_conversation", "evolution_ingest", "records_ingest",
-          "memory_recall", "memory_brief", "session_checkpoint", "records_search", "event_read"}
+          "memory_recall", "memory_brief", "session_checkpoint", "records_search", "event_read", "term_lookup"}
 WHEN = "2025-03-01T16:30:00+00:00"
 WINDOW = {"validFrom": "2025-03-01T00:00:00+00:00", "validTo": "2025-04-01T00:00:00+00:00"}
 

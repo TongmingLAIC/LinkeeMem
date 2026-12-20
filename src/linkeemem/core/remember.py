@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from . import entities
 from .model import MemoryDraft, utc_time
 from .search_text import content_key, index_terms
 
@@ -181,6 +182,7 @@ def _save(db: sqlite3.Connection, draft: MemoryDraft, duplicate: str, now: str) 
     metadata = _metadata(draft)
     if not duplicate:
         item_id = uuid4().hex
+        terms = index_terms(draft.text, entities.words(db, draft.project))
         db.execute(
             """INSERT INTO memories
                (id, text, kind, public_kind, subject, scope, session_id, person, layer, project, occurred_at,
@@ -188,7 +190,7 @@ def _save(db: sqlite3.Connection, draft: MemoryDraft, duplicate: str, now: str) 
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (item_id, draft.text, draft.core_kind, draft.kind, draft.subject, draft.scope, draft.session_id,
              draft.person, draft.layer, draft.project, draft.occurred_at, draft.occurred_at, now,
-             draft.supersedes, draft.origin, metadata, now, draft.content_key, index_terms(draft.text)),
+             draft.supersedes, draft.origin, metadata, now, draft.content_key, terms),
         )
         return item_id
     if draft.evidence:

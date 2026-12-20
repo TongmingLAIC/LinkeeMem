@@ -13,7 +13,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
-CORE_VERSION = 4
+CORE_VERSION = 5
 _LOCKS: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
 _GUARD = threading.Lock()
 
@@ -142,6 +142,13 @@ def _events_v4(db: sqlite3.Connection) -> None:
     replay(db)
 
 
+def _entities_v5(db: sqlite3.Connection) -> None:
+    """实体与提及。术语表从这里存进核心库，已有内容在第一次改动术语时重算。"""
+    from .entities import create
+
+    create(db)
+
+
 def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
     """备份包含 WAL 中的已提交内容。备份完成后才启动版本变更事务。"""
     folder = path.parent
@@ -163,7 +170,7 @@ def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
 
 
 def _migrate(db: sqlite3.Connection, version: int) -> None:
-    for target, step in enumerate((_create_v1, _segments_v2, _recall_v3, _events_v4), 1):
+    for target, step in enumerate((_create_v1, _segments_v2, _recall_v3, _events_v4, _entities_v5), 1):
         if target > version:
             step(db)
             db.execute("UPDATE schema_meta SET value=? WHERE key='core_version'", (str(target),))
@@ -194,6 +201,9 @@ def _version(db: sqlite3.Connection) -> int:
             db.execute("SELECT id, person, layer, project, start_at, end_at, member_count, status FROM events LIMIT 0")
             db.execute("SELECT person, key_kind, key_value, event_id FROM event_keys LIMIT 0")
             db.execute("SELECT event_id, segment_id, revoked_at FROM event_segments LIMIT 0")
+        if version >= 5:
+            db.execute("SELECT id, name, kind, aliases, project FROM entities LIMIT 0")
+            db.execute("SELECT entity_id, segment_id, method FROM mentions LIMIT 0")
         return version
     except sqlite3.DatabaseError as exc:
         raise ValueError("core.db 已损坏或不是兼容的核心库，请核对目录或从备份恢复。") from exc

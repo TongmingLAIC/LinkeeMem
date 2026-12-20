@@ -141,7 +141,8 @@ def _segment(raw: Any, index: int, now: datetime, retention: dict, words: tuple)
             locator["turn"] = data["turn"]
     identifiers = record["anchors"]
     identifiers.append({"kind": "time", "value": at, "method": "timestamp", "quality": 1.0})
-    for match in matches(record["text"], words):
+    found = matches(record["text"], words)
+    for match in found:
         identifiers.append({"kind": "term", "value": match["term"], "method": "vocabulary", "quality": 1.0})
     return {
         "id": record["id"], "kind": kind, "text": record["text"], "external_id": external,
@@ -149,6 +150,8 @@ def _segment(raw: Any, index: int, now: datetime, retention: dict, words: tuple)
         "content_key": record["content_key"], "terms": record["terms"],
         "expires_at": (now + timedelta(days=days)).isoformat() if days else "",
         "meta": _json({"data": data, "anchors": identifiers}),
+        # 本库词表里的实体编号。调用方自备词表时没有编号，只留锚点。
+        "entities": list(dict.fromkeys(row["id"] for row in found if row.get("id"))),
     }, notes
 
 
@@ -232,6 +235,11 @@ def insert(db: sqlite3.Connection, prepared: list[dict], *, raw_turn: bool = Fal
             VALUES (:id,:source_id,:seq,:kind,:text,:locator,:occurred_at,:created_at,:content_key,
                     :terms,:expires_at,:meta,:external_id)""", {**row, "source_id": source})
         hashes[source].update(row["content_key"].encode())
+        if row.get("entities"):
+            db.executemany(
+                "INSERT OR IGNORE INTO mentions(entity_id,segment_id,method) VALUES (?,?,'vocabulary')",
+                [(entity, row["id"]) for entity in row["entities"]],
+            )
         ids.append(row["id"])
     db.executemany("UPDATE sources SET content_hash=? WHERE id=?",
                    [(digest.hexdigest(), source) for source, digest in hashes.items()])

@@ -162,14 +162,15 @@ The first run creates `integrations/mcp.json` with absolute paths and the compac
 
 ### Core preview (C3)
 
-The default remains `LINKEE_CORE=legacy`. On a separate test instance, choose an unused profile such as `LINKEE_PROFILE=core-preview`. Set `LINKEE_CORE=core`, restart and refresh the MCP tool list. The preview supports 12 tools, subject to permissions and configuration.
+The default remains `LINKEE_CORE=legacy`. On a separate test instance, choose an unused profile such as `LINKEE_PROFILE=core-preview`. Set `LINKEE_CORE=core`, restart and refresh the MCP tool list. The preview supports 13 tools, subject to permissions and configuration.
 
 - Import records with `records_ingest` and conversations with `memory_import_conversation` or `evolution_ingest`. Pass the returned segment IDs as `evidence` to `memory_save` or `memory_save_batch`. Use `memory_get` to inspect an ID and `memory_forget` to archive it.
 - Call `memory_recall` with `{"query":"weekly report format","budget":1200}` to get conclusions, original segments and visible evidence. Use `records_search` to check just the original text.
 - Records that carry an order, tracking, transaction or reservation number are grouped into one event. Call `event_read` with `{"key":"JD7701"}` to list what happened to that order in time order, or pass an event `id` or a time range in `between`. With `events` in `include`, `memory_recall` and `records_search` also return the related events, outside the `top_k` count.
+- Call `term_lookup` with `{"text":"using WMS"}` to resolve an abbreviation or alias to its standard term and definition, or with `{"list":true}` to list the terms of the current project. The vocabulary lives in the core database and is maintained through the `/admin/terms` endpoints. Once a term is saved, existing memories and records are found by the standard term and by its aliases.
 - Save progress with `session_checkpoint` and `{"session_key":"weekly","note":"Verify the new template"}`. Resume in the same project with `memory_brief` and `{"session_key":"weekly"}`. The brief includes team, member and session sections by default. Use `sections` to select a subset.
 
-The first write backs up a v1, v2 or v3 preview database and upgrades it to `core.db` schema v4. Segments already stored in a v2 or v3 database are replayed in time order to build events. Legacy `memory.db` files stay in place. Event cards and background maintenance are not available yet, and the admin console does not support the new core. Restore the original profile and `legacy` setting and restart to switch back. See the [upgrade notes](docs/升级说明.md).
+The first write backs up a v1 to v4 preview database and upgrades it to `core.db` schema v5. Segments already stored in a v2 or v3 database are replayed in time order to build events. Legacy `memory.db` files stay in place. Event cards and background maintenance are not available yet. The admin console does not support the new core, so the vocabulary is maintained through its API only. Restore the original profile and `legacy` setting and restart to switch back. See the [upgrade notes](docs/升级说明.md).
 
 ### Start
 

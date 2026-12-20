@@ -1,6 +1,7 @@
-"""从应用入口验证新核心的事件回执、事件块和事件读取。"""
+"""从应用入口验证新核心的事件回执、事件块、事件读取和术语表。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -10,10 +11,17 @@ from pathlib import Path
 
 from test_core_compat import application
 from test_c3_events import STEPS
+from test_device_awareness import PERSONAL_TOKEN
+
+from linkeemem.core.entities import FIELDS
 from linkeemem.core.search_text import index_terms
 from linkeemem.core.store import CORE_VERSION, Store
+from linkeemem.http_transport import HttpTransport
+from linkeemem.terms import PACKS
 
 PERSON = "tester"
+WORD = {"term": "仓库管理系统", "aliases": ["WMS", "仓管平台"], "english": "warehouse-management",
+        "kind": "系统", "definition": "管理仓库出入库的系统"}
 
 
 def sms(n: int, text: str, **data) -> dict:
@@ -257,6 +265,83 @@ class OldLibraryEventTests(unittest.TestCase):
             self.assertEqual(Store(path).version(), CORE_VERSION)
             event, = call("event_read", key="V10001")["events"]
             self.assertEqual([m["id"] for m in event["members"]], ["seg_paid", "seg_arrived"])
+
+
+class TermToolTests(unittest.TestCase):
+    """核心模式下术语表走管理接口和 term_lookup，行业包由产品层读出交给核心。"""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.app = self.enterContext(application(self.root, "core"))
+        self.transport = HttpTransport(self.app, PERSONAL_TOKEN, allow_mcp=False)
+
+    def call(self, tool: str, **args) -> dict:
+        return self.app.call_tool(tool, args)
+
+    def request(self, path: str = "", data: dict | None = None, status: int = 200) -> dict:
+        body = b"" if data is None else json.dumps({"workspace": "other", **data}).encode()
+        result = self.transport.handle("GET" if data is None else "POST", "/admin/terms" + path, {
+            "Authorization": "Bearer " + PERSONAL_TOKEN, "Content-Length": str(len(body)),
+            "Content-Type": "application/json",
+        }, body)
+        self.assertEqual(result.status, status, result.body)
+        return json.loads(result.body)
+
+    def test_only_terms_admin_route_is_open_and_requires_the_token(self) -> None:
+        headers = {"Authorization": "Bearer " + PERSONAL_TOKEN}
+        self.assertEqual(self.transport.handle("GET", "/admin/terms", {}, b"").status, 401)
+        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 404)
+        self.assertEqual(self.transport.handle("GET", "/admin/events", headers, b"").status, 404)
+        listed = self.request()
+        self.assertEqual((listed["workspace"], listed["items"], listed["written"], listed["packs"]),
+                         ("shared", [], 0, list(PACKS)))
+        self.assertFalse((self.root / "memory/storage/other").exists())
+
+    def test_save_lookup_update_import_delete_and_packs(self) -> None:
+        before = self.call("memory_save", content="本周 WMS 改版")["id"]
+        first = self.request(data=WORD)["items"][0]
+        self.assertEqual((first["term"], first["aliases"], first["kind"], first["english"], first["definition"]),
+                         (WORD["term"], WORD["aliases"], WORD["kind"], WORD["english"], WORD["definition"]))
+        self.assertEqual(self.call("term_lookup", text="使用 WMS")["terms"][0], {k: WORD[k] for k in FIELDS})
+        self.assertEqual(self.call("term_lookup", list=True),
+                         {"terms": [{"term": WORD["term"], "aliases": WORD["aliases"]}]})
+        self.assertFalse(self.call("term_lookup", text="WMS", profile="other")["terms"])
+        after = self.call("memory_save", content="仓库管理系统升级")["id"]
+        for query, expected in (("WMS", after), ("仓库管理系统", before)):
+            self.assertIn(expected, [m["id"] for m in self.call("memory_recall", query=query)["memories"]])
+        self.request(data={**first, "aliases": "仓管、仓储程序"})
+        self.assertFalse(self.call("term_lookup", text="WMS")["terms"])
+        self.assertEqual(self.call("term_lookup", text="仓储程序")["terms"][0]["term"], WORD["term"])
+        self.request("/import", {"rows": [{"术语": "私有项目", "别名": "专用;代号", "项目": "alpha"}]})
+        self.assertFalse(self.call("term_lookup", text="代号")["terms"])
+        self.assertEqual([row["term"] for row in self.call("term_lookup", list=True, project="alpha")["terms"]],
+                         ["私有项目", WORD["term"]])
+        self.request("/delete", {"id": first["id"]})
+        self.assertFalse(self.call("term_lookup", text="仓储程序")["terms"])
+        self.request("/import", {"rows": [{"term": "应撤销"}, {}]}, status=400)
+        self.request(data={"term": "非法", "english": "ABC"}, status=400)
+        self.assertEqual([row["term"] for row in self.request()["items"]], ["私有项目"])
+        for pack in PACKS:
+            with self.subTest(pack=pack):
+                self.assertGreaterEqual(self.request("/import", {"pack": pack})["written"], 49)
+                self.assertEqual(self.request("/import", {"pack": pack})["written"], 0)
+        # 片段写入时按当前项目的术语补标准词，并记下提及。
+        segment, = self.call("records_ingest", project="alpha", records=[
+            {"type": "note", "data": {"text": "代号 今天验收"}, "timestamp": "2026-01-02"}])["ids"]
+        found = self.call("records_search", query="私有项目", project="alpha")["results"]
+        self.assertEqual([row["id"] for row in found], [segment])
+        with Store(self.root / "memory/storage/shared/core.db").read() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM mentions WHERE segment_id=?", (segment,)).fetchone()[0], 1)
+            self.assertGreater(db.execute("SELECT count(*) FROM entities").fetchone()[0], 100)
+
+    def test_term_lookup_rejects_unclear_requests(self) -> None:
+        for args in ({}, {"list": False}, {"list": 1}, {"text": "WMS", "list": True}, {"text": 1}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.call("term_lookup", **args)
+        self.request(data=WORD)
+        page = self.call("term_lookup", text="WMS " + "说明" * 3000)
+        self.assertEqual(page["terms"][0]["term"], WORD["term"])
+        self.assertIn("4000", page["note"])
 
 
 if __name__ == "__main__":

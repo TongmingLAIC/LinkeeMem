@@ -162,14 +162,15 @@ uv run --locked python scripts/render_mcp_config.py
 
 ### 新核心预览（C3）
 
-默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 12 个工具，实际可见范围取决于权限和配置。
+默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 13 个工具，实际可见范围取决于权限和配置。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
 - 记录里带订单号、运单号这类单号时，同一件事的片段归成一个事件。已知单号就调用 `event_read`，传 `{"key":"JD7701"}`，按时间列出经过；也可按事件 `id` 或时间段 `between` 读取。`memory_recall` 和 `records_search` 的 `include` 带 `events` 时，会附上相关的经过，不占 `top_k` 的名额。
+- 看不懂项目缩写或别名时调用 `term_lookup`，传 `{"text":"使用 WMS"}` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。术语表存在核心库里，通过 `/admin/terms` 系列接口维护；术语保存后，已有记忆和片段都能用标准词或别名查到。
 - 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
 
-首次写入 v1 至 v3 的预览库前会备份并将 `core.db` 升至 v4，v2、v3 库里已有的片段会按时间重放，补成事件。旧引擎的 `memory.db` 保持原样。事件卡和后台整理尚未提供，管理平台暂不支持新核心。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
+首次写入 v1 至 v4 的预览库前会备份并将 `core.db` 升至 v5，v2、v3 库里已有的片段会按时间重放，补成事件。旧引擎的 `memory.db` 保持原样。事件卡和后台整理尚未提供，管理平台暂不支持新核心，术语表只能通过接口维护。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
 
 ### 启动
 

@@ -612,6 +612,7 @@ _CORE_DESCRIPTIONS = {
     "memory_brief": "列出近期偏好与决定，同时返回团队、本人和会话分区。续接时传 session_key。",
     "records_search": "搜索可见的原文片段。可用 source_type 限定来源，用 between 限定发生时间。include 带 events 时附上相关事件。",
     "event_read": "按单号、事件编号或时间段读取一件事的经过，成员只含可见的原文。只有关键词时先用 records_search。",
+    "term_lookup": TOOLS["term_lookup"]["description"],
     "session_checkpoint": "在当前项目保存本人的会话进度，传 session_key 和 note。再次保存替换上次交接。",
     "memory_save": "保存一条结论。evidence 可传片段 id。更正同一属性时复用 subject 或指定 supersedes。",
     "memory_save_batch": "最多写 200 条独立记忆。evidence 可整批共用，也可逐条提供。任一证据无效会撤销整批。",
@@ -1322,12 +1323,29 @@ class Server:
             note = "；".join(filter(None, [note, "事件卡在后续阶段提供，本次只返回成员原文"]))
         return {**page, **({"note": note} if note else {})}
 
+    def _core_term_lookup(self, args: dict[str, Any]) -> dict[str, Any]:
+        """术语是整个库共用的词表，不按人过滤，只按当前项目取通用的和本项目的术语。"""
+        project = current_project.get() or ""
+        if "list" in args:
+            if args["list"] is not True or "text" in args:
+                raise ValueError("请单独提供 list=true 或 text")
+            return {"terms": self.plane.list_terms(self.memory.profile, project)}
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("请在 term_lookup 的 text 里提供要查找的文本")
+        result = {"terms": self.plane.lookup_terms(self.memory.profile, text[:4000], project)}
+        if len(text) > 4000:
+            result["note"] = "已检查前 4000 字，请分段查询剩余文本"
+        return result
+
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.core_mode and name in {"memory_recall", "records_search"}:
             return self._core_search(name, arguments)
         if self.core_mode and name == "event_read":
             return self._core_event_read(arguments)
+        if self.core_mode and name == "term_lookup":
+            return self._core_term_lookup(arguments)
         if self.core_mode and name == "session_checkpoint":
             days = library_setting(self.memory.profile, "retention.conversation_days", 90)
             return self.plane.library(self.memory.profile).checkpoint(

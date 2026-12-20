@@ -101,7 +101,9 @@ class HttpTransport:
                     "enabled": False, "errors": [], "upstreams": {},
                 })(),
             }, origin)
-        if getattr(self.server, "core_mode", False) and (route.startswith("/admin") or route in CONSOLE_FILES):
+        # 新核心只开放术语表的管理接口，其余管理接口和控制台页面仍不提供。
+        if (getattr(self.server, "core_mode", False) and (route.startswith("/admin") or route in CONSOLE_FILES)
+                and not route.startswith("/admin/terms")):
             return self._json(404, {"error": "LINKEE_CORE=core 暂不提供管理接口，请使用 /mcp"}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
@@ -233,7 +235,7 @@ class HttpTransport:
             headers_out = self._cors(origin)
             headers_out["WWW-Authenticate"] = "Bearer"
             return self._json(401, {"error": "unauthorized"}, origin, headers_out)
-        if method in {"POST", "PUT", "DELETE"} and route.startswith((
+        if not getattr(self.server, "core_mode", False) and method in {"POST", "PUT", "DELETE"} and route.startswith((
             "/admin/memories/", "/admin/experiences/", "/admin/materials/", "/admin/terms", "/admin/records/", "/admin/shares/",
         )):
             from linkeemem.engine.capabilities.memory.providers.migrations import library_error
@@ -464,11 +466,15 @@ class HttpTransport:
             from linkeemem.terms import manage
 
             workspace = self._workspace(query) if method == "GET" else str((payload or {}).get("workspace") or "")
+            profile = self.server.profile if personal else workspace
             try:
-                result = manage(self.server.profile if personal else workspace, term_action, payload or {})
+                if getattr(self.server, "core_mode", False):
+                    result = self.server.plane.manage_terms(profile, term_action, payload or {})
+                else:
+                    result = manage(profile, term_action, payload or {})
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
-            return self._json(200, result, origin)
+            return self._json(200, {**result, "workspace": profile}, origin)
         if route in {"/admin/events", "/admin/event"}:
             from . import events
             if method != "GET":

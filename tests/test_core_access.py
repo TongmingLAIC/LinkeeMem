@@ -75,7 +75,7 @@ class CoreAccessTests(unittest.TestCase):
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                           "memory_import_conversation", "records_ingest", "evolution_ingest",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",
-                          "event_read"})
+                          "event_read", "term_lookup"})
         for term in ("memory_forget_topic", "summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
         recall = next(t for t in tools if t["name"] == "memory_recall")
@@ -127,7 +127,7 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(self.transport.handle("GET", "/health", {}, b"").body)
 
         self.assertEqual(health()["memory_mode"], "core")
-        self.assertEqual(health()["core_version"], 4)
+        self.assertEqual(health()["core_version"], 5)
         self.assertFalse(self.db.exists())
         mid = self.call(self.owner, "memory_save", content="可读取")["id"]
         with self.assertRaisesRegex(ValueError, "core.db"):
@@ -313,6 +313,47 @@ class CoreAccessTests(unittest.TestCase):
             self.assertEqual([(e["team"], [m["id"] for m in e["members"]]) for e in page["events"]],
                              [("beta", [refs["beta"]])])
         self.assertEqual(len(self.call(cross, "event_read", key="X10001")["events"]), 1)
+
+    def test_admin_terms_live_in_the_team_library_and_feed_every_role(self) -> None:
+        def request(method: str, route: str, data: dict | None = None, token: str = ADMIN_TOKEN, status: int = 200) -> dict:
+            body = b"" if data is None else json.dumps(data).encode()
+            result = self.transport.handle(method, route, {
+                "Authorization": "Bearer " + token, "Content-Length": str(len(body)),
+                "Content-Type": "application/json",
+            }, body)
+            self.assertEqual(result.status, status, result.body)
+            return json.loads(result.body)
+
+        headers = {"Authorization": "Bearer " + ADMIN_TOKEN}
+        # 核心模式只开放术语的管理接口；成员令牌不能改术语。
+        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 404)
+        request("GET", "/admin/terms", token=self.owner, status=401)
+        word = {"term": "仓库管理系统", "aliases": ["WMS", "仓管平台"], "english": "warehouse-management"}
+        page = request("POST", "/admin/terms", {"workspace": "alpha", **word})
+        item = page["items"][0]
+        self.assertEqual((page["workspace"], page["written"], item["term"], item["english"]),
+                         ("alpha", 1, word["term"], word["english"]))
+        self.assertEqual(request("GET", "/admin/terms?workspace=alpha")["items"], [item])
+        bot = self.issue("robot", role="team_bot")
+        for token in (self.owner, self.other, bot):
+            self.assertEqual(self.call(token, "term_lookup", text="使用 WMS")["terms"][0]["term"], word["term"])
+            self.assertEqual(self.call(token, "term_lookup", list=True)["terms"],
+                             [{"term": word["term"], "aliases": word["aliases"]}])
+        # 成员写入的记忆按术语补标准词后，别的成员在获得授权时能用手里的说法查到。
+        mid = self.call(self.owner, "memory_save", content="仓管平台升级完成")["id"]
+        self.assertIn(mid, [m["id"] for m in self.call(self.admin, "memory_recall", query="WMS")["memories"]])
+        self.call(self.owner, "records_ingest", records=[
+            {"type": "note", "data": {"text": "WMS 明日停机"}, "timestamp": "2026-01-02"}])
+        segment = self.call(self.admin, "records_search", query="仓库管理系统")["results"]
+        self.assertEqual(len(segment), 1)
+        self.assertIn("anchor", segment[0]["matchSource"].split("+"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM mentions").fetchone()[0], 1)
+        self.assertEqual(request("POST", "/admin/terms/delete", {"workspace": "alpha", "id": item["id"]})["written"], 1)
+        self.assertFalse(self.call(bot, "term_lookup", text="WMS")["terms"])
+        self.assertEqual(self.call(self.admin, "memory_recall", query="WMS")["memories"], [])
+        self.assertFalse((self.storage / "beta").exists())
+        self.assertFalse(list(self.storage.rglob("memory.db")))
 
     def test_events_expose_only_visible_members_and_keys(self) -> None:
         policy = self.transport.gate.store

@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from . import entities
 from .ingest import insert, prepare
 from .redact import redact
 from .visibility import memory_hit, where
@@ -80,6 +81,7 @@ def checkpoint(db: sqlite3.Connection, person: str, session_key: str, project: s
     prepared, rejected, _ = prepare(
         [{"type": "conversation", "data": data, "timestamp": datetime.now(timezone.utc).isoformat()}],
         person=person, project=project, session_key=session_key, retention={"retention.conversation_days": days},
+        words=entities.words(db, project),
     )
     if rejected:
         raise ValueError("交接点未保存，请检查会话号和要点。")

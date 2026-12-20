@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import events
+from . import entities, events
 from .embedding import SegmentProvider, Vector, encode_query, encode_segments, store_vectors
 from .model import Memory, MemoryDraft, MemoryKind
 from .remember import WriteResult, active_evidence, clear_resolved_group, remember
@@ -46,6 +46,13 @@ class Core:
     def __init__(self, path: Path):
         self._store = Store(path)
 
+    def _words(self, project: str) -> tuple[dict, ...]:
+        """本库当前项目可用的术语。只读打开旧库时没有实体表。"""
+        with self._store.read() as db:
+            if db is None or "entities" not in _tables(db):
+                return ()
+            return tuple(entities.vocabulary(db, project))
+
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
         """每个写请求只申请一次库锁和事务，含批量写和显式取代。"""
@@ -63,7 +70,8 @@ class Core:
 
         prepared, rejected, notes = prepare(
             rows, person=person, layer=layer, project=project, session_key=session_key,
-            agent=agent, device=device, retention=retention, words=words, raw_turn=raw_turn,
+            agent=agent, device=device, retention=retention, words=words or self._words(project),
+            raw_turn=raw_turn,
         )
         if strict and (rejected or len(prepared) != len(rows)):
             raise ValueError("对话包含无效片段或超过单批上限，请检查消息并分批导入")
@@ -197,6 +205,8 @@ class Core:
         wanted = "events" in filters["include"]
         seen: list[list[dict]] = []
         with self._store.read() as db:
+            if db is not None and not words and "entities" in _tables(db):
+                words = tuple(entities.vocabulary(db, filters.get("project") or ""))
             memories, segments = ([], []) if db is None else rank(
                 db, query, filters, top_k=top_k, vector=vector, expand=expand, rerank=rerank, words=words,
                 collect=seen.append if wanted else None)
@@ -207,6 +217,36 @@ class Core:
         if wanted:
             page["events"] = block
         return page
+
+    def terms(self) -> list[dict]:
+        """术语表的全部条目，含各项目的术语。"""
+        with self._store.read() as db:
+            if db is None or "entities" not in _tables(db):
+                return []
+            return entities.items(db)
+
+    def vocabulary(self, project: str = "") -> list[dict]:
+        """当前项目可用的术语，通用术语和本项目的术语。"""
+        with self._store.read() as db:
+            if db is None or "entities" not in _tables(db):
+                return []
+            return entities.vocabulary(db, project)
+
+    def lookup_terms(self, text: str, project: str = "") -> list[dict]:
+        """文本里出现的术语，带标准词和释义。"""
+        with self._store.read() as db:
+            if db is None or "entities" not in _tables(db):
+                return []
+            return entities.lookup(db, text, project)
+
+    def manage_terms(self, action: str, payload: dict | None = None) -> dict:
+        """保存、导入或删除术语。先校验再开写事务，同一事务里重算已有片段和记忆的检索词。"""
+        payload = payload or {}
+        prepared = entities.prepare(action, payload)
+        with self.write() as db:
+            written = entities.manage(db, action, prepared, str(payload.get("id") or ""))
+            reindexed = entities.reindex(db) if written else {"segments": 0, "memories": 0}
+            return {"written": written, "items": entities.items(db), **reindexed}
 
     def event_read(self, filters: dict | None = None, *, event_id: str = "", key: str = "", between: Any = None,
                    cursor: str = "", limit: int = 50) -> dict:

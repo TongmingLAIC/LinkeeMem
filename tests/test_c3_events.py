@@ -14,10 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from linkeemem.core import Core, MemoryDraft
 from linkeemem.core.search_text import index_terms
-from linkeemem.core.store import CORE_VERSION, Store, _create_v1, _recall_v3, _segments_v2
+from linkeemem.core.store import (
+    CORE_VERSION, Store, _create_v1, _events_v4, _recall_v3, _segments_v2,
+)
 
 PERSON = "alice"
-STEPS = {1: (_create_v1,), 2: (_create_v1, _segments_v2), 3: (_create_v1, _segments_v2, _recall_v3)}
+STEPS = {1: (_create_v1,), 2: (_create_v1, _segments_v2), 3: (_create_v1, _segments_v2, _recall_v3),
+         4: (_create_v1, _segments_v2, _recall_v3, _events_v4)}
 
 
 def sms(n: int, text: str) -> dict:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import json
 import os
 import stat
 import threading
@@ -210,7 +211,8 @@ class CorePlane:
 
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
-                       "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read"})
+                       "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
+                       "term_lookup"})
 
     @staticmethod
     def library(profile: str) -> Core:
@@ -306,6 +308,38 @@ class CorePlane:
         core = self.library(profile)
         with segment_provider() as provider:
             return core.recall(query, scope, budget, top_k=top_k, provider=provider, expand=expand, rerank=rerank)
+
+    def list_terms(self, profile: str, project: str = "") -> list[dict[str, Any]]:
+        """term_lookup 的 list 和网关路由只用名称与别名，不带释义。"""
+        return [{"term": row["term"], "aliases": list(row["aliases"])}
+                for row in self.library(profile).vocabulary(project)]
+
+    def lookup_terms(self, profile: str, text: str, project: str = "") -> list[dict[str, Any]]:
+        return self.library(profile).lookup_terms(text, project)
+
+    def manage_terms(self, profile: str, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """术语表存在核心库里。行业包是产品层的数据，读出来交给核心写入。"""
+        from .terms import PACKS
+
+        core = self.library(profile)
+        if action == "list":
+            return {"items": core.terms(), "packs": list(PACKS), "written": 0}
+        entries = []
+        if action == "import":
+            rows = payload.get("rows", [])
+            if not isinstance(rows, list):
+                raise ValueError("请提交 rows 数组")
+            entries.extend((row, "") for row in rows)
+            pack = payload.get("pack")
+            if pack:
+                if pack not in PACKS:
+                    raise ValueError("请选择仓储、应急或制造行业包")
+                file = Path(__file__).parent / "term_packs" / f"{pack}.json"
+                entries.extend((row, pack) for row in json.loads(file.read_text("utf-8")))
+            if not entries:
+                raise ValueError("请选择数据行或行业包")
+            payload = {"entries": entries}
+        return {**core.manage_terms(action, payload), "packs": list(PACKS)}
 
     def read_events(self, profile: str, filters: dict, **options: Any) -> dict:
         """事件读取沿用召回的身份解析，交接点只对本人可见。"""
