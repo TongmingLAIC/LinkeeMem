@@ -46,13 +46,15 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 先选好连接和项目，再按问题选择工具。精简档只列部分工具，实际调用仍受角色权限和功能开关限制。
 
+新生成的配置和 HTTP 精简档默认按权限列出 `records_search`、`event_read` 和 `session_checkpoint`。`LINKEE_RECORDS=0` 将记录与事件工具从清单隐藏。旧本地配置沿用原清单。
+
 | 用户想做什么 | 先用哪个工具 | 怎么接着做 |
 | --- | --- | --- |
 | “最近有哪些偏好和决定？” | `memory_brief` | 开场查一次，默认只列智能体写入和导入的内容。带 `truncated` 时按记忆 id 取全文。 |
 | “上次我们怎么决定的？” | `memory_recall` | 用明确的主题查记忆或经验。要核对出处传 `include=["evidence"]`。 |
 | “这条记忆被替换了吗？” | `memory_get` | 传记忆 id 取全文和状态。只有主题时先召回。 |
-| “那天的系统原文怎么写？” | `records_search` | 记录层启用后传 `query`，可用 `between` 和 `source_type` 缩小范围。 |
-| “订单从提报到签收经过哪些步骤？” | `event_read` | 记录层启用后用单号 `key`、事件 `id` 或时间段 `between` 查经过。 |
+| “那天的系统原文怎么写？” | `records_search` | 传 `query`，可用 `between` 和 `source_type` 缩小范围。 |
+| “订单从提报到签收经过哪些步骤？” | `event_read` | 用单号 `key`、事件 `id` 或时间段 `between` 查经过。 |
 | “先把进度存下，下次继续。” | `session_checkpoint` | 写入 `session_key` 和 `note`。恢复进度用 `memory_brief`，传相同的 `session_key` 和 `sections=["session"]`。 |
 | “有没有现成的操作指南？” | `skill_search` | 按任务搜技能，再用 `skill_get` 按名称读全文。两步复用同一个读操作。 |
 | “这些说法互相矛盾，怎么处理？” | `conflict_list` | 先展示冲突双方。用户确认后才用 `conflict_resolve` 处理本人的个人冲突。 |

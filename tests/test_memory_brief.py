@@ -231,6 +231,10 @@ class ToolProfileTests(unittest.TestCase):
     def test_full_lists_everything_the_role_may_use_and_compact_lists_the_everyday_few(self):
         member, bot = self.world.member, self.bot
         full, bot_full = self.names(member), self.names(bot)
+        os.environ.pop("LINKEE_RECORDS", None)
+        self.assertEqual(self.names(member), full)
+        self.assertEqual(self.names(bot), bot_full)
+        self.assertTrue({"records_search", "event_read", "records_ingest"}.isdisjoint(full))
         for name in ("memory_brief", "memory_recall", "kb_search", "skill_search", "operation_begin"):
             self.assertIn(name, full)
         for name in ("memory_rollup", "workspace_gc", "dream_configure"):

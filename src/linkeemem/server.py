@@ -787,7 +787,10 @@ class Server:
                 continue
             extras.append(public)
         tools = [*TOOLS.values(), *extras]
-        if os.getenv("LINKEE_RECORDS", "0") != "1":
+        # 新模板和 HTTP 默认列出记录工具。仅切换显示档位不能改变旧客户端的默认值。
+        default_profile = getattr(self, "default_tool_profile", "full")
+        records_default = "1" if default_profile == "compact" else "0"
+        if os.getenv("LINKEE_RECORDS", records_default) != "1":
             tools = [tool for tool in tools if tool["name"] not in {"records_ingest", "records_search", "event_read"}]
         auth = current_auth.get()
         # 列出来的和调得动的用同一个判断：scopes 写成 * 也一样，管理员专属和进程级的工具照样不列。
@@ -801,8 +804,6 @@ class Server:
             tools = authorized
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
-        # 独立网关可复用这个方法，未指定默认档时沿用已有清单。
-        default_profile = getattr(self, "default_tool_profile", "full")
         if tool_profile(default_profile) == "compact":
             descriptions = COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
             tools = [

@@ -242,7 +242,7 @@ Memory can be read and written without any model or embedding configuration. For
 
 ### Tool list profile
 
-Newly generated configurations and the HTTP server default to `compact`. The list includes `session_checkpoint` and, with `LINKEE_RECORDS=1`, `records_search` and `event_read`. Set `LINKEE_TOOL_PROFILE=full` to list all available tools. An explicit profile in the client environment takes precedence over `.env`. Existing local configurations keep their original lists, including the earlier compact list. To adopt the new list, add `LINKEE_DEFAULT_TOOL_PROFILE=compact` to the client environment and remove any explicit `full` override. Restart the server after changes. Tools omitted from the list remain callable by name with the same input schemas and permissions.
+Newly generated configurations and the HTTP server default to `compact`. The list includes `session_checkpoint`, `records_search` and `event_read` when permitted. Set `LINKEE_RECORDS=0` to hide the record and event tools. Set `LINKEE_TOOL_PROFILE=full` to list all available tools. An explicit profile in the client environment takes precedence over `.env`. Existing local configurations keep their original lists, including the earlier compact list. To adopt the new list, add `LINKEE_DEFAULT_TOOL_PROFILE=compact` to the client environment and remove any explicit `full` override. Restart the server after changes. Tools omitted from the list remain callable by name with the same input schemas and permissions.
 
 The handshake instructions are a piece of text handed to the client at handshake, which clients usually put into the system prompt. With `LINKEE_BRIEF_IN_INSTRUCTIONS=1` the end of that text carries the latest 10 preferences and decisions, only those the caller may see. They are then in the system prompt on every turn: if something that should not be obeyed slips into memory, it affects every later answer, far more than with recall on demand, so this is off by default. Without it the agent calls `memory_brief` once at the start of a conversation, as `SKILL.md` says, and gets the same content at the cost of one more call. Restart the service after changing either setting.
 
@@ -440,13 +440,13 @@ The project welcomes collaboration with researchers, developers, operating-syste
 
 ### Records and evidence (0.4.0)
 
-Set `LINKEE_RECORDS=1` to list the ingestion and search tools. Raw user turns use the records table by default. Pass `include=["memory","records","evidence"]` to recall memories with records and visible sources. A member can save a session checkpoint and submit a memory for sharing. Review pending shares in LinkeeMemAdmin.
+New clients and HTTP list `records_search` by default. The full profile also lists `records_ingest` when permitted. On older local deployments, set `LINKEE_RECORDS=1` and use the full profile to list both. Raw user turns use the records table by default. Pass `include=["memory","records","evidence"]` to recall memories with records and visible sources. A member can save a session checkpoint and submit a memory for sharing. Review pending shares in LinkeeMemAdmin.
 
 For a large collection of embedded records, install the optional `linkeemem[ann]` extra with `uv sync --locked --extra ann`. Keep `--extra ann` on subsequent `uv run --locked --extra ann …` commands. The first eligible search builds an in-memory HNSW index. The service checks access on each request and recomputes cosine similarity for visible candidates. Small or narrowly filtered queries, a disabled plane cache, or an unavailable index use exhaustive search. To remove the extra, run `uv sync --locked` and restart. No database migration or re-embedding is needed.
 
 ### Events (0.5.0)
 
-Records with a shared labeled order, transaction, tracking or reservation number form an event. Use `event_read` with its `key`, `id` or `between` interval. Add `events` to `memory_recall.include` or `records_search.include` to receive the visible timeline. `LINKEE_RECORDS=1` lists `event_read` and the record tools.
+Records with a shared labeled order, transaction, tracking or reservation number form an event. Use `event_read` with its `key`, `id` or `between` interval. Add `events` to `memory_recall.include` or `records_search.include` to receive the visible timeline.
 
 Use `memory_recall` for a decision you remember by topic and `memory_get` for a known memory ID. For the original text in the records layer, use `records_search` with a keyword and optional time or source filters. When two accounts conflict, show both to the user before acting.
 

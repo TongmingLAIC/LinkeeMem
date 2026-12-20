@@ -83,13 +83,20 @@ class LaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = render(Path(directory))["active"]
             env = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["linkeemem"]["env"]
-            with mock.patch.dict(os.environ, {**env, "LINKEE_RECORDS": "1"}):
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("LINKEE_RECORDS", None)
                 os.environ.pop("LINKEE_TOOL_PROFILE", None)
                 app, _ = build(directory)
                 try:
                     names = {tool["name"] for tool in app.tool_definitions()}
                     self.assertTrue({"records_search", "session_checkpoint", "event_read", "memory_forget_topic"} <= names)
                     self.assertNotIn("conflict_list", names)
+                    self.assertNotIn("records_ingest", names)
+                    os.environ["LINKEE_RECORDS"] = "0"
+                    self.assertEqual({t["name"] for t in app.tool_definitions()},
+                                     names - {"records_search", "event_read"})
+                    os.environ["LINKEE_RECORDS"] = "1"
+                    self.assertEqual({t["name"] for t in app.tool_definitions()}, names)
                     os.environ["LINKEE_TOOL_PROFILE"] = "full"
                     self.assertIn("conflict_list", {tool["name"] for tool in app.tool_definitions()})
                 finally:

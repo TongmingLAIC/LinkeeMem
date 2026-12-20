@@ -69,16 +69,21 @@ class HttpTransportTests(unittest.TestCase):
             reply = post(transport, {"jsonrpc": "2.0", "method": "tools/list", "id": 2, "params": {}})
             names = {t["name"] for t in decode(reply)["result"]["tools"]}
             self.assertIn("session_checkpoint", names)
-            self.assertEqual("records_search" in names, records == "1")
-            self.assertEqual("event_read" in names, records == "1")
+            self.assertEqual("records_search" in names, records != "0")
+            self.assertEqual("event_read" in names, records != "0")
+            self.assertEqual("records_ingest" in names, profile == "full" and records != "0")
             self.assertEqual("conflict_list" in names, profile == "full")
 
-        for profile, records in ((None, "0"), (None, "1"), ("full", "1")):
+        for profile, records in ((None, None), (None, "0"), (None, "1"),
+                                 ("full", None), ("full", "0"), ("full", "1")):
             with (
                 self.subTest(profile=profile, records=records),
                 tempfile.TemporaryDirectory() as tmp,
-                mock.patch.dict(os.environ, {"LINKEE_RECORDS": records}),
+                mock.patch.dict(os.environ, {}),
             ):
+                os.environ.pop("LINKEE_RECORDS", None)
+                if records is not None:
+                    os.environ["LINKEE_RECORDS"] = records
                 os.environ.pop("LINKEE_TOOL_PROFILE", None)
                 if profile:
                     os.environ["LINKEE_TOOL_PROFILE"] = profile

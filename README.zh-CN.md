@@ -242,7 +242,7 @@ uv run --locked python scripts/run_http.py
 
 ### 工具清单的档位
 
-新生成的配置和 HTTP 服务默认使用 `compact` 档，列出 `session_checkpoint`，开启 `LINKEE_RECORDS=1` 后还会列出 `records_search` 和 `event_read`。要列出全部可用工具，设 `LINKEE_TOOL_PROFILE=full`。客户端的显式配置优先于 `.env`。已有本地配置保留原清单，包括旧版精简档。要切换到新版精简档，可在客户端环境中加上 `LINKEE_DEFAULT_TOOL_PROFILE=compact`，并移除显式设置的 `full`。修改后重启服务。清单省略的工具仍可按名字调用，入参和角色权限保持原样。
+新生成的配置和 HTTP 服务默认使用 `compact` 档，按权限列出 `session_checkpoint`、`records_search` 和 `event_read`。可设 `LINKEE_RECORDS=0` 隐藏记录和事件工具。要列出全部可用工具，设 `LINKEE_TOOL_PROFILE=full`。客户端的显式配置优先于 `.env`。已有本地配置保留原清单，包括旧版精简档。要切换到新版精简档，可在客户端环境中加上 `LINKEE_DEFAULT_TOOL_PROFILE=compact`，并移除显式设置的 `full`。修改后重启服务。清单省略的工具仍可按名字调用，入参和角色权限保持原样。
 
 握手说明是握手时交给客户端的一段文字，客户端通常把它放进系统提示词。设 `LINKEE_BRIEF_IN_INSTRUCTIONS=1` 后，这段文字的末尾带上最近的 10 条偏好和决定，只带调用方有权看的。它因此每一轮都在系统提示词里：记忆里混进了不该听的话，影响的是之后每一次回答，比按需召回时大得多，所以默认不带。不带时智能体按 `SKILL.md` 的约定在对话开始时调用一次 `memory_brief`，拿到的是同样的内容，只是多一次调用。这两项改完都要重启服务。
 
@@ -440,13 +440,13 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 
 ### 记录与证据（0.4.0）
 
-设置 `LINKEE_RECORDS=1` 后，工具列表提供记录写入与检索。新的用户原话默认保存到记录表。召回时传入 `include=["memory","records","evidence"]` 可查看匹配记录和可见出处。成员可保存交接点，并将本人记忆提交给管理平台审批共享。
+新配置和 HTTP 默认列出 `records_search`，完整档还会按权限列出 `records_ingest`。已有本地部署设 `LINKEE_RECORDS=1` 并使用完整档即可列出两者。新的用户原话默认保存到记录表。召回时传入 `include=["memory","records","evidence"]` 可查看匹配记录和可见出处。成员可保存交接点，并将本人记忆提交给管理平台审批共享。
 
 已有大量记录向量时，可用 `uv sync --locked --extra ann` 安装可选依赖 `linkeemem[ann]`。随后用 `uv run --locked --extra ann …` 启动，保留该选项。首次符合条件的查询会在内存中建立 HNSW 索引。每次查询都重新检查可见范围，并对可见候选精算余弦相似度。数据量小、筛选范围窄、缓存关闭或索引不可用时走全量检索。运行 `uv sync --locked` 并重启即可移除可选依赖，无需迁移数据库或重算向量。
 
 ### 事件（0.5.0）
 
-系统记录可按具名订单号、交易号、运单号和预订号归并。设置 `LINKEE_RECORDS=1` 后，可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。
+系统记录可按具名订单号、交易号、运单号和预订号归并。可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。
 
 知道主题、想查上次的决定，用 `memory_recall`。已有记忆编号、想看全文，用 `memory_get`。要核对记录层里的原文，用 `records_search` 搜关键词，可限定时间和来源。遇到矛盾说法，先向用户展示双方内容并请用户确认。
 
