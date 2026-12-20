@@ -263,7 +263,7 @@ uv run --locked python scripts/run_http.py
 - **来源**：每条结果带 `origin`。`agent` 是智能体用 `memory_save` 写的；`model` 是模型生成的，包括后台从文档和对话里抽出的偏好和事实、经验、团队汇总；`import` 是导入的对话原文和用户原话。它由服务端按写入路径填，工具参数改不了，`memory_get` 读到的也带它。只想要其中某几种时传 `origin`，一个值或一组值都行，同样在库里先过滤。取值不对时忽略并在 `note` 里说明，不让调用失败。升级前写入的记忆在第一次打开旧库时按它已有的来源信息补上。
 - **最近的偏好和决定**：`memory_brief` 不需要查询词，按时间从新到旧列出，能看的范围和 `memory_recall` 相同。默认取偏好和决定两类、最多 20 条，`limit` 最多到 50；默认只列 `origin` 为 `agent` 和 `import` 的，经验只列评测已通过的。要别的类别或来源时用 `kinds`、`origin` 换。每条最多显示 160 字，超出时截断并带 `truncated: true`，全文用 `memory_get` 取。一次最多显示 4000 字，还有更早的没列出时 `hasMore` 为 `true`。
 - **按人授权**：开启团队令牌后，每个人能看的范围（团队记忆、本人的、被授权看的）同样在库里先过滤。别人新写的记忆不会把本人的挤出结果。
-- **时间**：召回结果带两个时间，都是 UTC。`createdAt` 是写入时间；`occurredAt` 是事件发生的时间，`memory_save` 传 `occurredAt`（ISO 8601，不带时区按 UTC）时以它为准，不传时等于写入时间。内容矛盾时以 `occurredAt` 较新的为准。回答“什么时候”按 `occurredAt`。
+- **时间**　`createdAt` 是写入时间，`occurredAt` 是事件发生时间，均为 UTC。用 `memory_save` 可传入 ISO 8601 格式的 `occurredAt`，省略时取写入时间。回答“什么时候”看 `occurredAt`。内容冲突时，向用户展示两种说法及各自的时间，请用户确认。
 - **替换**：`memory_save` 带 `supersedes` 填旧记录 id 时，新记录写入，旧记录转为已替换，不再被召回，`memory_get` 仍能查到。只能替换同一个 `person`、同一 `layer` 的有效记录，否则拒绝且不写入。
 - **去重**：同一个 `person`、`kind`、`scope`、`layer` 下，内容在忽略大小写、空白和末尾标点后完全相同时，不再写入，返回已有记录的 `id` 并带 `deduplicated: true`。显式传了 `occurredAt` 时，发生时间也要相同才算重复。设 `LINKEE_MEMORY_DEDUP=0` 关闭。
 - **导入对话**：`memory_import_conversation` 把一段已有的对话按轮写入，每轮一条，内容前加说话人，带 `sessionKey` 和 `occurredAt`。一次最多 100 轮；先检查全部轮次再写，有一轮格式不对就一条都不写。不触发经验生成，重复导入同一段不会多存。
@@ -445,6 +445,10 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 ### 事件（0.5.0）
 
 系统记录可按具名订单号、交易号、运单号和预订号归并。设置 `LINKEE_RECORDS=1` 后，可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。
+
+知道主题、想查上次的决定，用 `memory_recall`。已有记忆编号、想看全文，用 `memory_get`。要核对记录层里的原文，用 `records_search` 搜关键词，可限定时间和来源。遇到矛盾说法，先向用户展示双方内容并请用户确认。
+
+暂停任务时用 `session_checkpoint` 保存进度和下一步。下次在同一项目中调用 `memory_brief`，传原来的 `session_key` 和 `sections=["session"]` 读取交接记录。更多例子见[工具选择指南](skills/linkeemem/SKILL.md)。
 
 ### 整理与遗忘（0.6.0）
 

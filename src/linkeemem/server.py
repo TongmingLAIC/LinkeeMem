@@ -62,7 +62,9 @@ from linkeemem.gateway import Gateway
 
 INSTRUCTIONS = (
     "LinkeeMem 是一份共享记忆。接入本服务的智能体读写同一份数据。"
-    "对话开始时先调一次 memory_brief，取回最近的偏好和决定；要查某件具体的事用 memory_recall。"
+    "开始对话用 memory_brief 看近期偏好和决定，接续进度时带上 session_key 和 session 分区。"
+    "查具体约定用 memory_recall，已有记忆 id 用 memory_get。记录层开启时，查原文用 records_search，按单号查经过用 event_read。"
+    "遇到 conflict 时列出不同说法，请用户确认。按主题遗忘先用 memory_forget_topic 预览，用户选定后再归档。"
     "个人偏好、私密事实和决定请用 memory_save；不要把私密内容写进文档、表格或图谱。"
     "文档（kb_*）、表格（db_*）和图谱（graph_*）是团队公共资料：同一团队里大家都能读，适合放可公开的说明、数据和关系，不适合放个人隐私。"
     "一段多步骤任务结束后调用 evolution_ingest，把可复用过程收成待评测的经验。经验写在同一份记忆里，评测通过前不是可直接使用的技能。"
@@ -96,30 +98,30 @@ def brief_in_instructions() -> bool:
 # LINKEE_TOOL_PROFILE=compact 时只列这些工具，描述换成一行。没列出来的照样可以按名字调用，
 # 已有本地配置继续使用原清单。新模板和 HTTP 入口还会列出记录和交接工具。
 LEGACY_COMPACT_TOOLS = {
-    "grants_list": "查看谁能读我的个人记忆、我能读谁的记忆及其授权范围。",
-    "memory_brief": "按时间取最近的偏好和决定，不需要查询词；对话开始时调一次。",
-    "memory_recall": "按内容召回记忆，最多 top_k 条（默认 8）；查某件具体的事时用，可按人、设备、来源筛选。结果带 conflict 时，把两种说法都告诉用户，请用户确认。",
-    "memory_save": "把一条事实、偏好或决定写进长期记忆；可带 supersedes 替换自己写的旧记忆。",
-    "memory_save_batch": "一次写入多条记忆，不查重；内容可能重复时先用 memory_recall 查一遍。",
-    "memory_get": "按 id 读一条记忆，已归档的也能读到。",
-    "memory_forget": "按 id 归档一条记忆，召回不再返回。",
-    "memory_forget_topic": "先预览主题遗忘范围，再确认归档本人的条目。",
-    "skill_search": "按语义找技能（流程、指南、手册），返回简介和名字。",
-    "skill_get": "按名字读一份技能的全文。",
-    "evolution_ingest": "提交一轮对话，攒够轮次后由服务沉淀经验；服务没配模型时返回 prompt，由当前智能体的模型作答。",
-    "evolution_continue": "把模型按上一次 prompt 给出的 JSON 交回来，继续沉淀。",
-    "evolution_run": "立刻处理这段对话，以及同一会话里已经排队的轮次，不等攒够。",
-    "evolution_status": "查看后台沉淀的状态，以及模型是否已配置。",
-    "operation_begin": "开始一次操作并拿到 operation_id；要求 operation_id 的工具要先调它。",
-    "operation_close": "结束一次操作。",
+    "grants_list": "谁能读我的个人记忆？我能读谁的？查授权范围和期限。",
+    "memory_brief": "新对话先看近期偏好和决定。续接上次进度传 sections=[\"session\"] 和 session_key。",
+    "memory_recall": "上次怎么定的？按主题查记忆和经验。按 occurredAt 看时间，遇到 conflict 展示双方并请用户确认。",
+    "memory_save": "记住一条长期事实、偏好或决定。明确改口时用 supersedes 指向本人的旧记忆。",
+    "memory_save_batch": "一次导入多条独立记忆，最多 200 条，不查重。更正旧记忆用 memory_save。",
+    "memory_get": "已有记忆 id，查全文或历史状态。可读被替换或归档的条目。",
+    "memory_forget": "忘掉指定的一条记忆，按 id 归档。按主题清理用 memory_forget_topic。",
+    "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
+    "skill_search": "想找可复用的操作指南？按任务搜技能名称和简介，先取得 operation_id。",
+    "skill_get": "已知技能名，带 operation_id 读取完整操作步骤。",
+    "evolution_ingest": "完成多步任务后提交对话，积累可复用经验。返回 needsModel 时按 prompt 作答。",
+    "evolution_continue": "上一步返回 needsModel 时，用原 sessionKey 交回按 prompt 生成的 JSON。",
+    "evolution_run": "要求立即生成经验时，处理本轮对话和同一会话已排队的内容。",
+    "evolution_status": "检查是否已配置模型、当前记忆库和经验生成状态。",
+    "operation_begin": "工具要求 operation_id 时先调用。实时查询用 mode=read、pin_workspace=false，修改用 mode=write。",
+    "operation_close": "完成或中断一组操作后，用原 operation_id 关闭操作。",
 }
 
 
 COMPACT_TOOLS = {
     **LEGACY_COMPACT_TOOLS,
-    "records_search": "按内容、时间和来源查找可见的原始记录。",
-    "event_read": "按单号、事件编号或时间段查看同一事件的记录。",
-    "session_checkpoint": "为当前会话保存交接要点，供下次简报读取。",
+    "records_search": "当时的原文怎么写？按关键词搜原始记录，可限定时间和来源。",
+    "event_read": "一张单经历了哪些步骤？按单号 key、事件 id 或时间段 between 查经过。",
+    "session_checkpoint": "下次要从这里接着做？用 session_key 和 note 保存本人进度与下一步。",
 }
 
 
@@ -199,18 +201,15 @@ _DEVICE_PARAM = {
 TOOLS: dict[str, dict[str, Any]] = {
     "grants_list": {
         "name": "grants_list",
-        "description": "列出授予我、由我授予的个人记忆读取权限，以及项目、类型、期限和原因。",
+        "description": "需要核对个人记忆的读取权限时，查看谁授权给我、我授权给谁，以及项目、类型、期限和原因。",
         "inputSchema": {**_OBJECT, "properties": {"profile": {"type": "string"}}},
     },
     "memory_save": {
         "name": "memory_save",
         "description": (
-            "把事实、偏好或决定写入记忆。个人隐私和偏好必须走本工具，不要写进 kb/db/graph（那三类是团队公共资料）。"
-            "启用团队令牌后，个人层只本人和被授权的人能召回；团队层全员可见。"
-            "agent 只用于标记来源，不隔离数据。"
-            "写入前先用 memory_recall 查一下：已有相同内容就不要再写；"
-            "新内容推翻了某条旧记录（例如偏好变了），把旧记录的 id 填进 supersedes，旧记录会被替换。"
-            "同一个人、同一 kind 下内容完全相同的记录服务端会自动去重，返回已有记录的 id 并标记 deduplicated。"
+            "用户要求记住一条事实、偏好或决定时写入。私密内容用个人层，避免写入团队公共资料 kb/db/graph。agent 只标记来源。"
+            "有读取权限时先用 memory_recall 查重。用户明确改口时，把同人同层的有效旧记忆 id 传给 supersedes。过去的事件填 occurredAt。"
+            "团队模式下个人记忆仅本人和获授权者可读。完全重复时可能返回已有 id 和 deduplicated。"
         ),
         "inputSchema": {
             **_OBJECT,
@@ -243,12 +242,9 @@ TOOLS: dict[str, dict[str, Any]] = {
     "memory_save_batch": {
         "name": "memory_save_batch",
         "description": (
-            "批量写入共享记忆，一次最多 200 条：一次事务、一次向量化，比逐条 memory_save 快得多，"
-            "适合导入历史记录、批量入库。items 每条是 {content, kind?, metadata?}；"
-            "scope、person、layer、occurredAt 对所有条目生效，kind 是没写 kind 的条目的默认值。"
-            "不做查重也不支持 supersedes：内容可能重复时先自己 memory_recall 查一遍，"
-            "要推翻旧记录用逐条 memory_save。超长 content 截到 4000 字，空条目跳过并计入 skipped，"
-            "超出 200 条的部分不写入，这些修正都会在返回里说明。"
+            "需要一次导入多条独立的事实、偏好或决定时用。items 最多 200 条，每条含 content，可带 kind 和 metadata。"
+            "同一批共用 scope、person、layer 和 occurredAt。此工具不查重，不支持 supersedes。更正单条用 memory_save，导入逐轮聊天用 memory_import_conversation。"
+            "正文超过 4000 字会截断，空条目计入 skipped，超过 200 条的部分不写入。"
         ),
         "inputSchema": {
             **_OBJECT,
@@ -290,9 +286,8 @@ TOOLS: dict[str, dict[str, Any]] = {
     "memory_import_conversation": {
         "name": "memory_import_conversation",
         "description": (
-            "把一段已有的对话记录导入共享记忆，每一轮存成一条，带说话人和发生时间，之后能用 memory_recall 按内容和时间查到。"
-            "用于导入历史聊天，不用于当前对话（当前对话用 memory_save 或 evolution_ingest）。"
-            "不触发经验生成。一次最多 100 轮，超过请分批。同一句话在同一时间只存一次。"
+            "已有一段历史聊天要按发言顺序保存时，传 sessionKey 和 messages 并保留说话人和发生时间。一次最多 100 轮，同一时间的相同话语只存一次。"
+            "导入本身不生成经验。要从刚完成的任务提炼做法，用 evolution_ingest。"
         ),
         "inputSchema": {
             **_OBJECT,
@@ -324,7 +319,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_get": {
         "name": "memory_get",
-        "description": "按 id 读取一条记忆，包括已被替换或删除的记录，返回状态、写入时间和它替换了哪条记录。",
+        "description": "拿到记忆 id 后，查简报截断的全文、写入时间、状态或替换关系。已归档和被替换的条目也能读取。只知道主题时先用 memory_recall。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"id": {"type": "string"}},
@@ -333,7 +328,11 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，结果带 conflict 时，把两种说法都告诉用户，请用户确认。每条结果带 origin：agent 是智能体写的，model 是模型生成的，import 是导入的对话和用户原话；只想要其中某几种时传 origin。",
+        "description": (
+            "用户问某件具体的事、之前的约定或做法时，用 query 按内容查记忆和经验。已知记忆 id 用 memory_get，查系统原文用 records_search，按单号看经过用 event_read。"
+            "按相关度返回，top_k 默认 8，上限 100。无结果时可换原词。hasMore 为 true 时可缩小范围。用 person、device、origin 或项目筛选，layer 可选 team 或 member。"
+            "回答时间看 occurredAt，写入时间看 createdAt。核对出处可传 include=[\"evidence\"]。遇到 conflict 时展示两种说法，请用户确认。"
+        ),
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -371,12 +370,16 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_brief": {
         "name": "memory_brief",
-        "description": "按时间取最近的偏好和决定，不需要查询词。对话开始时调一次，先知道有哪些长期有效的背景；要查某件具体的事再用 memory_recall。默认列 preference 和 decision 两类、最多 limit 条（默认 20，上限 50），按事件时间从新到旧，只列当前调用者有权看的记忆。每条内容超过 160 字的截断显示并标 truncated，全文用 memory_get 取。默认只列智能体写的和用户原话（origin 为 agent、import）；模型从资料和对话里抽出的不列，那些还没有人确认过，待评测的经验也不列。需要时传 kinds 和 origin 调整，不认识的值会被忽略，并在返回的 note 里说明。",
+        "description": (
+            "开始对话时想了解最近的偏好和决定，调用一次即可，无需查询词。要接上次进度，传 sections=[\"session\"] 和保存交接时的 session_key。"
+            "默认按事件时间从新到旧列出 preference 和 decision，只取 agent 和 import 来源。可用 kinds、origin 调整。limit 默认 20，上限 50。"
+            "内容超过 160 字会标记 truncated，按 id 用 memory_get 取全文。要查某个具体问题用 memory_recall。"
+        ),
         "inputSchema": {
             **_OBJECT,
             "properties": {
                 "sections": {"type": "array", "items": {"type": "string", "enum": ["team", "member", "session"]},
-                             "description": "另列指定分区。team 按置顶、支持数和更新时间排列，member 只列本人偏好与决定，session 暂为空。"},
+                             "description": "另列指定分区。team 按置顶、支持数和更新时间排列，member 只列本人偏好与决定，session 配合 session_key 读取本人在当前项目的交接记录。"},
                 "budget": {"type": "object", "additionalProperties": False,
                            "properties": {key: {"type": "integer", "minimum": 0, "maximum": 4000}
                                           for key in ("team", "member", "session")},
@@ -407,7 +410,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "device_list": {
         "name": "device_list",
-        "description": "列出当前可见的接入设备（手机、手表、PC 等）及其绑定的智能体、最近活跃时间和记忆条数。团队模式下成员只看自己的设备和团队共享设备。",
+        "description": "想知道哪些设备写过记忆，或需要设备 id 筛选记忆时，查可见设备、绑定的智能体、最近活跃时间和记忆条数。团队成员只看本人和团队共享设备。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -420,7 +423,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_forget": {
         "name": "memory_forget",
-        "description": "按 id 归档一条记忆，召回不再返回。个人模式下 hard 为 true 会彻底删除；团队成员令牌即使传 hard 也只归档，只有团队管理员能彻底删除。",
+        "description": "用户明确要求忘掉某一条记忆时，按 id 归档，后续召回不再返回。涉及整个主题时先用 memory_forget_topic 预览。hard=true 会彻底删除，团队模式仅管理员可彻底删除。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"id": {"type": "string"}, "hard": {"type": "boolean"}},
@@ -429,7 +432,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup": {
         "name": "memory_rollup",
-        "description": "汇总团队记忆、已通过的经验和已批准的共享，返回提示词和 rollupId。",
+        "description": "要把多条已共享的内容汇总成团队共识时，按 query 收集团队记忆、已通过的经验和已批准的共享。用返回的 prompt 生成 JSON，再调用 memory_rollup_commit。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -446,7 +449,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup_commit": {
         "name": "memory_rollup_commit",
-        "description": "使用 memory_rollup 返回的 rollupId 提交团队记忆。每条结果的 sources 必须引用本次候选编号。",
+        "description": "已有 memory_rollup 返回的 rollupId 和汇总结果时，用 output 提交团队记忆。每条结果的 sources 要引用这次的候选编号。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"output": {"type": "string"}, "rollupId": {"type": "string"}},
@@ -455,7 +458,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "evolution_ingest": {
         "name": "evolution_ingest",
-        "description": "提交一轮对话到共享记忆。攒够轮次后，若服务未配置模型，则返回 prompt，由当前智能体自己的模型作答。",
+        "description": "完成一项多步任务后，用 sessionKey 和 messages 提交本轮做法，积累可复用经验。服务配置模型时先入队。返回 needsModel 时按 prompt 生成 JSON 并调用 evolution_continue。要求立即处理用 evolution_run。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -469,8 +472,8 @@ TOOLS: dict[str, dict[str, Any]] = {
     "evolution_run": {
         "name": "evolution_run",
         "description": (
-            "立刻处理这段对话，之前用 evolution_ingest 排队的同一会话的轮次一起处理。"
-            "后台正在沉淀同一段时，这次提交的轮次排在这一轮之后接着沉淀。未配置模型时返回 prompt，由当前智能体自己的模型作答。"
+            "用户要求现在就提炼经验时，处理本轮对话和同一 sessionKey 下已排队的内容。后台已经在处理同一会话时，新增内容随后处理。"
+            "未配置模型时根据返回的 prompt 生成 JSON，再用 evolution_continue 交回。"
         ),
         "inputSchema": {
             **_OBJECT,
@@ -484,7 +487,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "evolution_continue": {
         "name": "evolution_continue",
-        "description": "把当前智能体模型输出的 JSON 交回，继续经验或常用语生成。output 来自上一次返回的 prompt。",
+        "description": "上一步返回 needsModel 时，用相同的 sessionKey 和按 prompt 生成的 JSON 字符串 output 续跑。再次收到 needsModel 时重复这一步，直到经验或常用语生成完成。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -500,17 +503,17 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "evolution_status": {
         "name": "evolution_status",
-        "description": "查看共享记忆所在的 profile、经验是否写入同一份记忆、常用语数、模型是否已配置，以及后台沉淀是否在跑。",
+        "description": "想确认模型是否接好、经验写到哪个库、常用语有多少或后台是否运行时，查看当前服务状态。查排队数和运行时间用 dream_status。",
         "inputSchema": {**_OBJECT, "properties": {}},
     },
     "dream_status": {
         "name": "dream_status",
-        "description": "查看后台沉淀的时机、排队数量和上次运行时间。只有配置了模型才会在空闲后自己跑。",
+        "description": "想知道后台何时生成经验、还有多少内容在排队或上次何时运行时，查调度状态。只有配置了模型才会在空闲后自动运行。",
         "inputSchema": {**_OBJECT, "properties": {}},
     },
     "dream_configure": {
         "name": "dream_configure",
-        "description": "修改后台沉淀时机，作用于整个进程。仅未启用团队令牌时可用；团队模式下请走平台管理接口 /admin/dream。idleSeconds 为写入后的空闲等待秒数，0 表示凑满轮次或字数后下一轮检查就沉淀。改动会保存，重启后仍然有效。",
+        "description": "需要调整整个服务的后台经验生成时机时使用，重启后仍生效。idleSeconds 为写入后等待的秒数，0 表示达到轮次或字数后下次检查即处理。团队模式请走平台管理接口 /admin/dream。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -524,7 +527,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "term_lookup": {
         "name": "term_lookup",
-        "description": "传 text 识别专有名词、别名与释义，或传 list=true 只列出当前库和项目的术语及别名。",
+        "description": "不明白项目缩写、别名或专有名词时，传 text 查标准词和释义。传 list=true 浏览当前库和项目的术语。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -537,17 +540,17 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "shortcut_list": {
         "name": "shortcut_list",
-        "description": "列出常用语。团队模式下同一团队共用一套常用语。",
+        "description": "想找团队常用的固定话术时，列出常用语供选择。按返回的 id 用 shortcut_invoke 取正文。",
         "inputSchema": {**_OBJECT, "properties": {}},
     },
     "shortcut_invoke": {
         "name": "shortcut_invoke",
-        "description": "按 shortcut_list 返回的 id 取常用语正文，并记一次使用。",
+        "description": "已从 shortcut_list 选好常用语时，按 id 取回可直接使用的正文，并记一次使用。",
         "inputSchema": {**_OBJECT, "properties": {"id": {"type": "string"}}, "required": ["id"]},
     },
     "shortcut_create": {
         "name": "shortcut_create",
-        "description": "新增一条常用语。团队模式下全团队共用，个人私密信息请走 memory_save。",
+        "description": "要把一句话保存成可反复调用的常用语时使用。团队内共享，个人私密偏好用 memory_save 保存。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -560,7 +563,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "shortcut_update": {
         "name": "shortcut_update",
-        "description": "修改一条共享常用语。",
+        "description": "要修改共享常用语的正文或场景说明时，先用 shortcut_list 确认 id，再更新。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -573,7 +576,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "shortcut_delete": {
         "name": "shortcut_delete",
-        "description": "删除一条共享常用语。",
+        "description": "用户确认删除一条共享常用语时，按 shortcut_list 返回的 id 删除。团队成员将无法再调用这条话术。",
         "inputSchema": {**_OBJECT, "properties": {"id": {"type": "string"}}, "required": ["id"]},
     },
 }

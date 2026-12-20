@@ -44,21 +44,27 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 ## 通用流程
 
-记忆包括记忆条目、文档、表格、图谱，以及已经生成的经验。按内容调用，不要只用 `memory_recall` 代替另外三块。
+先选好连接和项目，再按问题选择工具。精简档只列部分工具，实际调用仍受角色权限和功能开关限制。
 
-检索：
+| 用户想做什么 | 先用哪个工具 | 怎么接着做 |
+| --- | --- | --- |
+| “最近有哪些偏好和决定？” | `memory_brief` | 开场查一次，默认只列智能体写入和导入的内容。带 `truncated` 时按记忆 id 取全文。 |
+| “上次我们怎么决定的？” | `memory_recall` | 用明确的主题查记忆或经验。要核对出处传 `include=["evidence"]`。 |
+| “这条记忆被替换了吗？” | `memory_get` | 传记忆 id 取全文和状态。只有主题时先召回。 |
+| “那天的系统原文怎么写？” | `records_search` | 记录层启用后传 `query`，可用 `between` 和 `source_type` 缩小范围。 |
+| “订单从提报到签收经过哪些步骤？” | `event_read` | 记录层启用后用单号 `key`、事件 `id` 或时间段 `between` 查经过。 |
+| “先把进度存下，下次继续。” | `session_checkpoint` | 写入 `session_key` 和 `note`。恢复进度用 `memory_brief`，传相同的 `session_key` 和 `sections=["session"]`。 |
+| “有没有现成的操作指南？” | `skill_search` | 按任务搜技能，再用 `skill_get` 按名称读全文。两步复用同一个读操作。 |
+| “这些说法互相矛盾，怎么处理？” | `conflict_list` | 先展示冲突双方。用户确认后才用 `conflict_resolve` 处理本人的个人冲突。 |
+| “忘掉这个主题的内容。” | `memory_forget_topic` | 先给用户看预览。只归档用户确认的条目。若只要求忘掉一条已知 id 的记忆，用 `memory_forget`。 |
 
-- 对话开始、需要知道这位用户有什么长期有效的偏好和决定：先在同一连接调一次 `memory_brief`。它不需要查询词，按时间从新到旧列出，只含当前身份有权看的。默认不列模型从资料里抽出的内容，也不列待评测的经验。一段对话里调一次就够，后面要查某件具体的事再用 `memory_recall`。
-- 回答依赖用户偏好、历史决定、之前做过的步骤，或用户说「上次」「还是」「按之前的」：先 `memory_recall`。
-- 记忆条目和经验：`memory_recall`。
-- 文档：`kb_search`。
-- 表格：`db_list_tables` 列出表，`db_describe_table` 看列，再用 `db_query_sql`。
-- 图谱：`graph_schema` 看有哪些实体类型和关系名，`graph_search_entities` 找到实体，再 `graph_neighbors` 或 `graph_traverse`。
+查文档用 `kb_search`。查表格先用 `db_list_tables` 和 `db_describe_table` 核对表和列，再用 `db_query_sql`。查图谱用 `graph_schema` 和 `graph_search_entities` 定位实体，再用 `graph_neighbors` 或 `graph_traverse`。
 
-写入：
+### 保存与更新
 
 - 用户说出可长期保留的事实、偏好或决定：有召回权限时，先在同一连接用 `memory_recall` 查旧记录，再用 `memory_save` 写入。仅具备写入权限时，可以新增，只有拿到同域同人同层的旧记录 ID 才能指定 `supersedes`。过去发生的事按实际日期填入 `occurredAt`。
 - 用户要把一段已有的聊天记录存进来：`memory_import_conversation`，每轮带说话人，一次最多 100 轮。
+- 已整理成多条独立记忆时，用 `memory_save_batch`，每批最多 200 条。批量写入不查重。更正旧记录时用 `memory_save` 和 `supersedes`。
 - 文档：`kb_add_text`。本地 stdio 还可以用 `kb_add_file`、`kb_add_path` 直接读服务器上的文件。
 - 表格：`db_import_records`。本地 stdio 还可以用 `db_import_path`。
 - 图谱：`graph_upsert_triples`。
@@ -79,7 +85,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 查询团队共识时传 `layer=team`。查询成员原始记录时，在权限范围内传 `layer=member`。
 
-召回结果按相关度排序，相关度相同时事件较新的在前。每条带 `createdAt`（写入时间）和 `occurredAt`（事件发生时间），都是 UTC。回答「什么时候」用 `occurredAt`。两条内容矛盾时，以 `occurredAt` 较新的为准。
+召回结果按相关度排序，相关度相同时事件较新的在前。每条带 `createdAt`（写入时间）和 `occurredAt`（事件发生时间），都是 UTC。回答「什么时候」用 `occurredAt`。若出现 `conflict` 或互斥说法，列出两侧内容和适用条件，请用户确认。时间较新本身不足以裁决冲突。
 
 召回只返回相关的记录，可能为空。服务未配置向量时只认字面，换了说法可能找不到。为空时换用记忆里可能出现的原词（人名、项目名、关键名词）再查一次，不要因为一次为空就断定没有记录。
 
@@ -171,10 +177,10 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 ## 系统记录、交接和共享
 
-通过 records_ingest 提交系统记录，用 records_search 按来源与日期查原文。需要核对记忆出处时，向 memory_recall 传 include 中的 evidence。结果带 conflict 时，把两种说法都交给用户确认。阶段结束用 session_checkpoint 写交接摘要，下次以相同 session_key 和 session 分区读取。需要共享本人记忆时调用 memory_share，等待管理端审批。
+用 `records_ingest` 批量接入带时间戳的原始日志、对话或操作轨迹。要将本人的有效记忆提交给团队共享时，调用 `memory_share` 并等待审批。
 
 按具名单号查经过时用 `event_read`，可传 `key`、`id` 或 `between`。`records_search` 与 `memory_recall` 均可传 `include=["events", "records"]` 一起取回命中记录和时间线。成员超过一页时把 `cursor` 传给下一次 `event_read`。
 
 ## 整理与遗忘
 
-`conflict_list` 查看开放建议，`conflict_resolve` 处理本人个人层条目。`memory_forget_topic` 先提交 query，展示预览中的个人条目和派生内容。用户选定后提交 `dry_run=false`、`confirm_token`、`ids`。确认码五分钟内有效，只能用一次。
+`conflict_list` 默认查看开放建议。`conflict_resolve` 使用冲突单 id。按主题遗忘时，先传 `query` 展示预览中的个人条目和派生内容。用户选定后提交原 `query`、`dry_run=false`、`confirm_token` 和 `ids`。确认码五分钟内有效，只能用一次。

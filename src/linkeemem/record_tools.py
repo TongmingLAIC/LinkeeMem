@@ -23,22 +23,22 @@ def tool(name: str, description: str, properties: dict, required: list) -> dict:
 
 
 TOOLS = {item["name"]: item for item in [
-    tool("records_ingest", "批量接入系统记录、对话或操作轨迹。重复记录返回已有编号。", {
+    tool("records_ingest", "导入带时间戳的系统日志、对话或操作轨迹时，批量传入原始 records。重复记录返回已有编号。要保存提炼后的长期事实用 memory_save。", {
         "records": {"type": "array", "items": {"type": "object", "properties": {
             "id": TEXT, "type": TEXT, "timestamp": {"type": ["string", "number"]},
             "data": {"type": "object"}, "anchors": {"type": "array", "items": {"type": "object"}}},
             "required": ["type", "timestamp", "data"]}}, "person": TEXT, "project": TEXT,
         "device": {"type": "object"}, "session_key": TEXT}, ["records"]),
-    tool("records_search", "按内容、时间和来源查找可见的原始记录。", {
+    tool("records_search", "要核对系统原文、聊天原话或某次操作记录时，用 query 搜原始记录，可传 between 和 source_type 筛选。要按单号还原经过用 event_read。", {
         "query": TEXT, "top_k": {"type": "integer"}, "person": TEXT, "project": SELECTION,
         "between": TIME, "source_type": SELECTION, "include": STRINGS}, ["query"]),
-    tool("event_read", "按单号、事件编号或时间段读取可见事件成员。", {
+    tool("event_read", "想知道某张单发生了什么、先后有哪些操作时，按单号 key、事件编号 id 或时间段 between 读取可见的事件和成员。翻页传 cursor。只有关键词时先用 records_search。", {
         "key": TEXT, "id": TEXT, "between": TIME, "limit": {"type": "integer"}, "cursor": TEXT,
         "card": {"type": "boolean"}, "project": SELECTION}, []),
-    tool("session_checkpoint", "为本人当前会话保存交接要点，下次简报可读。", {
+    tool("session_checkpoint", "准备暂停任务、下次要继续时，用 session_key 和 note 保存本人在当前项目的进度和下一步。续接时用 memory_brief，传相同的 session_key 和 sections=[\"session\"]。", {
         "session_key": TEXT, "note": TEXT, "items": {"type": "array", "items": {"type": "object"}},
         "project": TEXT}, ["session_key", "note"]),
-    tool("memory_share", "把本人的一条有效记忆提交给团队共享。", {"id": TEXT, "note": TEXT}, ["id"]),
+    tool("memory_share", "想让团队采用本人的某条有效记忆时，按记忆 id 提交共享申请，等待审批。可用 note 说明共享原因。", {"id": TEXT, "note": TEXT}, ["id"]),
 ]}
 
 

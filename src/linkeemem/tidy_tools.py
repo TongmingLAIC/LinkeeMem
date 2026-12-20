@@ -15,16 +15,16 @@ from .record_tools import TEXT, STRINGS, owner, tool, visibility
 TOOLS = {
     item["name"]: item
     for item in (
-        tool("conflict_list", "列出自己的冲突建议；管理员可查看本库。", {"status": TEXT}, []),
+        tool("conflict_list", "想知道哪些记忆互相矛盾时，查看待处理的冲突单。默认 status=open。本人可查自己的建议，管理员可查本库。", {"status": TEXT}, []),
         tool(
             "conflict_resolve",
-            "处理本人的个人层冲突。先由用户确认，再选 pick（传 winner）、merge（传 content）、scope（传 scopes）、dismiss 或 undo。",
+            "用户已确认如何处理本人的个人层冲突时，按冲突单 id 提交裁决。保留一方用 pick 和 winner，合并用 merge 和 content，区分范围用 scope 和 scopes，忽略用 dismiss，撤回用 undo。",
             {"id": TEXT, "action": TEXT, "winner": TEXT, "content": TEXT, "scopes": {"type": "object"}},
             ["id", "action"],
         ),
         tool(
             "memory_forget_topic",
-            "先预览与主题相关的本人记忆，再用一次性确认码归档选中条目。",
+            "用户要忘掉整个主题时，先传 query 预览本人相关记忆和记录。展示清单，等用户选定，再带原 query、选定的 ids、一次性 confirm_token 和 dry_run=false 归档。确认码五分钟有效。",
             {"query": TEXT, "dry_run": {"type": "boolean"}, "confirm_token": TEXT, "ids": STRINGS},
             ["query"],
         ),
