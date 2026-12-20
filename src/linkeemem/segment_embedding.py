@@ -33,6 +33,11 @@ class _Provider:
         batches = max(1, (len(texts) + self._batch_size - 1) // self._batch_size)
         return run_on_own_loop(asyncio.wait_for(self._backend.embed_texts(texts), embed_timeout() * batches))
 
+    def embed_query(self, query: str) -> list[float]:
+        from .memory_port import run_on_own_loop
+
+        return run_on_own_loop(asyncio.wait_for(self._backend.embed_query(query), embed_timeout()))
+
 
 @contextmanager
 def segment_provider() -> Iterator[SegmentProvider | None]:

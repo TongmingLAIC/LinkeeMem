@@ -27,6 +27,16 @@ def encode_segments(texts: list[str], provider: SegmentProvider) -> list[Vector]
     vectors = provider.embed_texts(texts)
     if len(vectors) != len(texts):
         raise ValueError("嵌入服务返回的向量条数与片段数不符")
+    return _encode(vectors, provider)
+
+
+def encode_query(query: str, provider: SegmentProvider) -> Vector:
+    """模型可以为问题和正文使用不同的嵌入前缀。"""
+    embed = getattr(provider, "embed_query", None)
+    return _encode([embed(query)], provider)[0] if embed else encode_segments([query], provider)[0]
+
+
+def _encode(vectors: list[list[float]], provider: SegmentProvider) -> list[Vector]:
     dim = provider.dimension or len(vectors[0])
     model = f"{provider.name}:{provider.model}"
     encoded = []
@@ -43,16 +53,17 @@ def encode_segments(texts: list[str], provider: SegmentProvider) -> list[Vector]
     return encoded
 
 
-def store_vectors(db: sqlite3.Connection, rows: list[tuple[str, Vector]]) -> None:
+def store_vectors(db: sqlite3.Connection, rows: list[tuple[str, Vector]], *, memory: bool = False) -> None:
     """加入调用方的写事务。若编码期间片段已被删除，跳过该行。"""
     if not rows:
         return
     if not db.in_transaction:
         raise ValueError("请在核心写事务内存储片段向量")
     now = time.time()
-    db.executemany("""
-        INSERT INTO segment_vec(id, model, dim, vec, updated_at)
-        SELECT id, ?, ?, ?, ? FROM segments WHERE id=?
+    table, parent = ("memory_vec", "memories") if memory else ("segment_vec", "segments")
+    db.executemany(f"""
+        INSERT INTO {table}(id, model, dim, vec, updated_at)
+        SELECT id, ?, ?, ?, ? FROM {parent} WHERE id=?
         ON CONFLICT(id) DO UPDATE SET model=excluded.model, dim=excluded.dim,
             vec=excluded.vec, updated_at=excluded.updated_at
     """, ((model, dim, vec, now, item_id) for item_id, (model, dim, vec) in rows))

@@ -7,7 +7,17 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 
-握手说明标明新核心试用模式时，以当前身份的工具清单为准。用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话，`evolution_ingest` 只保存对话原话。将回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。只引用同人、同层、同项目的有效片段。单个属性明确时用稳定的 `subject`，遇到 `conflicts` 请用户确认。用 `memory_get` 查看记忆和引用的片段，用 `memory_forget` 归档。保留 id，暂不调用摘要、内容检索、网关或后台流程。
+## 新核心预览（C2）
+
+握手说明标明新核心模式时，按当前身份的工具清单执行本节。C2 支持以下 11 个工具。默认 `legacy` 模式继续按下文的通用流程操作。
+
+- 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。
+- 查询约定用 `memory_recall`，传 `query`。默认 `include=["memory","segments","evidence"]`，`records` 也可指原文片段。`budget` 默认 4000 字，可设为 1 至 50000。默认 `rerank=true`、`expand=0`。要串联多条线索时设 `expand=1`，在当前可见范围内补查一次。看到 `conflict` 时列出不同说法，请用户确认。
+- 只核对原文用 `records_search`。可用 `source_type` 限定来源，用 `between` 指定起止 ISO 时间或毫秒时间戳。事件时间线留待 C3，不调用 `event_read`。
+- 用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话。`evolution_ingest` 在预览中只保存原话。把同人、同层、同项目的有效片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。跟踪同一属性时复用稳定的 `subject`。
+- 已知 id 时用 `memory_get` 查记忆或原文，需要归档时用 `memory_forget`。用 `session_checkpoint` 保存本人进度和下一步，传 `session_key` 和 `note`。在同一项目用相同会话号续接。
+
+预览不提供下文的网关、后台沉淀、管理审批和资料工具。未获得原文访问权限时，只引用实际返回的内容。
 
 ### 本机记忆网关
 

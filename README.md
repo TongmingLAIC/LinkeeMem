@@ -158,7 +158,17 @@ uv run --locked python scripts/render_mcp_config.py
 
 The first run creates `integrations/mcp.json` with absolute paths and the compact tool profile. Running the command again preserves the local file and refreshes the Windows, macOS and Linux templates in `integrations/`. If you move the checkout, update the paths in your client or back up and rename the local file before regenerating it. The templates use `__PROJECT_ROOT__`. Windows runs `scripts/run_mcp.ps1` in PowerShell. macOS and Linux run `scripts/run_mcp.sh` in Bash. `LINKEE_PROFILE` selects the library and defaults to `shared`.
 
-**Core preview (C1)**　The default is `LINKEE_CORE=legacy`. On a separate test instance, choose an unused profile such as `LINKEE_PROFILE=core-preview`. Set `LINKEE_CORE=core`, restart and refresh the tool list. Import redacted segments with `records_ingest`, `memory_import_conversation` or `evolution_ingest`. Pass the returned segment IDs as `evidence` to `memory_save` or `memory_save_batch`. Use `memory_get` to inspect an ID and `memory_forget` to archive it. The first write backs up and upgrades a C0 preview database. Legacy `memory.db` files stay in place. Content search, background maintenance and the admin console are unavailable in the preview. Restore the original profile and `legacy` setting and restart to switch back. [Upgrade notes](docs/升级说明.md)
+<a id="core-preview"></a>
+
+### Core preview (C2)
+
+The default remains `LINKEE_CORE=legacy`. On a separate test instance, choose an unused profile such as `LINKEE_PROFILE=core-preview`. Set `LINKEE_CORE=core`, restart and refresh the MCP tool list. The preview supports 11 tools, subject to permissions and configuration.
+
+- Import records with `records_ingest` and conversations with `memory_import_conversation` or `evolution_ingest`. Pass the returned segment IDs as `evidence` to `memory_save` or `memory_save_batch`. Use `memory_get` to inspect an ID and `memory_forget` to archive it.
+- Call `memory_recall` with `{"query":"weekly report format","budget":1200}` to get conclusions, original segments and visible evidence. Use `records_search` to check just the original text.
+- Save progress with `session_checkpoint` and `{"session_key":"weekly","note":"Verify the new template"}`. Resume in the same project with `memory_brief` and `{"session_key":"weekly"}`. The brief includes team, member and session sections by default. Use `sections` to select a subset.
+
+The first write backs up a v1 or v2 preview database and upgrades it to `core.db` schema v3. Legacy `memory.db` files stay in place. Event timelines are planned for C3. Background maintenance and the admin console remain unavailable in the preview. Restore the original profile and `legacy` setting and restart to switch back. See the [upgrade notes](docs/升级说明.md).
 
 ### Start
 
@@ -252,7 +262,9 @@ The handshake instructions are a piece of text handed to the client at handshake
 
 ## Recall
 
-`memory_recall` has two routes, fused when an embedding model is configured:
+In the [C2 preview](#core-preview), `memory_recall` defaults to `include=["memory","segments","evidence"]`. `records` is an alias for `segments`. The `budget` is 4,000 characters by default and accepts 1–50,000. Reranking is on by default (`rerank=true`). Set `expand=1` for one additional local keyword search. The default is `0`. Use `between` with two ISO timestamps or epoch milliseconds to restrict the time range.
+
+In the default `legacy` mode, `memory_recall` combines two routes when an embedding model is configured.
 
 - **Keywords**: SQLite FTS5. Chinese is not split on spaces but into adjacent character pairs, so "王五什么时候去健身" finds "王五每周三下午去健身房". A memory counts as a match when at least 20% of the query terms appear in it (`LINKEE_RECALL_MIN_COVERAGE`, default 0.2).
 - **Vectors**: find content phrased differently, so "李四爱喝什么茶" finds "李四喜欢喝绿茶". A cosine similarity of 0.4 is required (`LINKEE_RECALL_MIN_SIMILARITY`, default 0.4; score distributions differ between models, adjust after switching).

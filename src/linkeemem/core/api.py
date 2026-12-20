@@ -10,9 +10,29 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .embedding import SegmentProvider, Vector, encode_query, encode_segments, store_vectors
 from .model import Memory, MemoryDraft, MemoryKind
 from .remember import WriteResult, active_evidence, clear_resolved_group, remember
 from .store import CORE_VERSION, Store
+
+
+def archive_segment(db: sqlite3.Connection, item_id: str) -> bool:
+    """交接点被替换和手工归档共用同一条撤证路径。"""
+    now = datetime.now(timezone.utc).isoformat()
+    changed = db.execute("UPDATE segments SET status='archived', archived_at=? WHERE id=? AND status='active'",
+                         (now, item_id))
+    if changed.rowcount:
+        db.execute("UPDATE evidence SET withdrawn_at=? WHERE segment_id=? AND withdrawn_at=''", (now, item_id))
+        db.execute("""
+            UPDATE memories SET metadata=json_set(metadata, '$.no_evidence', json('true')), updated_at=?
+            WHERE id IN (SELECT memory_id FROM evidence WHERE segment_id=?)
+            AND NOT EXISTS (
+                SELECT 1 FROM evidence e JOIN segments s ON s.id=e.segment_id
+                WHERE e.memory_id=memories.id AND e.withdrawn_at='' AND s.status='active'
+                  AND (s.expires_at='' OR julianday(s.expires_at)>julianday(?))
+            )
+        """, (now, item_id, now))
+    return bool(changed.rowcount)
 
 
 class Core:
@@ -45,8 +65,6 @@ class Core:
         if prepared:
             vectors = []
             if provider is not None:
-                from .embedding import encode_segments, store_vectors
-
                 if self._store.path.with_name("memory.db").exists() or self._store.version() > CORE_VERSION:
                     raise ValueError("当前库不允许写入核心片段，请确认库版本和模式")
                 try:
@@ -70,7 +88,8 @@ class Core:
                 return None
             row = db.execute("""
                 SELECT s.id, s.kind, s.text, s.occurred_at, s.created_at, s.status, s.locator,
-                       src.person, src.layer, src.project, src.agent, src.session_key
+                       src.person, src.layer, src.project, src.agent, src.session_key,
+                       json_extract(s.meta,'$.checkpoint') AS checkpoint
                 FROM segments s JOIN sources src ON src.id=s.source_id
                 WHERE s.id=? AND (s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
             """, (item_id,)).fetchone()
@@ -79,50 +98,101 @@ class Core:
     def archive_segment(self, item_id: str) -> tuple[bool, int]:
         """原文只归档。撤回引用后不再把该片段当作有效证据。"""
         with self.write() as db:
-            now = datetime.now(timezone.utc).isoformat()
             revision = int(db.execute("SELECT value FROM schema_meta WHERE key='revision'").fetchone()[0])
-            changed = db.execute("UPDATE segments SET status='archived', archived_at=? WHERE id=? AND status='active'",
-                                 (now, item_id))
-            if changed.rowcount:
-                db.execute("UPDATE evidence SET withdrawn_at=? WHERE segment_id=? AND withdrawn_at=''", (now, item_id))
-                db.execute("""
-                    UPDATE memories SET metadata=json_set(metadata, '$.no_evidence', json('true')), updated_at=?
-                    WHERE id IN (SELECT memory_id FROM evidence WHERE segment_id=?)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM evidence e JOIN segments s ON s.id=e.segment_id
-                        WHERE e.memory_id=memories.id AND e.withdrawn_at='' AND s.status='active'
-                          AND (s.expires_at='' OR julianday(s.expires_at)>julianday(?))
-                    )
-                """, (now, item_id, now))
-            return bool(changed.rowcount), revision
+            return archive_segment(db, item_id), revision
 
     def remember(self, draft: MemoryDraft, *, deduplicate: bool = True) -> tuple[str, bool]:
         """返回记忆 id 和是否命中已有记忆。"""
         return self.remember_detailed(draft, deduplicate=deduplicate)[:2]
 
-    def remember_detailed(self, draft: MemoryDraft, *, deduplicate: bool = True) -> WriteResult:
+    def _vectors(self, drafts: list[MemoryDraft], provider: SegmentProvider | None) -> list[Vector]:
+        if provider is None or not drafts:
+            return []
+        if self._store.path.with_name("memory.db").exists() or self._store.version() > CORE_VERSION:
+            raise ValueError("当前库不允许写入记忆，请确认库版本和模式")
+        for draft in drafts:
+            draft.validate()
+        try:
+            return encode_segments([draft.text.strip() for draft in drafts], provider)
+        except Exception:
+            # 关键词索引仍会在事务内生成。外部嵌入出错不影响正文写入。
+            return []
+
+    def remember_detailed(self, draft: MemoryDraft, *, deduplicate: bool = True,
+                          provider: SegmentProvider | None = None) -> WriteResult:
         """返回本次记忆 id、是否重复、被取代的旧 id 和待裁决的其他 id。"""
+        vectors = self._vectors([draft], provider)
         with self.write() as db:
-            return remember(db, draft, deduplicate)
+            result = remember(db, draft, deduplicate)
+            if vectors and not result[1]:
+                store_vectors(db, [(result[0], vectors[0])], memory=True)
+            return result
 
     def remember_many(self, drafts: Iterable[MemoryDraft]) -> list[str]:
         """按输入顺序逐条分配 id，任意一条失败则撤销整批。"""
         return [result[0] for result in self.remember_many_detailed(drafts)]
 
-    def remember_many_detailed(self, drafts: Iterable[MemoryDraft]) -> list[WriteResult]:
+    def remember_many_detailed(self, drafts: Iterable[MemoryDraft], *,
+                               provider: SegmentProvider | None = None) -> list[WriteResult]:
         """批量写保留输入条数，取代和冲突随所在条目一并返回。"""
+        drafts = list(drafts)
+        vectors = self._vectors(drafts, provider)
         with self.write() as db:
-            results = [remember(db, draft, False) for draft in drafts]
+            # 同一事务共享写入时间，避免遍历顺序影响未注明发生时间的同分结果。
+            batch_time = datetime.now(timezone.utc).isoformat()
+            results = [remember(db, draft, False, batch_time=batch_time) for draft in drafts]
             if not results:
                 raise ValueError("批量写入至少需要一条记忆")
+            if vectors:
+                store_vectors(db, [(row[0], vec) for row, vec in zip(results, vectors, strict=True)], memory=True)
             return results
 
-    def evidence(self, item_id: str) -> list[str]:
+    def recall(self, query: str, filters: dict | None = None, budget: int = 4000, *,
+               top_k: int = 8, provider: SegmentProvider | None = None, expand: int = 0,
+               rerank: bool = True, words: tuple = ()) -> dict:
+        """一次只读快照完成各路查询。嵌入按需计算，失败时继续按词和锚点查找。"""
+        from .packing import pack
+        from .recall import rank
+
+        filters = dict(filters or {})
+        filters.setdefault("include", ["memory", "segments", "evidence"])
+        query = query.strip()[:500]
+        if not query:
+            raise ValueError("请提供要查的 query")
+        vector = None
+        note = ""
+        if provider is not None and self._store.version():
+            try:
+                vector = encode_query(query, provider)
+            except Exception:
+                note = "向量查询不可用，本次使用关键词和锚点"
+        with self._store.read() as db:
+            memories, segments = ([], []) if db is None else rank(
+                db, query, filters, top_k=top_k, vector=vector, expand=expand, rerank=rerank, words=words)
+        return pack(memories, segments, filters, top_k, budget, note=note, query=query)
+
+    def brief(self, filters: dict, limit: int) -> tuple[list[dict], bool]:
+        from .brief import brief
+        with self._store.read() as db:
+            return brief(db, filters, limit)
+
+    def checkpoint(self, person: str, session_key: str, project: str, note: str,
+                   items: Any = None, days: int = 90) -> dict:
+        from .brief import checkpoint
+        with self.write() as db:
+            return checkpoint(db, person, session_key, project, note, items, days)
+
+    def latest(self, person: str, session_key: str, project: str) -> list[dict]:
+        from .brief import latest
+        with self._store.read() as db:
+            return latest(db, person, session_key, project)
+
+    def evidence(self, item_id: str, *, filters: dict | None = None) -> list[str]:
         """只返回尚可用、归属与记忆相同的证据。老库尚未迁移时没有片段。"""
         with self._store.read() as db:
             if db is None or db.execute("SELECT value FROM schema_meta WHERE key='core_version'").fetchone()[0] == "1":
                 return []
-            return active_evidence(db, item_id)
+            return active_evidence(db, item_id, filters)
 
     def get(self, item_id: str) -> Memory | None:
         """按 id 读取，已取代和已归档的历史仍可核对。"""

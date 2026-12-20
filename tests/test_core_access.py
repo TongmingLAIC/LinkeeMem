@@ -5,37 +5,57 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 import unittest
+import uuid
 from contextlib import closing
 from unittest.mock import patch
 
-from test_device_awareness import mcp_call, mcp_init
-from test_materials import team
+from test_device_awareness import ADMIN_TOKEN, isolated_env, mcp_call, mcp_init
 from test_memory_brief import handshake, listed, post
 
+from linkeemem.auth import AccessGate, AccessStore, generate_keypair, sign_rs256
+from linkeemem.engine.capabilities.hooks.audit import verify_audit_log
 from linkeemem.engine.capabilities.memory.providers.sqlite_store import SQLiteMemoryStore
+from linkeemem.http_transport import HttpTransport
 from linkeemem.server import TOOLS, build_app
 
 
 class CoreAccessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.key, _, cls.pem = generate_keypair()
+
+    def issue(self, person: str, **claims) -> str:
+        now = int(time.time())
+        return sign_rs256(self.key, {
+            "sub": person, "ws": "alpha", "role": "member", "client": "test",
+            "jti": uuid.uuid4().hex, "iat": now, "exp": now + 3600, **claims,
+        })
+
     def setUp(self) -> None:
+        root = self.enterContext(isolated_env({
+            "LINKEE_AUTH_PUBLIC_KEY": self.pem, "LINKEE_ADMIN_TOKEN": ADMIN_TOKEN,
+        }))
         self.enterContext(patch.dict(os.environ, {
             "LINKEE_CORE": "core", "PYTHON_DOTENV_DISABLED": "1",
             "LINKEE_DEFAULT_TOOL_PROFILE": "compact", "LINKEE_TOOL_PROFILE": "compact",
             "LINKEE_TIDY": "1", "LINKEE_BRIEF_IN_INSTRUCTIONS": "1",
         }))
-        self.enterContext(patch("test_materials.make_server", side_effect=lambda *a, **kw: build_app()))
-        world = self.enterContext(team())
-        self.addCleanup(world.server.close)
-        self.transport = world.transport
-        self.owner, self.other, self.admin = world.member, world.issue("lisi"), world.admin
+        gate = AccessGate(self.key.public_key(), ADMIN_TOKEN, AccessStore.open(root / "policy.json"))
+        server = build_app()
+        self.addCleanup(server.evolution.close)
+        self.addCleanup(server.close)
+        self.transport = HttpTransport(server, "", gate=gate)
+        self.owner, self.other = self.issue("zhangsan"), self.issue("lisi")
+        self.admin = self.issue("boss", role="admin")
         self.sessions = {}
-        self.storage = world.root / "memory" / "storage"
+        self.storage = root / "memory" / "storage"
         self.db = self.storage / "alpha" / "core.db"
 
     def session(self, token: str) -> str:
         if token not in self.sessions:
-            self.sessions[token] = mcp_init(self.transport, token, {"name": "C0", "version": "1"})
+            self.sessions[token] = mcp_init(self.transport, token, {"name": "C2", "version": "1"})
         return self.sessions[token]
 
     def call(self, token: str, name: str, **args) -> dict:
@@ -53,8 +73,9 @@ class CoreAccessTests(unittest.TestCase):
         tools = listed(self.transport, self.owner, self.session(self.owner))
         self.assertEqual({t["name"] for t in tools},
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
-                          "memory_import_conversation", "records_ingest", "evolution_ingest"})
-        for term in ("memory_recall", "memory_forget_topic", "summary", "evolution_continue"):
+                          "memory_import_conversation", "records_ingest", "evolution_ingest",
+                          "memory_recall", "memory_brief", "session_checkpoint", "records_search"})
+        for term in ("event_read", "memory_forget_topic", "summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
         save = next(t for t in tools if t["name"] == "memory_save")
         self.assertIn("evidence", save["inputSchema"]["properties"])
@@ -101,7 +122,7 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(self.transport.handle("GET", "/health", {}, b"").body)
 
         self.assertEqual(health()["memory_mode"], "core")
-        self.assertEqual(health()["core_version"], 2)
+        self.assertEqual(health()["core_version"], 3)
         self.assertFalse(self.db.exists())
         mid = self.call(self.owner, "memory_save", content="可读取")["id"]
         with self.assertRaisesRegex(ValueError, "core.db"):
@@ -143,6 +164,130 @@ class CoreAccessTests(unittest.TestCase):
         self.assertEqual(self.call(self.admin, "memory_get", id=ref)["item"]["content"], "项目原话")
         self.assertFalse((self.storage / "other").exists())
         self.assertFalse(self.db.with_name("memory.db").exists())
+
+    def test_segment_grant_controls_get_search_and_each_evidence_reference(self) -> None:
+        policy = self.transport.gate.store
+        note, clip = self.call(self.owner, "records_ingest", project="A", records=[
+            {"type": kind, "data": {"text": text}, "timestamp": "2026-01-02"}
+            for kind, text in (("note", "海星验收笔记"), ("clipboard", "海星验收剪贴板"))
+        ])["ids"]
+        mid = self.call(self.owner, "memory_save", content="海星验收已完成", kind="fact",
+                        project="A", evidence=[note, clip])["id"]
+        policy.grant("alpha", "lisi", "zhangsan", projects=["A"], kinds=["note"])
+        self.assertEqual(self.call(self.other, "memory_get", id=note)["item"]["sourceType"], "note")
+        self.denied(self.other, "memory_get", id=mid)
+        page = self.call(self.other, "memory_recall", query="海星验收")
+        self.assertEqual([row["id"] for row in page["results"]], [note])
+        # 连续复用李四已建立的 HTTP 会话，授权每次变更都要立即生效。
+        for kinds, allowed in ((["fact"], []), (["fact", "note"], [note])):
+            with self.subTest(kinds=kinds):
+                policy.grant("alpha", "lisi", "zhangsan", projects=["A"], kinds=kinds)
+                if allowed:
+                    item = self.call(self.other, "memory_get", id=note)["item"]
+                    self.assertEqual((item["sourceType"], item["content"]), ("note", "海星验收笔记"))
+                else:
+                    self.denied(self.other, "memory_get", id=note)
+                self.denied(self.other, "memory_get", id=clip)
+                search = self.call(self.other, "records_search", query="海星验收")
+                self.assertEqual([r["id"] for r in search["results"]], allowed)
+                page = self.call(self.other, "memory_recall", query="海星验收")
+                hit, = page["memories"]
+                self.assertEqual((hit["id"], hit["evidenceIds"]), (mid, allowed))
+                self.assertEqual([e["source_ref"] for e in hit["evidence"]], allowed)
+                self.assertEqual([r["id"] for r in page["segments"]], allowed)
+                self.assertNotIn(clip, json.dumps(page))
+                self.assertNotIn("剪贴板", json.dumps(page, ensure_ascii=False))
+                item = self.call(self.other, "memory_get", id=mid)["item"]
+                self.assertEqual([e["source_ref"] for e in item.get("evidence", [])], allowed)
+        policy.revoke_grant("alpha", "lisi", "zhangsan")
+        self.denied(self.other, "memory_get", id=note)
+        self.denied(self.other, "memory_get", id=mid)
+        self.assertFalse(self.call(self.other, "memory_recall", query="海星验收")["results"])
+
+    def test_checkpoint_owner_only_even_with_unlimited_grant_and_after_project_revocation(self) -> None:
+        policy = self.transport.gate.store
+        policy.set_projects("alpha", {"A": {"members": ["zhangsan", "lisi"]}})
+        policy.grant("alpha", "lisi", "zhangsan")
+        args = {"session_key": "same", "project": "A"}
+        ref = self.call(self.owner, "session_checkpoint", note="白鹭交接仅本人可见", **args)["id"]
+        mid = self.call(self.owner, "memory_save", project="A", content="白鹭项目确认", evidence=[ref])["id"]
+
+        def latest(token: str) -> list[dict]:
+            return self.call(token, "memory_brief", sections=["session"], **args)["sections"]["session"]["items"]
+
+        self.assertEqual(latest(self.owner)[0]["id"], ref)
+        self.assertEqual(self.call(self.owner, "memory_get", id=ref)["item"]["id"], ref)
+        self.assertEqual(self.call(self.owner, "memory_get", id=mid)["item"]["evidence"][0]["source_ref"], ref)
+        for role, token in (("member", self.other), ("admin", self.admin)):
+            with self.subTest(role=role):
+                self.assertFalse(latest(token))
+                self.assertFalse(self.call(token, "memory_get", id=ref)["found"])
+                self.assertFalse(self.call(token, "records_search", query="白鹭交接", **args)["results"])
+                page = self.call(token, "memory_recall", query="白鹭", project="A")
+                self.assertEqual([m["id"] for m in page["memories"]], [mid])
+                self.assertNotIn(ref, json.dumps(page))
+                self.assertFalse(self.call(token, "memory_get", id=mid)["item"].get("evidence"))
+        policy.set_projects("alpha", {"A": {"members": ["lisi"]}})
+        self.assertFalse(latest(self.owner))
+        self.denied(self.owner, "memory_get", id=ref)
+        self.denied(self.owner, "memory_forget", id=ref)
+        self.assertFalse(self.call(self.owner, "memory_recall", query="白鹭", project="*")["results"])
+
+    def test_admin_search_audit_counts_private_hits_without_text(self) -> None:
+        self.session(self.admin)
+        for token in (self.owner, self.other):
+            self.call(token, "records_ingest", records=[
+                {"type": "note", "data": {"text": "青松轮班原话"}, "timestamp": "2026-01-02"},
+            ])
+        self.call(self.owner, "memory_save", kind="decision", content="青松轮班安排")
+        for tool in ("records_search", "memory_recall"):
+            self.call(self.admin, tool, query="青松轮班")
+        self.call(self.admin, "memory_brief")
+        path = self.db.with_name("audit.jsonl")
+        self.assertTrue(verify_audit_log(path)[0])
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("青松轮班", json.dumps(rows, ensure_ascii=False))
+        self.assertEqual([(r["reader"], r["tool"], r["subjects"]) for r in rows
+                          if r.get("action") == "admin.read_private"], [
+            ("boss", "records_search", {"zhangsan": 1, "lisi": 1}),
+            ("boss", "memory_recall", {"zhangsan": 2, "lisi": 1}),
+            ("boss", "memory_brief", {"zhangsan": 1}),
+        ])
+
+    def test_cross_team_recall_scopes_roles_and_shares_one_budget(self) -> None:
+        cross = self.issue("zhangsan", wss=["alpha", "beta"], roles={"beta": "admin"})
+        for team in ("alpha", "beta"):
+            ref, = self.call(cross, "records_ingest", team=team, records=[
+                {"type": "note", "data": {"text": "北斗复核原话"}, "timestamp": "2026-01-02"},
+            ])["ids"]
+            self.call(cross, "memory_save", team=team, kind="decision", content="北斗复核决定", evidence=[ref])
+            self.call(self.issue("lisi", ws=team), "memory_save", kind="decision", content="北斗复核私事")
+        full = self.call(cross, "memory_recall", query="北斗复核", team="*")
+        self.assertCountEqual([(m["team"], m["person"]) for m in full["memories"]], [
+            ("alpha", "zhangsan"), ("beta", "zhangsan"), ("beta", "lisi"),
+        ])
+        refs = {s["team"]: s["id"] for s in full["segments"]}
+        self.assertEqual(set(refs), {"alpha", "beta"})
+        for hit in full["memories"]:
+            if hit["person"] == "zhangsan":
+                self.assertEqual(hit["evidence"][0]["source_ref"], refs[hit["team"]])
+        page = self.call(cross, "memory_recall", query="北斗复核", budget=21)
+        self.assertEqual(page["results"], page["memories"] + page["segments"])
+        used = sum(len(row["content"]) for row in page["results"])
+        used += sum(len(q["quote"]) for row in page["memories"] for q in row["evidence"])
+        self.assertEqual((used, page["chars"], page["budget"]), (21, 21, 21))
+        self.assertTrue(page["hasMore"])
+        notes = self.call(cross, "records_search", query="北斗复核", budget=8)
+        self.assertEqual([row["team"] for row in notes["results"]], ["alpha", "beta"])
+        self.assertEqual(sum(len(r["content"]) for r in notes["results"]), 8)
+        brief = self.call(cross, "memory_brief", sections=["member"], budget={"member": 8})
+        block = brief["sections"]["member"]
+        self.assertEqual(block["chars"], 8)
+        self.assertTrue(block["truncated"])
+        self.assertEqual([m["person"] for m in block["items"]], ["zhangsan", "zhangsan"])
+        self.denied(cross, "memory_save", team="gamma", content="无权写入")
+        self.assertFalse((self.storage / "gamma").exists())
+        self.assertFalse(list(self.storage.rglob("memory.db")))
 
     def test_legacy_store_refuses_a_renamed_core_database(self) -> None:
         self.call(self.owner, "memory_save", content="核对模式")

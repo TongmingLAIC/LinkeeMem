@@ -13,7 +13,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
-CORE_VERSION = 2
+CORE_VERSION = 3
 _LOCKS: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
 _GUARD = threading.Lock()
 
@@ -95,6 +95,45 @@ def _segments_v2(db: sqlite3.Connection) -> None:
     create_index(db)
 
 
+def _recall_v3(db: sqlite3.Connection) -> None:
+    """补齐旧记忆的检索词和原文锚点。迁移期间只做本地计算。"""
+    from .search_text import index_terms
+
+    cursor = db.execute("SELECT rowid, text FROM memories ORDER BY rowid")
+    while rows := cursor.fetchmany(500):
+        db.executemany("UPDATE memories SET terms=? WHERE rowid=?",
+                       ((index_terms(text), row_id) for row_id, text in rows))
+    db.execute("CREATE VIRTUAL TABLE memories_fts USING fts5(terms, content='memories', content_rowid='rowid')")
+    db.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+    db.execute("""CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+        INSERT INTO memories_fts(rowid,terms) VALUES(new.rowid,new.terms); END""")
+    db.execute("""CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN
+        INSERT INTO memories_fts(memories_fts,rowid,terms) VALUES('delete',old.rowid,old.terms); END""")
+    db.execute("""CREATE TRIGGER memories_au AFTER UPDATE OF terms ON memories
+        WHEN old.terms IS NOT new.terms BEGIN
+        INSERT INTO memories_fts(memories_fts,rowid,terms) VALUES('delete',old.rowid,old.terms);
+        INSERT INTO memories_fts(rowid,terms) VALUES(new.rowid,new.terms); END""")
+    db.execute("""CREATE TABLE memory_vec (
+        id TEXT PRIMARY KEY NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        model TEXT NOT NULL, dim INTEGER NOT NULL CHECK(dim > 0),
+        vec BLOB NOT NULL CHECK(typeof(vec)='blob' AND length(vec)=dim*4), updated_at REAL NOT NULL
+    )""")
+    db.execute("""CREATE TABLE segment_anchors (
+        segment_id TEXT NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value,segment_id)
+    ) WITHOUT ROWID""")
+    db.execute("CREATE INDEX idx_anchors_segment ON segment_anchors(segment_id)")
+    db.execute("""INSERT OR IGNORE INTO segment_anchors(segment_id,kind,value)
+        SELECT s.id, json_extract(a.value,'$.kind'), json_extract(a.value,'$.value')
+        FROM segments s, json_each(s.meta,'$.anchors') a WHERE json_extract(a.value,'$.kind') <> 'time'""")
+    db.execute("""CREATE TRIGGER segments_anchors_ai AFTER INSERT ON segments BEGIN
+        INSERT OR IGNORE INTO segment_anchors(segment_id,kind,value)
+        SELECT new.id, json_extract(value,'$.kind'), json_extract(value,'$.value')
+        FROM json_each(new.meta,'$.anchors') WHERE json_extract(value,'$.kind') <> 'time'; END""")
+    db.execute("CREATE INDEX idx_segments_time ON segments(occurred_at) WHERE status='active'")
+    db.execute("CREATE INDEX idx_memories_time ON memories(occurred_at) WHERE status='active'")
+
+
 def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
     """备份包含 WAL 中的已提交内容。备份完成后才启动版本变更事务。"""
     folder = path.parent
@@ -116,7 +155,7 @@ def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
 
 
 def _migrate(db: sqlite3.Connection, version: int) -> None:
-    for target, step in enumerate((_create_v1, _segments_v2), 1):
+    for target, step in enumerate((_create_v1, _segments_v2, _recall_v3), 1):
         if target > version:
             step(db)
             db.execute("UPDATE schema_meta SET value=? WHERE key='core_version'", (str(target),))
@@ -140,6 +179,9 @@ def _version(db: sqlite3.Connection) -> int:
             db.execute("SELECT id, person, layer, project, session_key FROM sources LIMIT 0")
             db.execute("SELECT id, source_id, status, expires_at, text, meta, terms FROM segments LIMIT 0")
             db.execute("SELECT memory_id, segment_id, withdrawn_at FROM evidence LIMIT 0")
+        if version >= 3:
+            db.execute("SELECT id, model, dim, vec FROM memory_vec LIMIT 0")
+            db.execute("SELECT segment_id, kind, value FROM segment_anchors LIMIT 0")
         return version
     except sqlite3.DatabaseError as exc:
         raise ValueError("core.db 已损坏或不是兼容的核心库，请核对目录或从备份恢复。") from exc

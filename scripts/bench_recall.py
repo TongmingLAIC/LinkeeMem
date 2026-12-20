@@ -80,10 +80,12 @@ def bench_records(app: Server, count: int) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--core", choices=("legacy", "core"), default="legacy", help="选择测试引擎")
     parser.add_argument("--records", type=int, default=0, help="生成的合成系统记录条数")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, environment(Path(tmp)), clear=True), \
             patch.dict(DataSettings.model_config, env_file=None):
+        os.environ["LINKEE_CORE"] = options.core
         os.environ["LINKEE_SLOW_MS"] = "0"
         os.environ["LINKEE_RECORDS"] = "1"
         app = build_app()

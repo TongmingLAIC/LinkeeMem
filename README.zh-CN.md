@@ -158,7 +158,17 @@ uv run --locked python scripts/render_mcp_config.py
 
 首次生成的 `integrations/mcp.json` 包含本机绝对路径，默认使用精简工具档。再次运行会保留这份文件，只刷新 `integrations/` 中带 `__PROJECT_ROOT__` 的三份平台模板。移动仓库后，请更新客户端中的路径，或先备份并重命名本地配置再重新生成。Windows 用 PowerShell 启动 `scripts/run_mcp.ps1`，macOS 和 Linux 用 Bash 启动 `scripts/run_mcp.sh`。`LINKEE_PROFILE` 选择记忆库，默认 `shared`。
 
-**新核心预览（C1）**　默认 `LINKEE_CORE=legacy`。请在独立测试实例选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新工具清单。用 `records_ingest`、`memory_import_conversation` 或 `evolution_ingest` 导入脱敏片段，把回执中的片段 id 传给 `memory_save` 或 `memory_save_batch` 的 `evidence`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。C0 预览库首次写入前会备份并升级，旧引擎的 `memory.db` 保持原样。预览暂不支持按内容召回、后台整理和管理平台。恢复原库名和 `legacy` 后重启即可切回。[升级说明](docs/升级说明.md)
+<a id="core-preview"></a>
+
+### 新核心预览（C2）
+
+默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 11 个工具，实际可见范围取决于权限和配置。
+
+- 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
+- 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
+- 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
+
+首次写入 v1 或 v2 预览库前会备份并将 `core.db` 升至 v3。旧引擎的 `memory.db` 保持原样。事件时间线计划在 C3 接入。预览暂不支持后台整理和管理平台。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
 
 ### 启动
 
@@ -252,7 +262,9 @@ uv run --locked python scripts/run_http.py
 
 ## 召回
 
-`memory_recall` 有两路，配了向量模型时两路合并：
+[C2 预览](#core-preview)的 `memory_recall` 默认使用 `include=["memory","segments","evidence"]`，也接受 `records` 作为 `segments` 的别名。`budget` 是字数预算，默认 4000，范围 1 至 50000。默认开启重排（`rerank=true`）。`expand` 默认 0，设为 1 可在本地补查一次关键词。用 `between` 指定时间范围，支持两个 ISO 时间或毫秒时间戳。
+
+默认的 `legacy` 模式下，配置向量模型后，`memory_recall` 会合并两路结果。
 
 - **关键词**：SQLite FTS5。中文不按空格切，按相邻两个字配对，“王五什么时候去健身”能找到“王五每周三下午去健身房”。查询里至少 20% 的词出现在一条记忆中才算命中（`LINKEE_RECALL_MIN_COVERAGE`，默认 0.2）。
 - **向量**：能找到换了说法的内容，“李四爱喝什么茶”能找到“李四喜欢喝绿茶”。余弦相似度达到 0.4 才算命中（`LINKEE_RECALL_MIN_SIMILARITY`，默认 0.4；不同模型的分数分布不同，换模型后可按实际情况调）。

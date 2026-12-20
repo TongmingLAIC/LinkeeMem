@@ -209,7 +209,8 @@ class CorePlane:
     """按请求解析核心库，不能跨团队复用数据库路径。"""
 
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
-                       "records_ingest", "memory_import_conversation", "evolution_ingest"})
+                       "records_ingest", "memory_import_conversation", "evolution_ingest",
+                       "memory_recall", "memory_brief", "records_search", "session_checkpoint"})
 
     @staticmethod
     def library(profile: str) -> Core:
@@ -245,6 +246,9 @@ class CorePlane:
         if item_id.startswith("seg_"):
             segment = core.segment(item_id)
             if not segment:
+                return None
+            if segment["checkpoint"] and segment["person"] != _resolve_owner(
+                    "", current_device.get(), current_agent.get())[0]:
                 return None
             return {
                 "id": item_id, "content": segment["text"], "kind": "record",
@@ -288,6 +292,28 @@ class CorePlane:
         retention = {k: library_setting(profile, k, fallback) for k, fallback in RETENTION.items()}
         with segment_provider() as provider:
             return core.ingest(rows, retention=retention, provider=provider, **options)
+
+    def search(self, profile: str, query: str, filters: dict, *, top_k: int,
+               budget: int = 4000, expand: int = 0, rerank: bool = True) -> dict:
+        """由产品层解析设备、时间和身份。核心只接收可信的过滤参数。"""
+        from .core.ingest import seconds
+        from .segment_embedding import segment_provider
+
+        scope = dict(filters)
+        scope["owner"] = _resolve_owner("", current_device.get(), current_agent.get())[0]
+        if scope.get("device_type"):
+            scope["device_type"] = normalize_device_type(scope["device_type"])
+        interval = scope.get("between")
+        if interval is not None:
+            if not isinstance(interval, (list, tuple)) or len(interval) != 2:
+                raise ValueError("between 需要 [起, 止] 两个时间")
+            start, end = (datetime.fromtimestamp(seconds(t), timezone.utc) for t in interval)
+            if start > end:
+                raise ValueError("between 的起始时间要早于或等于结束时间")
+            scope["between"] = (start.isoformat(), end.isoformat())
+        core = self.library(profile)
+        with segment_provider() as provider:
+            return core.recall(query, scope, budget, top_k=top_k, provider=provider, expand=expand, rerank=rerank)
 
 
 def core_health() -> dict[str, Any]:
@@ -452,8 +478,10 @@ class SharedMemory:
         if isinstance(self.plane, CorePlane):
             draft = self.plane.draft(content, kind, scope, session_id, record, occurred, old_id,
                                      subject=subject, evidence=accepted)
-            item_id, duplicate, retired, pending = self.plane.library(self.profile).remember_detailed(
-                draft, deduplicate=dedup_enabled())
+            from .segment_embedding import segment_provider
+            with segment_provider() as provider:
+                item_id, duplicate, retired, pending = self.plane.library(self.profile).remember_detailed(
+                    draft, deduplicate=dedup_enabled(), provider=provider)
             saved = {"id": item_id, "deduplicated": duplicate}
         else:
             saved = self._session("write", session_id or "shared", write)
@@ -577,7 +605,9 @@ class SharedMemory:
             drafts = [self.plane.draft(row["content"], row["kind"], scope, session_id, row["metadata"],
                                        occurred, subject=item.get("subject", ""), evidence=refs)
                       for row, item, refs in zip(payload, items, evidence_rows, strict=True)]
-            results = self.plane.library(self.profile).remember_many_detailed(drafts)
+            from .segment_embedding import segment_provider
+            with segment_provider() as provider:
+                results = self.plane.library(self.profile).remember_many_detailed(drafts, provider=provider)
             result = {"ids": [row[0] for row in results]}
             changes = [{"id": mid, "supersededIds": retired, "conflicts": pending}
                        for mid, _, retired, pending in results if retired or pending]
@@ -1022,6 +1052,13 @@ class SharedMemory:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
         wanted_type = normalize_device_type(device_type) if device_type.strip() else ""
+        if isinstance(self.plane, CorePlane):
+            filters = dict(scope_filter=scope_filter, kinds=kinds, layer=layer, person=person.strip(),
+                           device_id=wanted_device, device_type=wanted_type, origins=origins, projects=projects,
+                           member_persons=member_persons, member_scopes=member_scopes, include_team=include_team,
+                           team_cap=team_cap, between=between, include=["memory"])
+            page = self.plane.search(self.profile, query, filters, top_k=limit, expand=expand)
+            return RecallPage(page["results"], page["hasMore"])
 
         def read(operation_id: str) -> tuple[list[dict[str, Any]], bool | None]:
             arguments: dict[str, Any] = {
@@ -1105,6 +1142,11 @@ class SharedMemory:
         """
 
         count = max(1, min(int(limit), MAX_BRIEF_ITEMS))
+        if isinstance(self.plane, CorePlane):
+            owner = _resolve_owner("", current_device.get(), current_agent.get())[0]
+            filters = dict(kinds=kinds, origins=origins, section=section, owner=owner, projects=projects,
+                           member_scopes=member_scopes, member_persons=member_persons, include_team=include_team)
+            return RecallPage(*self.plane.library(self.profile).brief(filters, count))
 
         def read(operation_id: str) -> tuple[list[dict[str, Any]], bool]:
             arguments: dict[str, Any] = {
@@ -1251,7 +1293,10 @@ class SharedMemory:
                 if item.get(field):
                     hit[field] = item[field]
             if not item_id.startswith("seg_"):
-                refs = self.plane.library(self.profile).evidence(item_id)
+                visible = _recall_visibility()
+                owner = _resolve_owner("", current_device.get(), current_agent.get())[0]
+                refs = [] if visible is _DENY else self.plane.library(self.profile).evidence(
+                    item_id, filters={**(visible or {}), "owner": owner})
                 hit["evidence"] = [{"source_kind": "segment", "source_ref": ref} for ref in refs]
         return {"id": item_id, "found": True, "item": hit}
 

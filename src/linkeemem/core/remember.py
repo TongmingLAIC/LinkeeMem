@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from .model import MemoryDraft, utc_time
-from .search_text import content_key
+from .search_text import content_key, index_terms
 
 WriteResult = tuple[str, bool, list[str], list[str]]
 
@@ -184,11 +184,11 @@ def _save(db: sqlite3.Connection, draft: MemoryDraft, duplicate: str, now: str) 
         db.execute(
             """INSERT INTO memories
                (id, text, kind, public_kind, subject, scope, session_id, person, layer, project, occurred_at,
-                valid_from, recorded_at, supersedes, origin, metadata, updated_at, content_key)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                valid_from, recorded_at, supersedes, origin, metadata, updated_at, content_key, terms)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (item_id, draft.text, draft.core_kind, draft.kind, draft.subject, draft.scope, draft.session_id,
              draft.person, draft.layer, draft.project, draft.occurred_at, draft.occurred_at, now,
-             draft.supersedes, draft.origin, metadata, now, draft.content_key),
+             draft.supersedes, draft.origin, metadata, now, draft.content_key, index_terms(draft.text)),
         )
         return item_id
     if draft.evidence:
@@ -214,9 +214,9 @@ def _save(db: sqlite3.Connection, draft: MemoryDraft, duplicate: str, now: str) 
     return duplicate
 
 
-def remember(db: sqlite3.Connection, draft: MemoryDraft, deduplicate: bool) -> WriteResult:
+def remember(db: sqlite3.Connection, draft: MemoryDraft, deduplicate: bool, *, batch_time: str = "") -> WriteResult:
     draft.validate()
-    now = datetime.now(timezone.utc).isoformat()
+    now = batch_time or datetime.now(timezone.utc).isoformat()
     # 显式主题使用核心的归一化键。无主题的独立 API 保持与 v1 的回退键一致。
     text = draft.text.strip()
     key = draft.content_key or (content_key(text) if draft.subject.strip() else "")
@@ -261,8 +261,11 @@ def remember(db: sqlite3.Connection, draft: MemoryDraft, deduplicate: bool) -> W
     return item_id, bool(duplicate), [r["id"] for r in retiring], [r["id"] for r in different]
 
 
-def active_evidence(db: sqlite3.Connection, item_id: str) -> list[str]:
+def active_evidence(db: sqlite3.Connection, item_id: str, filters: dict | None = None) -> list[str]:
+    from .visibility import where
+
     now = datetime.now(timezone.utc).isoformat()
+    condition, bind = where(filters, segment=True) if filters is not None else ("1", [])
     rows = db.execute(
         f"""SELECT e.segment_id FROM evidence e
            JOIN memories m ON m.id = e.memory_id
@@ -270,8 +273,8 @@ def active_evidence(db: sqlite3.Connection, item_id: str) -> list[str]:
            JOIN sources src ON src.id = s.source_id
            WHERE e.memory_id = ? AND e.withdrawn_at = ''
              AND src.person = m.person AND src.layer = m.layer AND src.project = m.project
-             AND {_ACTIVE}
-           ORDER BY e.rowid""", (item_id, now),
+             AND {_ACTIVE} AND ({condition})
+           ORDER BY e.rowid""", (item_id, now, *bind),
     )
     return [row[0] for row in rows]
 
