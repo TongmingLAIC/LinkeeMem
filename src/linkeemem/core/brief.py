@@ -96,6 +96,9 @@ def checkpoint(db: sqlite3.Connection, person: str, session_key: str, project: s
         (person, session_key, project),
     ).fetchall()
     item_id, = insert(db, prepared)
+    from .events import attach
+
+    attach(db, prepared[0], now=datetime.now(timezone.utc).isoformat())
     if previous:
         from .api import archive_segment
 

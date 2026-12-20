@@ -32,6 +32,9 @@ def archive_segment(db: sqlite3.Connection, item_id: str) -> bool:
                   AND (s.expires_at='' OR julianday(s.expires_at)>julianday(?))
             )
         """, (now, item_id, now))
+        # 片段归档后退出事件；成员清零的事件随之归档。
+        from .events import detach
+        detach(db, item_id, now)
     return bool(changed.rowcount)
 
 
@@ -61,6 +64,7 @@ class Core:
         if strict and (rejected or len(prepared) != len(rows)):
             raise ValueError("对话包含无效片段或超过单批上限，请检查消息并分批导入")
         ids: list[str] = []
+        event_ids: list[str] = []
         written = 0
         if prepared:
             vectors = []
@@ -76,10 +80,34 @@ class Core:
                 ids = insert(db, prepared, raw_turn=raw_turn)
                 fresh = [i for i, (row, mid) in enumerate(zip(prepared, ids, strict=True)) if row["id"] == mid]
                 written = len(fresh)
+                # 归并与片段写入同一事务。回执只列本批片段在本项目、本层所属的事件。
+                from .events import attach
+
+                now = datetime.now(timezone.utc).isoformat()
+                bridged = 0
+                for i in fresh:
+                    _, others = attach(db, prepared[i], now=now)
+                    bridged += bool(others)
+                if ids:
+                    marks = ",".join("?" for _ in ids)
+                    event_ids = [row[0] for row in db.execute(
+                        f"""SELECT DISTINCT es.event_id FROM event_segments es
+                            JOIN segments s ON s.id=es.segment_id JOIN sources src ON src.id=s.source_id
+                            WHERE es.revoked_at='' AND es.segment_id IN ({marks}) AND src.project=? AND src.layer=?
+                            ORDER BY es.event_id""", [*ids, project, layer])]
+                if bridged:
+                    notes.append(f"{bridged} 条记录同时带着多个事件的单号，已挂到成员最早的事件，未合并")
                 if vectors:
                     store_vectors(db, [(ids[i], vectors[i]) for i in fresh])
         return {"written": written, "duplicates": len(ids) - written, "rejected": rejected,
-                "ids": ids, "events": [], "note": "；".join(dict.fromkeys(notes))}
+                "ids": ids, "events": event_ids, "note": "；".join(dict.fromkeys(notes))}
+
+    def rebuild_events(self) -> dict[str, int]:
+        """按发生时间重放全部有效片段，事件编号尽量沿用。返回重放后的事件数和成员数。"""
+        from .events import replay
+
+        with self.write() as db:
+            return replay(db, now=datetime.now(timezone.utc).isoformat())
 
     def segment(self, item_id: str) -> dict[str, Any] | None:
         """按导入回执读取脱敏后的片段及归属，过期片段不再展示。"""
