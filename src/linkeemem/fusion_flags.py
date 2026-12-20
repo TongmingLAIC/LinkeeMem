@@ -31,6 +31,10 @@ def event_cards_enabled() -> bool:
     return os.environ.get("LINKEE_EVENT_CARDS", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def tidy_enabled() -> bool:
+    return os.environ.get("LINKEE_TIDY", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def mineru_mode() -> str:
     """只有显式选择 auto 或 on 才允许把 PDF 交给外部服务。"""
     mode = os.environ.get("LINKEE_MINERU", "off").strip().lower()

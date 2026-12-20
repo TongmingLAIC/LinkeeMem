@@ -445,3 +445,7 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 ### 事件（0.5.0）
 
 系统记录可按具名订单号、交易号、运单号和预订号归并。设置 `LINKEE_RECORDS=1` 后，可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。
+
+### 整理与遗忘（0.6.0）
+
+用 `conflict_list` 查看待处理冲突，`conflict_resolve` 记录裁决。`memory_forget_topic` 先预览本人的记忆和记录，再用一次性确认码归档选中条目。设置 `LINKEE_TIDY=1` 开启自动整理，HTTP 管理页面可查看建议和裁决历史。

@@ -438,37 +438,11 @@ def withdraw_material(workspace: str, material_id: str, hard: bool = False) -> d
     finally:
         connection.close()
     changed = 0
-    database = memory_database(workspace)
-    if database.exists():
-        now = time.time()
-        connection = sqlite3.connect(database)
-        try:
-            # 彻底删除时连已经归档的一起删：撤回过一次的人再要求删干净，不该扑空。
-            state_clause = "" if hard else " AND status = 'active'"
-            rows = connection.execute(
-                "SELECT id FROM memory_v2 WHERE json_extract(metadata, '$.dreamMaterialId') = ?" + state_clause,
-                (material_id,),
-            ).fetchall()
-            ids = [str(item[0]) for item in rows]
-            if ids:
-                marks = ",".join("?" for _ in ids)
-                if hard:
-                    connection.execute(f"DELETE FROM memory_v2 WHERE id IN ({marks})", ids)
-                    if _has_table(connection, "memory_vec"):
-                        connection.execute(f"DELETE FROM memory_vec WHERE id IN ({marks})", ids)
-                else:
-                    columns = _columns(connection)
-                    assignments = ["status = 'archived'", "updated_at = ?"]
-                    if "archived_at" in columns:
-                        assignments.append("archived_at = ?")
-                    connection.executemany(
-                        f"UPDATE memory_v2 SET {', '.join(assignments)} WHERE id = ? AND status = 'active'",
-                        [((now, now, item_id) if "archived_at" in columns else (now, item_id)) for item_id in ids],
-                    )
-                connection.commit()
-            changed = len(ids)
-        finally:
-            connection.close()
+    if memory_database(workspace).exists():
+        from .lifecycle import withdraw
+
+        result = withdraw(workspace, "material", material_id, hard=hard)
+        changed = result["deleted"] if hard else result["archived"]
     return {"id": material_id, "status": "withdrawn", "memories": changed, "hard": bool(hard)}
 
 
@@ -725,6 +699,10 @@ def delete_memory(workspace: str, item_id: str) -> dict[str, Any]:
         connection.execute("DELETE FROM memory_v2 WHERE id = ?", (row["id"],))
         if _has_table(connection, "memory_vec"):
             connection.execute("DELETE FROM memory_vec WHERE id = ?", (row["id"],))
+        if _has_table(connection, "withdrawn_sources"):
+            from .lifecycle import settle_withdrawals
+            connection.row_factory = sqlite3.Row
+            settle_withdrawals(connection, time.time())
         connection.commit()
     finally:
         connection.close()
@@ -849,6 +827,9 @@ def _write_content(workspace: str, item_id: str, content: str, metadata: dict[st
 
 def _set_status(workspace: str, item_id: str, status: str, metadata: dict[str, Any]) -> None:
     now = time.time()
+    # 人工恢复或重新归档后，不再按上一次自动归档的路径清除。
+    metadata = dict(metadata)
+    metadata.pop("archivedBy", None)
     connection = sqlite3.connect(memory_database(workspace))
     try:
         columns = _columns(connection)
@@ -861,6 +842,10 @@ def _set_status(workspace: str, item_id: str, status: str, metadata: dict[str, A
             f"UPDATE memory_v2 SET {', '.join(assignments)} WHERE id = ?",
             (*params, item_id),
         )
+        if status == "archived" and _has_table(connection, "withdrawn_sources"):
+            from .lifecycle import settle_withdrawals
+            connection.row_factory = sqlite3.Row
+            settle_withdrawals(connection, now)
         connection.commit()
     finally:
         connection.close()

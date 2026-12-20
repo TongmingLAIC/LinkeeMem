@@ -36,6 +36,7 @@ def legacy_app(fixture: Path) -> Iterator[tuple[Server, Path]]:
             try:
                 yield app, data
             finally:
+                app.close()
                 app.evolution.close()
 
 
@@ -63,23 +64,29 @@ class LegacyTests(unittest.TestCase):
         from linkeemem.engine.capabilities.memory.providers import migrations
         from linkeemem.http_transport import HttpTransport
 
-        with legacy_app(FIXTURE) as (app, data):
-            path = data / "memory/storage/shared/memory.db"
-            for _ in range(2):
-                result = app.call_tool("memory_recall", {"query": "海星发布"})
-                self.assertGreater(result["count"], 0)
-                self.assertEqual(migrations.version_at(path), migrations.FUSION_VERSION)
-                backups = list((data / "backup").glob("*/shared/memory.db"))
-                self.assertEqual(len(backups), 1)
-                self.assertEqual(migrations.version_at(backups[0]), 0)
-            with closing(sqlite3.connect(path)) as db, db:
-                db.execute("UPDATE schema_meta SET value='99' WHERE key='fusion_version'")
-            self.assertTrue(app.call_tool("memory_recall", {"query": "海星发布"})["results"])
-            with self.assertRaisesRegex(ValueError, "fusion_version=99"):
-                app.call_tool("memory_save", {"content": "不可写入"})
-            http = HttpTransport(app, "demo-token-123456", allow_mcp=False)
-            health = json.loads(http.handle("GET", "/health", {}, b"").body)
-            self.assertIn("shared", health["read_only_libraries"])
+        for version in range(migrations.FUSION_VERSION + 1):
+            fixture = FIXTURE.with_name(f"legacy_v{version}")
+            with self.subTest(version=version), legacy_app(fixture) as (app, data):
+                path = data / "memory/storage/shared/memory.db"
+                self.assertEqual(migrations.version_at(path), version)
+                for _ in range(2):
+                    result = app.call_tool("memory_recall", {"query": "海星发布"})
+                    self.assertGreater(result["count"], 0)
+                    self.assertEqual(migrations.version_at(path), migrations.FUSION_VERSION)
+                    backups = list((data / "backup").glob("*/shared/memory.db"))
+                    self.assertEqual([migrations.version_at(b) for b in backups],
+                                     [version] if version < migrations.FUSION_VERSION else [])
+                with closing(sqlite3.connect(path)) as db, db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM memory_v2 WHERE review_state=''").fetchone()[0], 40)
+                    lease = db.execute("SELECT value FROM schema_meta WHERE key='tidy_lease'").fetchone()
+                    self.assertEqual(json.loads(lease[0]), {"holder": "", "expires_at": 0})
+                    db.execute("UPDATE schema_meta SET value='99' WHERE key='fusion_version'")
+                self.assertTrue(app.call_tool("memory_recall", {"query": "海星发布"})["results"])
+                with self.assertRaisesRegex(ValueError, "fusion_version=99"):
+                    app.call_tool("memory_save", {"content": "不可写入"})
+                http = HttpTransport(app, "demo-token-123456", allow_mcp=False)
+                health = json.loads(http.handle("GET", "/health", {}, b"").body)
+                self.assertIn("shared", health["read_only_libraries"])
 
     def test_backup_failure_keeps_old_db(self) -> None:
         from linkeemem.engine.capabilities.memory.providers import migrations

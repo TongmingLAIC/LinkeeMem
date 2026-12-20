@@ -163,6 +163,16 @@ def _device_columns(meta: dict[str, Any]) -> tuple[str | None, str | None]:
     return did, dtype
 
 
+def outside_validity(meta: dict[str, Any], now: datetime) -> bool:
+    """Only defer alternatives with an explicit, well-formed validity window."""
+    if not (meta.get("validFrom") and meta.get("validTo")):
+        return False
+    try:
+        return not datetime.fromisoformat(meta["validFrom"]) <= now <= datetime.fromisoformat(meta["validTo"])
+    except (TypeError, ValueError):
+        return False
+
+
 def _occurred(meta: dict[str, Any], default: float) -> float:
     """When the remembered event happened, from ``metadata.occurredAt``; the write time otherwise.
 
@@ -920,6 +930,10 @@ class SQLiteMemoryStore:
             scored = await asyncio.to_thread(self._exact, where, bind, key, top_k)
         else:
             scored = await self._rank(where, bind, query, top_k)
+            # A resolved conflict can have disjoint validity windows. Keep
+            # historical alternatives available after currently applicable ones.
+            now = datetime.now(timezone.utc)
+            scored.sort(key=lambda pair: outside_validity(pair[1].metadata or {}, now))
         # Prefer the first team_cap team entries. Defer the rest until
         # member candidates run out. The caller may ask for a lookahead row.
         if team_cap is not None and not layer and not exact and team_cap < top_k:
@@ -1162,7 +1176,12 @@ class SQLiteMemoryStore:
                         "WHERE id=? AND status='active'",
                         (ts, ts, item_id),
                     )
-                return cur.rowcount > 0
+                changed = cur.rowcount > 0
+                if changed:
+                    from linkeemem.lifecycle import settle_withdrawals
+                    conn.row_factory = sqlite3.Row
+                    settle_withdrawals(conn, ts)
+                return changed
 
         return await asyncio.to_thread(_run)
 

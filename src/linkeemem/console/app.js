@@ -21,6 +21,7 @@
   const SECTIONS = [
     ["overview", "总览"], ["memories", "记忆"], ["shortcuts", "常用语与沉淀"], ["kb", "知识库"],
     ["db", "数据表"], ["graph", "图谱"], ["skills", "技能"], ["requests", "请求记录"],
+    ["conflicts", "冲突"], ["tidy", "整理建议"],
   ];
   const RANGES = [[0, "全部时间"], [7, "近 7 天"], [30, "近 30 天"], [90, "近 90 天"]];
   const SORTS = [["created", "最新写入"], ["updated", "最近更新"], ["recall", "召回最多"]];
@@ -1244,8 +1245,84 @@
     });
   }
 
+  function viewProposals(view, ticket, conflicts) {
+    const listPath = conflicts ? "/admin/conflicts" : "/admin/tidy/proposals";
+    const actions = conflicts ? {
+      resolve: "/admin/conflicts/resolve", dismiss: "/admin/conflicts/dismiss", undo: "/admin/conflicts/undo",
+    } : {
+      apply: "/admin/tidy/proposals/apply", dismiss: "/admin/tidy/proposals/dismiss", undo: "/admin/tidy/proposals/undo",
+    };
+    const status = state.proposalStatus || "open";
+    const post = async (action, data) => {
+      try {
+        await api(actions[action], { method: "POST", body: { workspace: state.workspace, ...data } });
+        renderSection();
+      } catch (error) {
+        view.prepend(notice(error.message, "error"));
+      }
+    };
+    const control = (label, fn) => h("button", { type: "button", text: label, onclick: fn });
+    const rows = (proposal) => {
+      const buttons = [];
+      if (status === "open") {
+        if (conflicts) {
+          buttons.push(control("查看并裁决", async () => {
+            try {
+              const info = await api(library("/admin/conflict", { id: proposal.id }));
+              const details = h("section", { class: "panel" }, head("冲突详情", info.reason));
+              if (info.suggestion?.winner) details.append(notice("建议理由：" + info.suggestion.reason));
+              for (const item of info.items || []) {
+                const label = item.id === info.payload.a ? "A" : "B";
+                const hint = item.id === info.suggestion?.winner ? "（建议采用）" : "";
+                details.append(h("p", { text: label + hint + " · " + item.content }), control("采用此条", () =>
+                  post("resolve", { id: info.id, action: "pick", winner: item.id })));
+              }
+              const body = h("textarea", { "aria-label": "合并正文", placeholder: "合并后的记忆正文" });
+              const scopes = h("textarea", { "aria-label": "适用范围", placeholder: '{"a":{"project":"north"},"b":{"project":"south"}}' });
+              const assignee = h("input", { "aria-label": "负责人", placeholder: "项目负责人" });
+              details.append(body, control("合并", () => post("resolve", { id: info.id, action: "merge", content: body.value })),
+                scopes, control("保存适用范围", () => {
+                  try { post("resolve", { id: info.id, action: "scope", scopes: JSON.parse(scopes.value) }); }
+                  catch { details.prepend(notice("请输入有效的 a、b 范围 JSON。", "error")); }
+                }));
+              if (info.layer === "team" && info.project) {
+                details.append(assignee, control("转交", () => post("resolve", { id: info.id, action: "assign", to: assignee.value })));
+              }
+              view.querySelector("[data-conflict-detail]")?.remove();
+              details.dataset.conflictDetail = "1";
+              view.append(details);
+            } catch (error) { view.prepend(notice(error.message, "error")); }
+          }));
+        } else if (proposal.kind === "review") {
+          for (const [action, label] of [["keep","保留"],["archive","归档"]]) {
+            buttons.push(control(label, () => post("apply", { id: proposal.id, action })));
+          }
+        } else if (proposal.kind === "supersede") {
+          for (const winner of proposal.targets) {
+            buttons.push(control("采用 " + winner.slice(0, 8), () => post("apply", { id: proposal.id, winner })));
+          }
+        } else if (!["share","conflict"].includes(proposal.kind)) {
+          buttons.push(control("采用建议", () => post("apply", { id: proposal.id })));
+        }
+        if (proposal.kind !== "share") buttons.push(control("忽略", () => post("dismiss", { id: proposal.id })));
+      } else if (["applied","dismissed"].includes(status) && proposal.canUndo && proposal.kind !== "share") {
+        buttons.push(control("撤回", () => post("undo", { id: proposal.id })));
+      }
+      return [proposal.kind, proposal.project || "—", proposal.person || "—", proposal.reason, h("div", {}, buttons)];
+    };
+    load(view, ticket, [api(library(listPath, { status }))], (data) => [
+      head(conflicts ? "冲突" : "整理建议", ""),
+      select([["open","待处理"],["applied","已采用"],["dismissed","已忽略"],["undone","已撤回"]],
+        status, (value) => { state.proposalStatus = value; renderSection(); }, "状态"),
+      (data.items || []).length ? table(["类型","项目","成员","原因","操作"], data.items.map(rows)) :
+        h("p", { class: "note", text: "当前没有符合条件的建议。" }),
+    ]);
+  }
+
   const VIEWS = {
     overview: viewOverview, memories: viewMemories, shortcuts: viewShortcuts, kb: viewKb, db: viewDb, graph: viewGraph, skills: viewSkills, requests: viewRequests,
+    conflicts: (view, ticket) => viewProposals(view, ticket, true),
+    tidy: (view, ticket) => viewProposals(view, ticket, false),
   };
 
   /* ---- 启动 ---- */

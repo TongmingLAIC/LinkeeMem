@@ -445,3 +445,7 @@ Set `LINKEE_RECORDS=1` to list the ingestion and search tools. Raw user turns us
 ### Events (0.5.0)
 
 Records with a shared labeled order, transaction, tracking or reservation number form an event. Use `event_read` with its `key`, `id` or `between` interval. Add `events` to `memory_recall.include` or `records_search.include` to receive the visible timeline. `LINKEE_RECORDS=1` lists `event_read` and the record tools.
+
+### Maintenance (0.6.0)
+
+Use `conflict_list` to inspect competing memories and `conflict_resolve` to record a decision. `memory_forget_topic` previews your own records before a one-use confirmation archives a selection. Set `LINKEE_TIDY=1` to run maintenance automatically. The HTTP console shows review proposals and their decisions.

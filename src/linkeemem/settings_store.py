@@ -18,6 +18,8 @@ DEFAULTS = {
     QUOTA: DEFAULT_QUOTA, "terms.protect": True, "recall.project_default": "current", **RETENTION,
     "share.require_approval": True, "conflict.check_on_write": True, "conflict.low": 0.6, "conflict.high": 0.92,
     "recall.include": ["memory"],
+    "tidy.interval_hours": 6, "tidy.auto_member": True, "tidy.auto_fold": False,
+    "tidy.model_judge": False, "departure.purge_days": 90,
 }
 
 
@@ -72,7 +74,9 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
                 value = list(dict.fromkeys(value))
         elif key == "recall.project_default":
             valid = value in ("current", "all")
-        elif key in RETENTION:
+        elif key == "tidy.interval_hours":
+            valid = type(value) is int and 1 <= value <= 168
+        elif key in RETENTION or key == "departure.purge_days":
             valid = type(value) is int and value >= 0
         elif key in ("conflict.low", "conflict.high"):
             valid = type(value) in (float, int) and 0 <= value <= 1

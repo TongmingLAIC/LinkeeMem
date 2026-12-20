@@ -17,10 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from linkeemem.admin_views import ROUTES
 from linkeemem.http_server import open_server
 from linkeemem.http_transport import CONSOLE_DIR, CONSOLE_POLICY, HttpTransport
+from linkeemem.tidy_tools import READ as TIDY_READ, WRITE as TIDY_WRITE
 from test_linkeemem import build
 
 TOKEN = "test-token-0123456789"
-KNOWN_ROUTES = set(ROUTES) | {
+KNOWN_ROUTES = set(ROUTES) | TIDY_READ | TIDY_WRITE | {
     "/admin/status",
     "/admin/memory",
     "/admin/memories",

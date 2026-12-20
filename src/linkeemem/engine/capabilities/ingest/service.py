@@ -1058,11 +1058,6 @@ class IngestService:
             # Remove the file from disk if it is still there.
             resolved.unlink()
 
-        if self.ingest_mode == "cocoindex":
-            # CocoIndex notices the missing file on the next sync
-            # and drops its chunks.
-            return await self.kb_update_workspace()
-
         # Build chunks identical in shape to indexer's raw path.
         source = str(resolved)
         source_aliases = {
@@ -1081,8 +1076,15 @@ class IngestService:
 
         previous_version = getattr(self._kb.vector_store, "latest_version", None)
 
+        from linkeemem.lifecycle import withdraw
+        if self.ingest_mode == "cocoindex":
+            result = await self.kb_update_workspace()
+            if delete_ids:
+                await asyncio.to_thread(withdraw, self._profile_dir.name, "kb_chunk", delete_ids)
+            return result
         if delete_ids:
             await store.delete(delete_ids)
+            await asyncio.to_thread(withdraw, self._profile_dir.name, "kb_chunk", delete_ids)
 
         # Non-text files (e.g. .py, .pdf) get their parsed chunks cached as a
         # jsonl under <profile>/chunks/. Remove it so the next ingest starts fresh.

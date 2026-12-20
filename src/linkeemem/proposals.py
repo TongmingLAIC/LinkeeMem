@@ -153,11 +153,11 @@ def detect_write(profile: str, memory_id: str) -> list[dict]:
         return []
 
 
-def _detect_write(profile: str, memory_id: str) -> list[dict]:
+def _detect_write(profile: str, memory_id: str, *, detector: str = "write") -> list[dict]:
     from .engine.capabilities.memory.providers.sqlite_store import SQLiteMemoryStore
     import numpy as np
     path = memory_database(profile)
-    if not path.is_file() or not library_setting(profile, "conflict.check_on_write", True):
+    if not path.is_file() or detector == "write" and not library_setting(profile, "conflict.check_on_write", True):
         return []
     store = SQLiteMemoryStore(db_path=path)
     if store.read_only:
@@ -167,8 +167,11 @@ def _detect_write(profile: str, memory_id: str) -> list[dict]:
         row = conn.execute("SELECT * FROM memory_v2 WHERE id=? AND status='active'", (memory_id,)).fetchone()
         if not row or row["kind"] not in {"fact", "decision", "workflow", "preference"}:
             return []
-        where = "m.id!=? AND m.status='active' AND m.kind=? AND m.project=? AND m.layer=? AND m.person IS ?"
-        bind = [memory_id, row["kind"], row["project"], row["layer"], row["person"]]
+        where = "m.id!=? AND m.status='active' AND m.kind=? AND m.project=? AND m.layer=?"
+        bind = [memory_id, row["kind"], row["project"], row["layer"]]
+        if row["layer"] != "team":
+            where += " AND m.person IS ?"
+            bind.append(row["person"])
         vector = conn.execute("SELECT model,vec FROM memory_vec WHERE id=?", (memory_id,)).fetchone()
         if vector:
             store._model = vector[0]
@@ -193,13 +196,19 @@ def _detect_write(profile: str, memory_id: str) -> list[dict]:
             if conn.execute("""SELECT 1 FROM tidy_proposals WHERE kind='conflict' AND targets=? AND status='open'""",
                             (json.dumps(pair),)).fetchone():
                 continue
-            active = conn.execute("SELECT COUNT(*) FROM memory_v2 WHERE id IN (?,?) AND status='active'", pair).fetchone()
-            if active[0] != 2:
+            from .tidy import _memories, _suggest
+            candidates = _memories(conn, pair)
+            if len(candidates) != 2 or any(
+                c["status"] != "active" or c["layer"] != row["layer"] or c["project"] != row["project"]
+                or c["kind"] != row["kind"] or (row["layer"] != "team" and c["person"] != row["person"])
+                for c in candidates
+            ):
                 continue
             name, values = found
             reason = "两条记忆的肯定和否定说法不同" if name == "negation" else "相同字段的取值不同"
-            p = propose(conn, "conflict", row, pair, reason=reason, score=score,
-                        payload={"a": memory_id, "b": other.id, "trigger": name, "values": values})
+            p = propose(conn, "conflict", row, pair, reason=reason, score=score, detector=detector,
+                        payload={"a": memory_id, "b": other.id, "trigger": name, "values": values,
+                                 "suggestion": _suggest(conn, candidates)})
             conn.execute("UPDATE memory_v2 SET conflict_id=? WHERE id IN (?,?)", (p, *pair))
             opened.append({"id": p, "with": other.id, "reason": reason})
         return opened

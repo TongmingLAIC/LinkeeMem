@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -15,18 +15,31 @@ import anyio
 from mcp import Client, Implementation, StdioServerParameters
 
 from make_legacy_fixture import ROOT, environment
-from test_mcp_regressions import EmbeddingsHandler
 
 
 @contextmanager
 def local_embeddings() -> Iterator[str]:
     requested = threading.Event()
 
-    class Handler(EmbeddingsHandler):
+    class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            super().do_POST()
-            if self.path == "/v1/embeddings":
-                requested.set()
+            if self.path != "/v1/embeddings":
+                self.send_error(404)
+                return
+            requested.set()
+            inputs = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"]
+            # 两种预算说法的余弦约为 0.816，处于冲突区间。其余文本沿用相同的假向量。
+            data = [{"index": i, "embedding": [1., 1., 0. if "仓储预算700" in text else 1.]}
+                    for i, text in enumerate(inputs)]
+            encoded = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, *args: Any) -> None:
+            pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -105,6 +118,30 @@ class Smoke:
         check((await call("shortcut_list"))["total"] == 1, "常用语条数出错")
         check((await call("shortcut_invoke", id=shortcut["id"]))["content"] == "复核周报", "常用语正文不匹配")
         await call("shortcut_delete", id=shortcut["id"])
+
+    async def governance(self) -> None:
+        call = self.call
+        first = await call("memory_save", content="仓储预算500元")
+        second = await call("memory_save", content="仓储预算700元用于新增耗材和运输")
+        pair = {first["id"], second["id"]}
+        matches = [item for item in (await call("conflict_list"))["items"] if set(item["targets"]) == pair]
+        check(len(matches) == 1, "未找到唯一的预算冲突单")
+        proposal = matches[0]["id"]
+        result = await call("conflict_resolve", id=proposal, action="pick", winner=second["id"])
+        check(result["status"] == "applied", "本人裁决未生效")
+        check(proposal not in {p["id"] for p in (await call("conflict_list"))["items"]}, "冲突单仍待处理")
+        notices = (await call("memory_brief")).get("notices", [])
+        check([n["memory"] for n in notices] == [first["id"]], "裁决通知缺失")
+        check(not (await call("memory_brief")).get("notices"), "裁决通知重复")
+
+        query = "仓储预算"
+        preview = await call("memory_forget_topic", query=query)
+        check({i["id"] for i in preview["items"]} & pair == {second["id"]}, "预演范围错误")
+        result = await call("memory_forget_topic", query=query, dry_run=False,
+                            confirm_token=preview["confirm_token"], ids=[second["id"]])
+        check(result["archived"] == 1, "确认后未归档选定的记忆")
+        page = await call("memory_recall", query=query)
+        check(not pair.intersection(i["id"] for i in page["results"]), "仍能召回已归档的记忆")
 
     async def data(self) -> None:
         folder = self.root / "memory/data/profiles/shared/uploads"
@@ -197,6 +234,7 @@ async def run(url: str = "") -> None:
             smoke = Smoke(client, root)
             tools = {t.name for t in (await client.list_tools()).tools}
             await smoke.product()
+            await smoke.governance()
             await smoke.data()
             check(smoke.used == tools, f"漏测或未列出 {sorted(tools ^ smoke.used)}")
             mode = "本地假向量" if url else "无向量"

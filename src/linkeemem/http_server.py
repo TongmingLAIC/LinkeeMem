@@ -205,6 +205,7 @@ def main() -> None:
         os.environ["LINKEE_AUTH_MODE"] = "jwt"
     app = build_app()
     try:
+        app.tidy.start()
         serve(HttpTransport(app, token, origins, gate=gate), host, port)
     finally:
         app.close()

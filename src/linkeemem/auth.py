@@ -62,6 +62,7 @@ MEMBER_SCOPES = frozenset(
         "memory_brief",
         "memory_get",
         "memory_forget",
+        "memory_forget_topic", "conflict_list", "conflict_resolve",
         "device_list",
         "kb_search",
         "kb_count",
@@ -173,7 +174,7 @@ class AuthContext:
         # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
         if tool in PROCESS_WIDE_TOOLS:
             return False
-        if tool == "memory_share" and self.role != "member":
+        if tool in {"memory_share","conflict_resolve"} and self.role != "member":
             return False
         if self.role != "admin" and tool in ADMIN_TOOLS:
             return False
@@ -252,6 +253,7 @@ class AccessStore:
     _revoked: dict[str, int]
     _grants: dict[tuple[str, str, str], GrantScope]
     _projects: dict[str, dict[str, Any]] = field(default_factory=dict)
+    _departed: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @classmethod
     def open(cls, path: Path) -> AccessStore:
@@ -259,6 +261,7 @@ class AccessStore:
         revoked: dict[str, int] = {}
         grants: dict[tuple[str, str, str], GrantScope] = {}
         projects: dict[str, dict[str, Any]] = {}
+        departed = {}
         if path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -266,6 +269,7 @@ class AccessStore:
                 raw = {}
             if isinstance(raw, dict):
                 projects = raw.get("projects") or {}
+                departed = raw.get("departed") or {}
                 for item in raw.get("revoked") or []:
                     if isinstance(item, dict) and str(item.get("jti") or "").strip():
                         revoked[str(item["jti"])] = int(item.get("exp") or 0)
@@ -274,9 +278,14 @@ class AccessStore:
                         triple = (str(item.get("workspace") or ""), str(item.get("reader") or ""), str(item.get("subject") or ""))
                         if all(triple):
                             grants[triple] = GrantScope.parse(item)
-        store = cls(path, threading.Lock(), revoked, grants, projects)
+        store = cls(path, threading.Lock(), revoked, grants, projects, departed)
         store._prune()
         return store
+
+    def mark_departed(self, workspace: str, person: str, at: float) -> None:
+        with self._lock:
+            self._departed.setdefault(workspace, {})[person] = at
+            self._write()
 
     def is_revoked(self, jti: str, now: float | None = None) -> bool:
         with self._lock:
@@ -408,6 +417,7 @@ class AccessStore:
     def _write(self) -> None:
         payload = {
             **({"projects": deepcopy(self._projects)} if self._projects else {}),
+            **({"departed": deepcopy(self._departed)} if self._departed else {}),
             "revoked": [{"jti": jti, "exp": exp} for jti, exp in sorted(self._revoked.items())],
             "grants": [
                 {"workspace": workspace, "reader": reader, "subject": subject,

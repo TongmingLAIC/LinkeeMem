@@ -93,5 +93,6 @@ if __name__ == "__main__":
                 result["records"] = bench_records(app, options.records)
             print(json.dumps(result))
         finally:
+            app.close()
             app.evolution.close()
             gc.collect()

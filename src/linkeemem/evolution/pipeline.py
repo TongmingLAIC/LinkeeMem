@@ -1160,7 +1160,13 @@ class EvolutionService:
         text = content.strip()[:4000]
         if not text:
             return False
-        replace = self._conflicting_preference(text, person=person, layer=layer, quote=metadata.get("quote"))
+        replace = self._conflicting_preference(text, person=person, layer=layer)
+        quote = metadata.get("quote")
+        if replace and quote is not None and not any(
+            word in quote for word in ("改用", "改成", "换成", "不再", "以后不", "别再", "不要再", "现在改")
+        ):
+            metadata = {**metadata, "supersedeCandidate": replace}
+            replace = ""
         record: dict[str, Any] = {
             "content": text,
             "kind": "preference",
@@ -1179,11 +1185,8 @@ class EvolutionService:
             self.memory.save_record(**record, origin="model")
         return True
 
-    def _conflicting_preference(self, content: str, *, person: str, layer: str, quote: str | None = None) -> str:
-        if quote is not None and not any(
-            word in quote for word in ("改用", "改成", "换成", "不再", "以后不", "别再", "不要再", "现在改")
-        ):
-            return ""
+    def _conflicting_preference(self, content: str, *, person: str, layer: str) -> str:
+        from linkeemem.auth import current_project
         text = content.strip()
         if not text:
             return ""
@@ -1203,6 +1206,8 @@ class EvolutionService:
             if person and str(hit.get("person") or "") not in {person, ""}:
                 continue
             if layer and str(hit.get("layer") or "member") != layer:
+                continue
+            if str(hit.get("project") or "") != current_project.get():
                 continue
             try:
                 score = float(hit.get("score") or 0)

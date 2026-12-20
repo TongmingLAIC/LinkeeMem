@@ -205,6 +205,9 @@ class HttpTransport:
         query: dict[str, list[str]] | None = None,
     ) -> HttpResponse:
         personal = self.gate is None
+        from . import tidy_tools
+        if route in tidy_tools.READ or route in tidy_tools.WRITE:
+            return tidy_tools.admin(self,method,route,headers,body,origin,query)
         # 沉淀时机是整个进程的设置。个人模式下持有共享令牌的人本来就能通过 dream_configure 改它，
         # 所以 /admin/dream 在个人模式也开着；团队模式下只有平台管理令牌能改。
         if personal and route in {

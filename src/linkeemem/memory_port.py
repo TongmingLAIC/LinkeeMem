@@ -12,7 +12,7 @@ from linkeemem.auth import current_project
 from linkeemem.device import DeviceContext, current_device, default_personal_owner, normalize_device_type
 from linkeemem.engine.capabilities.memory.search_text import normalize_content
 # memory_brief's limits and defaults live with its engine tool, next to memory_recall's.
-from linkeemem.engine.capabilities.memory.tools import BRIEF_KINDS, BRIEF_ORIGINS, MAX_BRIEF_ITEMS
+from linkeemem.engine.capabilities.memory.tools import BRIEF_KINDS as BRIEF_KINDS, BRIEF_ORIGINS as BRIEF_ORIGINS, MAX_BRIEF_ITEMS
 from linkeemem.evolution.memory import user_contents
 from linkeemem.evolution.store import EvolutionStore
 
@@ -1281,6 +1281,8 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "recallCount": recall_count,
         "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
     }
+    if metadata.get("validFrom") and metadata.get("validTo"):
+        result.update(validFrom=metadata["validFrom"], validTo=metadata["validTo"])
     raw_device = metadata.get("device")
     if isinstance(raw_device, dict) and str(raw_device.get("id") or "").strip():
         dev = {
@@ -1348,9 +1350,12 @@ def _newest_first(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Without embeddings every score is 0, so this becomes newest first; agents can
     then tell a changed preference from the one it replaced.
     """
+    from .engine.capabilities.memory.providers.sqlite_store import outside_validity
+    now = datetime.now(timezone.utc)
     return sorted(
         hits,
-        key=lambda hit: (-round(hit["score"], 3), -_timestamp(hit.get("occurredAt") or hit["createdAt"])),
+        key=lambda hit: (outside_validity(hit, now), -round(hit["score"], 3),
+                         -_timestamp(hit.get("occurredAt") or hit["createdAt"])),
     )
 
 

@@ -9,7 +9,7 @@ import math
 import os
 from typing import Any, Sequence
 
-from linkeemem import __version__, identity, record_tools
+from linkeemem import __version__, identity, record_tools, tidy_tools
 from linkeemem.settings_store import QUOTA, library_setting
 from linkeemem.auth import (
     AuthContext,
@@ -98,7 +98,7 @@ def brief_in_instructions() -> bool:
 COMPACT_TOOLS = {
     "grants_list": "查看谁能读我的个人记忆、我能读谁的记忆及其授权范围。",
     "memory_brief": "按时间取最近的偏好和决定，不需要查询词；对话开始时调一次。",
-    "memory_recall": "按内容召回记忆，最多 top_k 条（默认 8）；查某件具体的事时用，可按人、设备、来源筛选。",
+    "memory_recall": "按内容召回记忆，最多 top_k 条（默认 8）；查某件具体的事时用，可按人、设备、来源筛选。结果带 conflict 时，把两种说法都告诉用户，请用户确认。",
     "memory_save": "把一条事实、偏好或决定写进长期记忆；可带 supersedes 替换自己写的旧记忆。",
     "memory_save_batch": "一次写入多条记忆，不查重；内容可能重复时先用 memory_recall 查一遍。",
     "memory_get": "按 id 读一条记忆，已归档的也能读到。",
@@ -323,7 +323,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_recall": {
         "name": "memory_recall",
-        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，内容矛盾时以 occurredAt 较新的为准。每条结果带 origin：agent 是智能体写的，model 是模型生成的，import 是导入的对话和用户原话；只想要其中某几种时传 origin。",
+        "description": "按内容召回：关键词匹配（中文按字词切分），服务配了向量时再合并语义相近的结果；只返回与查询相关的记忆，可能为空，最多 top_k 条（默认 8，上限 100），返回里的 topK 是实际使用的条数。还有更多匹配记忆时 hasMore 为 true，可换查询词或加过滤条件再查。layer=team 只看团队汇总，layer=member 只看个人原始记录，不传则两者都返回。结果按相关度排序，相关度相同时事件较新的在前；createdAt 是写入时间，occurredAt 是事件发生时间（都是 UTC，未单独指定时两者相同）。回答“什么时候”按 occurredAt，结果带 conflict 时，把两种说法都告诉用户，请用户确认。每条结果带 origin：agent 是智能体写的，model 是模型生成的，import 是导入的对话和用户原话；只想要其中某几种时传 origin。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -569,6 +569,8 @@ TOOLS: dict[str, dict[str, Any]] = {
 }
 
 TOOLS.update(record_tools.TOOLS)
+TOOLS.update(tidy_tools.TOOLS)
+COMPACT_TOOLS["memory_forget_topic"] = "先预览主题遗忘范围，再确认归档本人的条目。"
 TOOLS["memory_recall"]["inputSchema"]["properties"].update(
     include=record_tools.STRINGS, between=record_tools.TIME, source_type=record_tools.SELECTION)
 TOOLS["memory_brief"]["inputSchema"]["properties"]["session_key"] = record_tools.TEXT
@@ -712,8 +714,11 @@ class Server:
         self.client_info: dict[str, Any] | None = None
         self._team_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="linkee-team")
         self.gateway = Gateway.load()
+        from .tidy import TidyService
+        self.tidy = TidyService(memory, evolution.store, evolution.settings, evolution.llm)
 
     def close(self) -> None:
+        self.tidy.close()
         self.gateway.close()
         self._team_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -1114,6 +1119,8 @@ class Server:
 
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name in tidy_tools.TOOLS:
+            return tidy_tools.call(self,name,arguments)
         if name in record_tools.TOOLS:
             return record_tools.call(self, name, arguments)
         if name == "memory_save":
@@ -1327,6 +1334,11 @@ class Server:
                     note = f"{note}；{extra}" if note else extra
             page = self.brief(limit=limit, kinds=kinds, origins=origins)
             answer = _brief_answer(self.memory.profile, page.hits, page.has_more, limit, kinds, note)
+            if isinstance(self.plane, EnginePlane):
+                from .tidy import notices
+                messages = notices(self.memory.profile, record_tools.owner())
+                if messages:
+                    answer["notices"] = messages
             if "sections" in arguments:
                 self._brief_sections(answer, arguments, limit, origins)
             return answer
@@ -1732,6 +1744,7 @@ def main() -> None:
     server = build_app()
     console = None
     try:
+        server.tidy.quick(server.profile)
         # stdout 留给 JSON-RPC，页面地址和令牌文件都打到 stderr。
         console = start_local_console(server)
         sdk = create_mcp_server(server, instructions=INSTRUCTIONS)
