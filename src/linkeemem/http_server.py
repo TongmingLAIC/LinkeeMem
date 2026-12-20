@@ -204,6 +204,7 @@ def main() -> None:
     if gate is not None:
         os.environ["LINKEE_AUTH_MODE"] = "jwt"
     app = build_app()
+    app.default_tool_profile = "compact"
     try:
         app.tidy.start()
         serve(HttpTransport(app, token, origins, gate=gate), host, port)

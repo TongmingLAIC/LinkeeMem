@@ -94,8 +94,8 @@ def brief_in_instructions() -> bool:
 
 
 # LINKEE_TOOL_PROFILE=compact 时只列这些工具，描述换成一行。没列出来的照样可以按名字调用，
-# 入参说明也不变，只是不占每一轮的工具清单。full 是默认档，全部照旧。
-COMPACT_TOOLS = {
+# 已有本地配置继续使用原清单。新模板和 HTTP 入口还会列出记录和交接工具。
+LEGACY_COMPACT_TOOLS = {
     "grants_list": "查看谁能读我的个人记忆、我能读谁的记忆及其授权范围。",
     "memory_brief": "按时间取最近的偏好和决定，不需要查询词；对话开始时调一次。",
     "memory_recall": "按内容召回记忆，最多 top_k 条（默认 8）；查某件具体的事时用，可按人、设备、来源筛选。结果带 conflict 时，把两种说法都告诉用户，请用户确认。",
@@ -103,6 +103,7 @@ COMPACT_TOOLS = {
     "memory_save_batch": "一次写入多条记忆，不查重；内容可能重复时先用 memory_recall 查一遍。",
     "memory_get": "按 id 读一条记忆，已归档的也能读到。",
     "memory_forget": "按 id 归档一条记忆，召回不再返回。",
+    "memory_forget_topic": "先预览主题遗忘范围，再确认归档本人的条目。",
     "skill_search": "按语义找技能（流程、指南、手册），返回简介和名字。",
     "skill_get": "按名字读一份技能的全文。",
     "evolution_ingest": "提交一轮对话，攒够轮次后由服务沉淀经验；服务没配模型时返回 prompt，由当前智能体的模型作答。",
@@ -114,9 +115,18 @@ COMPACT_TOOLS = {
 }
 
 
-def tool_profile() -> str:
-    """full（默认）列出全部工具；compact 只列日常对话用得到的那几个，描述压成一行。"""
-    return "compact" if os.environ.get("LINKEE_TOOL_PROFILE", "").strip().lower() == "compact" else "full"
+COMPACT_TOOLS = {
+    **LEGACY_COMPACT_TOOLS,
+    "records_search": "按内容、时间和来源查找可见的原始记录。",
+    "event_read": "按单号、事件编号或时间段查看同一事件的记录。",
+    "session_checkpoint": "为当前会话保存交接要点，供下次简报读取。",
+}
+
+
+def tool_profile(default: str = "full") -> str:
+    """显式配置优先。旧客户端未指定时继续列出完整清单。"""
+    profile = os.environ.get("LINKEE_TOOL_PROFILE", "").strip().lower()
+    return "compact" if (profile or default) == "compact" else "full"
 
 _INTERNAL_PREFIX = "lk_"
 # 云端 HTTP 不接受指向服务器磁盘的路径。正文类工具仍然可用。
@@ -570,7 +580,6 @@ TOOLS: dict[str, dict[str, Any]] = {
 
 TOOLS.update(record_tools.TOOLS)
 TOOLS.update(tidy_tools.TOOLS)
-COMPACT_TOOLS["memory_forget_topic"] = "先预览主题遗忘范围，再确认归档本人的条目。"
 TOOLS["memory_recall"]["inputSchema"]["properties"].update(
     include=record_tools.STRINGS, between=record_tools.TIME, source_type=record_tools.SELECTION)
 TOOLS["memory_brief"]["inputSchema"]["properties"]["session_key"] = record_tools.TEXT
@@ -710,6 +719,7 @@ class Server:
         self.memory = memory
         self.plane = plane
         self.profile = profile
+        self.default_tool_profile = os.environ.get("LINKEE_DEFAULT_TOOL_PROFILE", "full").strip().lower()
         self.client_name = ""
         self.client_info: dict[str, Any] | None = None
         self._team_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="linkee-team")
@@ -784,10 +794,13 @@ class Server:
             tools = authorized
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
-        if tool_profile() == "compact":
+        # 独立网关可复用这个方法，未指定默认档时沿用已有清单。
+        default_profile = getattr(self, "default_tool_profile", "full")
+        if tool_profile(default_profile) == "compact":
+            descriptions = COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
             tools = [
-                {**tool, "description": COMPACT_TOOLS[str(tool.get("name") or "")]}
-                for tool in tools if str(tool.get("name") or "") in COMPACT_TOOLS
+                {**tool, "description": descriptions[tool["name"]]}
+                for tool in tools if tool.get("name") in descriptions
             ]
         return self.gateway.tools(tools)
 

@@ -8,11 +8,11 @@ from pathlib import Path
 PLATFORMS = {"win32": "windows", "darwin": "macos", "linux": "linux"}
 PROJECT_TOKEN = "__PROJECT_ROOT__"
 
-# 这里只放 MCP 协议离不开的两项。模型、库名这些设置留给项目目录的 .env：进程环境变量优先于
-# .env，连空值也算，在这里写空值或固定值会让 .env 里的配置不生效。
+# 新配置只指定默认档，让 .env 里的显式工具档、模型和库名仍然有效。
 ENV = {
     "PYTHONUNBUFFERED": "1",
     "PYTHONIOENCODING": "utf-8",
+    "LINKEE_DEFAULT_TOOL_PROFILE": "compact",
 }
 
 
@@ -63,9 +63,12 @@ def render(project: Path, platform: str | None = None, python: str | None = None
         path.write_text(text, encoding="utf-8")
         written[name] = path
     active = target / "mcp.json"
-    active.write_text(
-        json.dumps(mcp_config(project, current, real=True, python=interpreter), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    text = json.dumps(mcp_config(project, current, real=True, python=interpreter), ensure_ascii=False, indent=2) + "\n"
+    try:
+        with active.open("x", encoding="utf-8") as stream:
+            stream.write(text)
+    except FileExistsError:
+        if not active.is_file():
+            raise
     written["active"] = active
     return written

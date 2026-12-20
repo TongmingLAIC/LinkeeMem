@@ -1,4 +1,4 @@
-"""按当前系统写出 integrations/mcp.json，并刷新其他系统的占位配置。"""
+"""按当前系统创建缺失的 integrations/mcp.json，并刷新三份平台模板。"""
 from __future__ import annotations
 
 import sys

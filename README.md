@@ -156,7 +156,7 @@ Generate the MCP configuration for this machine:
 uv run --locked python scripts/render_mcp_config.py
 ```
 
-The generated `integrations/mcp.json` contains absolute paths of this machine. Windows starts `scripts/run_mcp.ps1` through `powershell.exe`; macOS and Linux start `scripts/run_mcp.sh` through `bash`. `integrations/mcp.windows.json`, `mcp.macos.json` and `mcp.linux.json` keep `__PROJECT_ROOT__` and show the shape of the command on each system. The data set is selected only by `LINKEE_PROFILE`, default `shared`. The generated configuration carries only the interpreter path and the encoding settings needed to start; the model, the profile and the rest still come from `.env`.
+The first run creates `integrations/mcp.json` with absolute paths and the compact tool profile. Running the command again preserves the local file and refreshes the Windows, macOS and Linux templates in `integrations/`. If you move the checkout, update the paths in your client or back up and rename the local file before regenerating it. The templates use `__PROJECT_ROOT__`. Windows runs `scripts/run_mcp.ps1` in PowerShell. macOS and Linux run `scripts/run_mcp.sh` in Bash. `LINKEE_PROFILE` selects the library and defaults to `shared`.
 
 ### Start
 
@@ -242,7 +242,7 @@ Memory can be read and written without any model or embedding configuration. For
 
 ### Tool list profile
 
-The model reads the tool list on every turn. The default is the `full` profile: every tool with its full description. When a conversation mostly reads and writes memory and has no use for documents, tables or the graph, set `LINKEE_TOOL_PROFILE=compact`: the list then carries 14 everyday tools, each described in one line. The tools left out can still be called by name, with the same input schema and the same role permissions.
+Newly generated configurations and the HTTP server default to `compact`. The list includes `session_checkpoint` and, with `LINKEE_RECORDS=1`, `records_search` and `event_read`. Set `LINKEE_TOOL_PROFILE=full` to list all available tools. An explicit profile in the client environment takes precedence over `.env`. Existing local configurations keep their original lists, including the earlier compact list. To adopt the new list, add `LINKEE_DEFAULT_TOOL_PROFILE=compact` to the client environment and remove any explicit `full` override. Restart the server after changes. Tools omitted from the list remain callable by name with the same input schemas and permissions.
 
 The handshake instructions are a piece of text handed to the client at handshake, which clients usually put into the system prompt. With `LINKEE_BRIEF_IN_INSTRUCTIONS=1` the end of that text carries the latest 10 preferences and decisions, only those the caller may see. They are then in the system prompt on every turn: if something that should not be obeyed slips into memory, it affects every later answer, far more than with recall on demand, so this is off by default. Without it the agent calls `memory_brief` once at the start of a conversation, as `SKILL.md` says, and gets the same content at the cost of one more call. Restart the service after changing either setting.
 

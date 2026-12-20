@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -60,7 +62,39 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual({key: value for key, value in env.items() if not value}, {})
                     self.assertFalse({key for key in env if key.startswith("LINKEE_LLM") or key == "LINKEE_PROFILE"})
                     self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
+                    self.assertEqual(env["LINKEE_DEFAULT_TOOL_PROFILE"], "compact")
+                    self.assertNotIn("LINKEE_TOOL_PROFILE", env)
                     self.assertEqual("LINKEE_PYTHON" in env, name == "active")
+
+    def test_render_preserves_custom_local_config_even_after_a_platform_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "integrations" / "mcp.json"
+            path.parent.mkdir()
+            original = b'{"mcpServers":{"linkeemem":{"command":"local","env":{"LINKEE_TOOL_PROFILE":"full"}}}}\r\n'
+            path.write_bytes(original)
+            written = render(root, platform="linux")
+            self.assertEqual(written["active"].read_bytes(), original)
+            self.assertTrue(written["windows"].exists())
+
+    def test_generated_config_defaults_to_compact_and_respects_feature_and_profile_overrides(self):
+        from test_linkeemem import build
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = render(Path(directory))["active"]
+            env = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["linkeemem"]["env"]
+            with mock.patch.dict(os.environ, {**env, "LINKEE_RECORDS": "1"}):
+                os.environ.pop("LINKEE_TOOL_PROFILE", None)
+                app, _ = build(directory)
+                try:
+                    names = {tool["name"] for tool in app.tool_definitions()}
+                    self.assertTrue({"records_search", "session_checkpoint", "event_read", "memory_forget_topic"} <= names)
+                    self.assertNotIn("conflict_list", names)
+                    os.environ["LINKEE_TOOL_PROFILE"] = "full"
+                    self.assertIn("conflict_list", {tool["name"] for tool in app.tool_definitions()})
+                finally:
+                    app.close()
+                    app.evolution.close()
 
     def test_unknown_platform_is_rejected(self):
         with self.assertRaises(ValueError):

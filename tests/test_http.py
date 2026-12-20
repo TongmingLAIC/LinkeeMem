@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -11,6 +12,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,6 +62,37 @@ def initialize(name):
 
 
 class HttpTransportTests(unittest.TestCase):
+    def test_http_default_and_explicit_full_are_visible_over_mcp(self):
+        from linkeemem import http_server
+
+        def inspect_tools(transport, host, port):
+            reply = post(transport, {"jsonrpc": "2.0", "method": "tools/list", "id": 2, "params": {}})
+            names = {t["name"] for t in decode(reply)["result"]["tools"]}
+            self.assertIn("session_checkpoint", names)
+            self.assertEqual("records_search" in names, records == "1")
+            self.assertEqual("event_read" in names, records == "1")
+            self.assertEqual("conflict_list" in names, profile == "full")
+
+        for profile, records in ((None, "0"), (None, "1"), ("full", "1")):
+            with (
+                self.subTest(profile=profile, records=records),
+                tempfile.TemporaryDirectory() as tmp,
+                mock.patch.dict(os.environ, {"LINKEE_RECORDS": records}),
+            ):
+                os.environ.pop("LINKEE_TOOL_PROFILE", None)
+                if profile:
+                    os.environ["LINKEE_TOOL_PROFILE"] = profile
+                app, _ = build(tmp)
+                with (
+                    mock.patch.object(http_server, "prepare_environment"),
+                    mock.patch.object(http_server, "read_settings", return_value=("127.0.0.1", 0, TOKEN, [])),
+                    mock.patch.object(http_server, "load_gate", return_value=None),
+                    mock.patch.object(http_server, "build_app", return_value=app),
+                    mock.patch.object(app.tidy, "start"),
+                    mock.patch.object(http_server, "serve", side_effect=inspect_tools),
+                ):
+                    http_server.main()
+
     def test_health_is_open_and_tools_require_the_token(self):
         with tempfile_server() as (transport, _plane):
             health = transport.handle("GET", "/health", {}, b"")

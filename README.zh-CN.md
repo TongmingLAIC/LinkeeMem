@@ -156,7 +156,7 @@ uv 会自动准备 `.python-version` 指定的 Python 和项目内的 `.venv/`�
 uv run --locked python scripts/render_mcp_config.py
 ```
 
-生成的 `integrations/mcp.json` 含有本机绝对路径。Windows 用 `powershell.exe` 启动 `scripts/run_mcp.ps1`，macOS 和 Linux 用 `bash` 启动 `scripts/run_mcp.sh`。`integrations/mcp.windows.json`、`mcp.macos.json`、`mcp.linux.json` 保留 `__PROJECT_ROOT__`，用来看各系统的命令形状。数据范围只用 `LINKEE_PROFILE`，默认 `shared`。生成的配置只带解释器路径和编码这两类启动必需的设置，模型、库名这些仍由 `.env` 决定。
+首次生成的 `integrations/mcp.json` 包含本机绝对路径，默认使用精简工具档。再次运行会保留这份文件，只刷新 `integrations/` 中带 `__PROJECT_ROOT__` 的三份平台模板。移动仓库后，请更新客户端中的路径，或先备份并重命名本地配置再重新生成。Windows 用 PowerShell 启动 `scripts/run_mcp.ps1`，macOS 和 Linux 用 Bash 启动 `scripts/run_mcp.sh`。`LINKEE_PROFILE` 选择记忆库，默认 `shared`。
 
 ### 启动
 
@@ -242,7 +242,7 @@ uv run --locked python scripts/run_http.py
 
 ### 工具清单的档位
 
-每一轮对话，模型都要把工具清单读一遍。默认是 `full` 档：列出全部工具和完整说明。对话以读写记忆为主、用不到文档、表格和图谱时，设 `LINKEE_TOOL_PROFILE=compact`：清单只列 14 个日常用得到的工具，说明压成一行。没列出的工具照样可以按名字调用，入参说明、角色权限都不变。
+新生成的配置和 HTTP 服务默认使用 `compact` 档，列出 `session_checkpoint`，开启 `LINKEE_RECORDS=1` 后还会列出 `records_search` 和 `event_read`。要列出全部可用工具，设 `LINKEE_TOOL_PROFILE=full`。客户端的显式配置优先于 `.env`。已有本地配置保留原清单，包括旧版精简档。要切换到新版精简档，可在客户端环境中加上 `LINKEE_DEFAULT_TOOL_PROFILE=compact`，并移除显式设置的 `full`。修改后重启服务。清单省略的工具仍可按名字调用，入参和角色权限保持原样。
 
 握手说明是握手时交给客户端的一段文字，客户端通常把它放进系统提示词。设 `LINKEE_BRIEF_IN_INSTRUCTIONS=1` 后，这段文字的末尾带上最近的 10 条偏好和决定，只带调用方有权看的。它因此每一轮都在系统提示词里：记忆里混进了不该听的话，影响的是之后每一次回答，比按需召回时大得多，所以默认不带。不带时智能体按 `SKILL.md` 的约定在对话开始时调用一次 `memory_brief`，拿到的是同样的内容，只是多一次调用。这两项改完都要重启服务。
 

@@ -211,10 +211,13 @@ class BriefTests(unittest.TestCase):
 
 
 class ToolProfileTests(unittest.TestCase):
-    """LINKEE_TOOL_PROFILE=compact lists fewer tools with one line each; full is the default and changes nothing."""
+    """New clients use compact while old installations retain their full or compact tool lists."""
 
     def setUp(self):
         self.stack = contextlib.ExitStack()
+        self.stack.enter_context(mock.patch.dict(os.environ, {"LINKEE_RECORDS": "0"}))
+        os.environ.pop("LINKEE_TOOL_PROFILE", None)
+        os.environ.pop("LINKEE_DEFAULT_TOOL_PROFILE", None)
         self.world = self.stack.enter_context(team())
         self.bot = self.world.issue("bot", "team_bot")
 
@@ -232,21 +235,23 @@ class ToolProfileTests(unittest.TestCase):
             self.assertIn(name, full)
         for name in ("memory_rollup", "workspace_gc", "dream_configure"):
             self.assertNotIn(name, full)
-        self.assertEqual(sorted(set(server_module.COMPACT_TOOLS) - set(full)), [])
+        self.assertEqual(sorted(set(server_module.LEGACY_COMPACT_TOOLS) - set(full)), [])
         admin = self.names(self.world.admin)
         for name in ("memory_rollup", "workspace_gc"):
             self.assertIn(name, admin)
 
         with mock.patch.dict(os.environ, {"LINKEE_TOOL_PROFILE": "compact"}):
-            self.assertEqual(self.names(member), sorted(server_module.COMPACT_TOOLS))
+            self.assertEqual(self.names(member), sorted(server_module.LEGACY_COMPACT_TOOLS))
+            self.assertIn("memory_forget_topic", self.names(member))
+            self.assertNotIn("session_checkpoint", self.names(member))
             session = mcp_init(self.world.transport, member, {"name": "KeeCo", "version": "1.0"})
             tools = {tool["name"]: tool for tool in listed(self.world.transport, member, session)}
-            for name, line in server_module.COMPACT_TOOLS.items():
+            for name, line in server_module.LEGACY_COMPACT_TOOLS.items():
                 self.assertTrue(tools[name]["description"].endswith(line), tools[name]["description"])
                 self.assertLessEqual(len(tools[name]["description"]), len(line) + 12)
 
             # The role still decides what is listed.
-            self.assertEqual(self.names(bot), sorted(set(server_module.COMPACT_TOOLS) & set(bot_full)))
+            self.assertEqual(self.names(bot), sorted(set(server_module.LEGACY_COMPACT_TOOLS) & set(bot_full)))
 
             # What is not listed can still be called.
             read = mcp_call(self.world.transport, member, session, "operation_begin", {"mode": "read", "pin_workspace": False})["operation_id"]
