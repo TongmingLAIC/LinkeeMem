@@ -17,6 +17,7 @@ from .admin_data import memory_database
 from .engine.capabilities.hooks.audit import AuditLogHook, audit_private
 from .engine.capabilities.memory.providers.migrations import ensure_library
 from .engine.capabilities.memory.search_text import content_key, index_terms, query_terms
+from .fact_comparison import equivalent, same_time
 from .proposals import propose
 from .settings_store import library_setting
 from .terms import vocabulary
@@ -541,6 +542,14 @@ def decide(
 
             journal["event"] = merge(db, targets)
         elif kind in ("duplicate", "near_duplicate") and action == "apply":
+            if len(rows) != 2 or not same_time(rows[0]["metadata"], rows[1]["metadata"]):
+                raise ValueError("发生时间不同或候选已改变，请忽略旧建议并重新整理。")
+            left, right = rows
+            if (left["kind"] != right["kind"] or left["scope"] != right["scope"]
+                    or (left["scope"] == "session" and left["session_id"] != right["session_id"])
+                    or (kind == "duplicate" and left["content_key"] != right["content_key"])
+                    or (kind == "near_duplicate" and not equivalent(left["content"], right["content"]))):
+                raise ValueError("两条记忆的内容或范围已不适合合并，请忽略旧建议。")
             keep = (
                 min(rows, key=lambda r: (r["created_at"], r["id"]))
                 if kind == "duplicate"
@@ -695,7 +704,7 @@ def _offer(db, kind, item, ids, reason, payload=None):
     return propose(db, kind, item, ids, payload=payload or {}, reason=reason, detector="tidy_rule")
 
 
-def _near(db, first, second, high):
+def _near(db: sqlite3.Connection, first: sqlite3.Row, second: sqlite3.Row, high: float) -> bool:
     import numpy as np
 
     if first["content_key"] == second["content_key"]:
@@ -706,22 +715,31 @@ def _near(db, first, second, high):
     if len(vectors) == 2 and vectors[0][:2] == vectors[1][:2]:
         a, b = (np.frombuffer(v["vec"], dtype=np.float32) for v in vectors)
         norm = float(np.linalg.norm(a) * np.linalg.norm(b))
-        return norm > 0 and float(a @ b) / norm >= high
-    a, b = (set(query_terms(r["content"])) for r in (first, second))
-    return bool(a and b and len(a & b) / len(a | b) >= 0.9)
+        similar = norm > 0 and float(a @ b) / norm >= high
+    else:
+        a, b = (set(query_terms(r["content"])) for r in (first, second))
+        similar = bool(a and b and len(a & b) / len(a | b) >= 0.9)
+    return similar and same_time(json.loads(first["metadata"]), json.loads(second["metadata"])) and equivalent(
+        first["content"], second["content"]
+    )
 
 
 def _candidates(db, row, quick, now, high):
-    group = [row[k] for k in ("layer", "project", "kind")]
-    same = """status='active' AND layer=? AND project=? AND kind=?"""
+    group = [row[k] for k in ("layer", "project", "kind", "scope")]
+    same = """status='active' AND layer=? AND project=? AND kind=? AND scope=?"""
+    if row["scope"] == "session":
+        same += " AND session_id IS ?"
+        group.append(row["session_id"])
     if row["layer"] != "team":
         same += " AND person IS ?"
         group.append(row["person"])
     found = []
+    meta = json.loads(row["metadata"] or "{}")
     if row["content_key"]:
         exact = db.execute(
-            f"SELECT id FROM memory_v2 WHERE {same} AND content_key=? ORDER BY created_at,id LIMIT 1",
-            [*group, row["content_key"]],
+            f"""SELECT id FROM memory_v2 WHERE {same} AND content_key=?
+                AND NULLIF(json_extract(metadata,'$.occurredAt'),'') IS ? ORDER BY created_at,id LIMIT 1""",
+            [*group, row["content_key"], meta.get("occurredAt") or None],
         ).fetchone()
         if exact and exact[0] != row["id"]:
             id = _offer(db, "duplicate", row, [row["id"], exact[0]], "同一范围内正文完全重复")
@@ -740,7 +758,6 @@ def _candidates(db, row, quick, now, high):
                 if id:
                     found.append(("near_duplicate", id))
                     break
-    meta = json.loads(row["metadata"] or "{}")
     if row["layer"] == "member" and row["kind"] == "summary" and row["origin"] == "import" and meta.get("sessionKey"):
         output = db.execute(
             """SELECT 1 FROM memory_v2 WHERE person IS ? AND project=? AND layer='member'

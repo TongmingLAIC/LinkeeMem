@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sqlite3
 import time
 import uuid
@@ -12,6 +11,7 @@ from contextlib import closing
 from .admin_data import memory_database
 from .engine.capabilities.memory.providers.migrations import ensure_library
 from .evidence import insert_evidence
+from .fact_comparison import same_time, trigger
 from .settings_store import library_setting
 
 
@@ -124,24 +124,6 @@ def decide_share(profile: str, proposal: str, approve: bool, actor: str = "admin
     return result
 
 
-_NEGATION = re.compile(r"不|没|无|别|禁止|取消|停止|\b(?:not|never|no)\b", re.I)
-_DATE = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?")
-_FIELD = re.compile(r"([A-Za-z_]+|[\u3400-\u9fff]{2,})\s*[:：=为是]?\s*[$¥￥]?\s*(\d[\d.,-]*)")
-
-
-def trigger(a: str, b: str) -> tuple[str, dict] | None:
-    """比较同名字段和具名业务单号，统一日期写法后再比较。"""
-    if bool(_NEGATION.search(a)) != bool(_NEGATION.search(b)):
-        return "negation", {}
-    from .anchors import extract
-    def values(text):
-        text = _DATE.sub(lambda m: "%04d-%02d-%02d" % tuple(map(int, m.groups())), text)
-        fields = {k.rstrip("为是").casefold(): v.rstrip(".,") for k, v in _FIELD.findall(text)}
-        fields.update({i["kind"]: i["value"] for i in extract(text, None) if i["kind"].endswith("_id")})
-        return fields
-    left, right = values(a), values(b)
-    changes = {k: [v, right[k]] for k, v in left.items() if k and k in right and right[k] != v}
-    return ("value", changes) if changes else None
 
 
 def detect_write(profile: str, memory_id: str) -> list[dict]:
@@ -177,13 +159,14 @@ def _detect_write(profile: str, memory_id: str, *, detector: str = "write") -> l
             store._model = vector[0]
             ranked = store._nearest(where, bind, np.frombuffer(vector[1], dtype=np.float32).tolist(), 5)
             low = library_setting(profile, "conflict.low", 0.6)
-            high = library_setting(profile, "conflict.high", 0.92)
         else:
             ranked = store._by_keywords(where, bind, row["content"], 5)
-            low, high = 0.35, 0.8
+            low = 0.35
         opened = []
+        metadata = json.loads(row["metadata"] or "{}")
         for score, other in ranked[:5]:
-            if not low <= score < high:
+            # 同一条规则只改金额时相似度可能接近 1，不能按近似重复处理。
+            if score < low or not same_time(metadata, other.metadata):
                 continue
             found = trigger(row["content"], other.content)
             if not found:
@@ -203,6 +186,10 @@ def _detect_write(profile: str, memory_id: str, *, detector: str = "write") -> l
                 or c["kind"] != row["kind"] or (row["layer"] != "team" and c["person"] != row["person"])
                 for c in candidates
             ):
+                continue
+            current = {c["id"]: c for c in candidates}
+            if (current[memory_id]["content"] != row["content"] or current[other.id]["content"] != other.content
+                    or not same_time(current[memory_id]["metadata"], current[other.id]["metadata"])):
                 continue
             name, values = found
             reason = "两条记忆的肯定和否定说法不同" if name == "negation" else "相同字段的取值不同"

@@ -163,6 +163,49 @@ class TidyTests(unittest.TestCase):
         self.service.run("shared")
         self.assertEqual(tidy.list_proposals("shared", kind="review")["items"], [])
 
+    def test_same_body_on_separate_occasions_is_not_a_duplicate(self) -> None:
+        for day in ("2026-01-01", "2026-01-02", "2026-01-02"):
+            self.app.memory.save_records(items=[{"content": "完成巡检，设备正常"}], person="alice", occurred_at=day)
+        for session in ("alpha", "beta"):
+            self.app.memory.save_records(items=[{"content": "此会话使用中文"}], scope="session",
+                                         session_id=session, person="alice")
+        self.assertEqual(self.service.run("shared", quick=True)["autoApplied"], 1)
+        self.assertEqual(self.service.run("shared")["autoApplied"], 0)
+        with closing(tidy._db("shared")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM memory_v2 WHERE status='active'").fetchone()[0], 4)
+
+    def test_identical_vectors_do_not_override_distinct_actions_numbers_or_identifiers(self) -> None:
+        from struct import pack
+        ids = self.write(["供应预算为800元", "供应预算为900元", "订单 AB7912 已发货", "订单 AB7912 已签收",
+                          "订单 AB7913 已签收"])
+        with closing(tidy._db("shared")) as db, db:
+            for mid in ids:
+                db.execute("INSERT OR REPLACE INTO memory_vec(id,model,dim,vec,updated_at) VALUES (?,?,?,?,?)",
+                           (mid, "constant", 2, pack("ff", 1, 0), time.time()))
+        self.assertEqual(self.service.run("shared")["autoApplied"], 0)
+        self.assertFalse(tidy.list_proposals("shared", kind="near_duplicate")["items"])
+        (ticket,) = tidy.list_proposals("shared", kind="conflict")["items"]
+        self.assertCountEqual(ticket["targets"], ids[:2])
+
+    def test_edited_duplicate_is_checked_again_before_applying(self) -> None:
+        ids = self.write(["现场备份", "现场备份"], person="team", layer="team")
+        self.service.run("shared", quick=True)
+        (proposal,) = tidy.list_proposals("shared", kind="duplicate")["items"]
+        with closing(tidy._db("shared")) as db, db:
+            db.execute("UPDATE memory_v2 SET content=?, content_key=? WHERE id=?",
+                       ("校验备份", tidy.content_key("校验备份"), ids[1]))
+        with self.assertRaisesRegex(ValueError, "合并"):
+            tidy.decide("shared", proposal["id"], "apply", actor="admin")
+
+    def test_polarity_and_dates_must_describe_the_same_fact(self) -> None:
+        from linkeemem.fact_comparison import trigger
+        self.assertIsNone(trigger("供应商甲不同意使用预付款", "供应商乙同意使用预付款"))
+        self.assertIsNone(trigger("申请日期为2026年4月2日", "申请日期为2026-04-02"))
+        self.assertIsNone(trigger("订单 881199 已完成", "订单 881188 已完成"))
+        self.assertIsNone(trigger("访问者允许查看日志", "访问者禁止修改日志"))
+        self.assertEqual(trigger("截止日期为2026年4月2日", "截止日期为2026-04-03")[0], "value")
+        self.assertEqual(trigger("实习生允许查看材料", "实习生禁止查看材料")[0], "negation")
+
     def test_team_conflicts_and_duplicates_compare_different_authors(self) -> None:
         (a,) = self.write(["仓储预算500元"], person="alice", layer="team")
         (b,) = self.write(["仓储预算700元用于新增耗材和运输"], person="bob", layer="team")
