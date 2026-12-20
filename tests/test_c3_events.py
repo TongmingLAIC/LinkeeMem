@@ -127,6 +127,33 @@ class EventTests(unittest.TestCase):
         self.assertEqual(later["events"], self.add(5, "订单号 A12345 完成")["events"])
         self.assertNotIn("同时带着", later["note"])
 
+    def test_bridge_keeps_both_events_reachable_by_either_key(self) -> None:
+        order = self.add(1, "订单号 K11111 已下单")
+        payment = self.add(2, "交易号 T22222 已收款")
+        bridge = self.add(3, "订单号 K11111 交易号 T22222 合并支付")
+        self.assertEqual(bridge["events"], order["events"])
+        # 两件事不合并。合并那条记录挂在先发生的事上，之后用对方的事的单号也能查到它；
+        # 一个单号连着两件事时先发生的排前面。
+        page = self.core.event_read({}, key="K11111")
+        self.assertEqual([(e["memberCount"], [k["value"] for k in e["keys"]]) for e in page["events"]],
+                         [(2, ["K11111", "T22222"])])
+        for page in (self.core.event_read({}, key="T22222"), None):
+            events = page["events"] if page else self.core.recall("T22222", {"include": ["events"]})["events"]
+            self.assertEqual([(e["memberCount"], [k["value"] for k in e["keys"]]) for e in events],
+                             [(2, ["K11111", "T22222"]), (1, ["T22222"])])
+        # 单号原属的那件事归档后，单号改挂到仍带着它的另一件事上；重建结果相同。
+        self.core.archive_segment(payment["ids"][0])
+        page = self.core.event_read({}, key="T22222")
+        self.assertEqual([(e["id"], e["memberCount"]) for e in page["events"]], [(order["events"][0], 2)])
+        self.assertEqual(self.keys(), {(PERSON, "order_id", "K11111"), (PERSON, "transaction_id", "T22222")})
+        self.core.rebuild_events()
+        self.assertEqual(self.core.event_read({}, key="T22222")["events"][0]["memberCount"], 2)
+        # 都归档后单号随之删除。
+        self.core.archive_segment(bridge["ids"][0])
+        self.core.archive_segment(order["ids"][0])
+        self.assertEqual(self.keys(), set())
+        self.assertEqual(self.core.event_read({}, key="K11111"), {"events": [], "cursor": None})
+
     def test_people_projects_and_unlabelled_numbers_stay_apart(self) -> None:
         mine = self.add(1, "订单号 M12345 本人的", project="secret")
         other = self.add(2, "订单号 M12345 别人的", person="bob")

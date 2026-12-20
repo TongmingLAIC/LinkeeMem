@@ -137,13 +137,28 @@ def detach(db: sqlite3.Connection, segment_id: str, now: str) -> None:
         (now, segment_id),
     )
     refresh(db, event_id, now)
-    db.execute(
-        """DELETE FROM event_keys WHERE event_id=? AND NOT EXISTS (
+    person = db.execute("SELECT person FROM events WHERE id=?", (event_id,)).fetchone()[0]
+    for kind, value in db.execute(
+        """SELECT key_kind,key_value FROM event_keys WHERE event_id=? AND NOT EXISTS (
             SELECT 1 FROM event_segments es JOIN segments s ON s.id=es.segment_id, json_each(s.meta,'$.anchors') a
             WHERE es.event_id=event_keys.event_id AND es.revoked_at='' AND s.status='active' AND s.archived_at=''
               AND json_extract(a.value,'$.kind')=event_keys.key_kind
               AND json_extract(a.value,'$.value')=event_keys.key_value)""", (event_id,),
-    )
+    ).fetchall():
+        # 一条记录同时连着两件事时，单号登记在其中一件事上；它归档后改挂到仍带着这个单号的另一件事。
+        keeper = db.execute(
+            """SELECT es.event_id FROM event_segments es JOIN segments s ON s.id=es.segment_id
+               JOIN sources src ON src.id=s.source_id, json_each(s.meta,'$.anchors') a
+               WHERE src.person=? AND es.event_id<>? AND es.revoked_at='' AND s.status='active' AND s.archived_at=''
+                 AND json_extract(a.value,'$.kind')=? AND json_extract(a.value,'$.value')=?
+               ORDER BY s.occurred_at,s.id LIMIT 1""", (person, event_id, kind, value),
+        ).fetchone()
+        if keeper:
+            db.execute("UPDATE event_keys SET event_id=? WHERE person=? AND key_kind=? AND key_value=?",
+                       (keeper[0], person, kind, value))
+        else:
+            db.execute("DELETE FROM event_keys WHERE person=? AND key_kind=? AND key_value=?",
+                       (person, kind, value))
 
 
 def replay(db: sqlite3.Connection, *, person: str | None = None, now: str = "") -> dict[str, int]:
@@ -194,16 +209,24 @@ def _visible(filters: dict) -> tuple[str, list]:
             f"WHERE es.revoked_at='' AND ({condition})) "), bind
 
 
+# 成员带的、在事件表里登记过的单号。一条记录同时连着两件事时，两件事都算；电话、邮箱和没有标注的数字不算。
+_CARRIED = """JOIN segment_anchors a ON a.segment_id=v.id
+              JOIN event_keys k ON k.person=v.person AND k.key_kind=a.kind AND k.key_value=a.value"""
+
+
 def matched(db: sqlite3.Connection, cte: str, bind: list, values: list[str]) -> list[str]:
     """单号对上的事件。只认可见成员自己带的单号，隐藏成员不能把事件带出来。"""
     if not values:
         return []
     marks = ",".join("?" for _ in values)
     return [row[0] for row in db.execute(
-        cte + f"""SELECT DISTINCT v.event_id FROM visible v
-            JOIN event_keys k ON k.event_id=v.event_id
-            JOIN segment_anchors a ON a.segment_id=v.id AND a.kind=k.key_kind AND a.value=k.key_value
-            WHERE k.key_value IN ({marks}) ORDER BY v.event_id""", [*bind, *values])]
+        cte + f"""SELECT DISTINCT v.event_id FROM visible v {_CARRIED}
+            WHERE a.value IN ({marks}) ORDER BY v.event_id""", [*bind, *values])]
+
+
+def _by_start(db: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
+    """一个单号连着几件事时，先发生的排前面。"""
+    return sorted(ids, key=lambda eid: (*db.execute("SELECT start_at FROM events WHERE id=?", (eid,)).fetchone(), eid))
 
 
 def _event(db: sqlite3.Connection, cte: str, bind: list, event_id: str, limit: int, offset: int = 0) -> dict | None:
@@ -214,10 +237,8 @@ def _event(db: sqlite3.Connection, cte: str, bind: list, event_id: str, limit: i
     if not selected[2]:
         return None
     keys = db.execute(
-        cte + """SELECT DISTINCT k.key_kind,k.key_value FROM event_keys k
-            JOIN visible v ON v.event_id=k.event_id
-            JOIN segment_anchors a ON a.segment_id=v.id AND a.kind=k.key_kind AND a.value=k.key_value
-            WHERE k.event_id=? ORDER BY k.key_kind,k.key_value""", [*bind, event_id],
+        cte + f"""SELECT DISTINCT a.kind,a.value FROM visible v {_CARRIED}
+            WHERE v.event_id=? ORDER BY a.kind,a.value""", [*bind, event_id],
     ).fetchall()
     members = db.execute(
         cte + "SELECT id,kind,occurred_at,text FROM visible WHERE event_id=? ORDER BY occurred_at,id LIMIT ? OFFSET ?",
@@ -252,7 +273,7 @@ def block(db: sqlite3.Connection, filters: dict, query: str, hit_ids: list[str])
     ranked: list[str] = []
     # 一个单号可能连着多件事，逐个查才能保持问题里单号的先后。
     for value in dict.fromkeys(m.group().upper() for m in IDENTIFIER.finditer(query)):
-        _append(ranked, matched(db, cte, bind, [value]))
+        _append(ranked, _by_start(db, matched(db, cte, bind, [value])))
     wanted = list(dict.fromkeys(hit_ids))
     if wanted:
         found = {row[0]: row[1] for row in db.execute(
@@ -296,7 +317,7 @@ def read(
         raise ValueError("cursor 请使用上一页返回的游标") from None
     cte, bind = _visible(filters)
     if event_id or key:
-        ids = [event_id] if event_id else matched(db, cte, bind, [key.strip().upper()])
+        ids = [event_id] if event_id else _by_start(db, matched(db, cte, bind, [key.strip().upper()]))
     else:
         # 时间段只用来挑事件：只要有一段落在期间内，就列出它的全部可见成员。
         bounded, args = _visible({**filters, "between": between})
