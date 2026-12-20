@@ -23,7 +23,7 @@ from linkeemem.server import Server, build_app
 MODES = ("legacy", "core")
 DIRECT = {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
           "memory_import_conversation", "evolution_ingest", "records_ingest",
-          "memory_recall", "memory_brief", "session_checkpoint", "records_search"}
+          "memory_recall", "memory_brief", "session_checkpoint", "records_search", "event_read"}
 WHEN = "2025-03-01T16:30:00+00:00"
 WINDOW = {"validFrom": "2025-03-01T00:00:00+00:00", "validTo": "2025-04-01T00:00:00+00:00"}
 
@@ -208,7 +208,7 @@ class CoreCompatibilityTests(unittest.TestCase):
     def test_core_does_not_offer_or_forward_unavailable_tools(self) -> None:
         with application(self.root, "core") as app:
             self.assertEqual({t["name"] for t in app.tool_definitions()}, DIRECT)
-            for name, args in (("event_read", {"key": "库存"}), ("operation_begin", {"mode": "write"}),
+            for name, args in (("memory_share", {"id": "库存"}), ("operation_begin", {"mode": "write"}),
                                ("kb_count", {}), ("lk_memory_save", {"content": "禁止回落"})):
                 with self.subTest(tool=name), self.assertRaisesRegex(ValueError, "core|核心|暂不"):
                     app.call_tool(name, args)

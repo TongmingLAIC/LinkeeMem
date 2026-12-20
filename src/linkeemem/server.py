@@ -610,7 +610,8 @@ for _tool in TOOLS.values():
 _CORE_DESCRIPTIONS = {
     "memory_recall": "按问题查结论、引文和原文。用 include 选择内容，between 限定发生时间。遇到冲突请核对出处。",
     "memory_brief": "列出近期偏好与决定，同时返回团队、本人和会话分区。续接时传 session_key。",
-    "records_search": "搜索可见的原文片段。可用 source_type 限定来源，用 between 限定发生时间。",
+    "records_search": "搜索可见的原文片段。可用 source_type 限定来源，用 between 限定发生时间。include 带 events 时附上相关事件。",
+    "event_read": "按单号、事件编号或时间段读取一件事的经过，成员只含可见的原文。只有关键词时先用 records_search。",
     "session_checkpoint": "在当前项目保存本人的会话进度，传 session_key 和 note。再次保存替换上次交接。",
     "memory_save": "保存一条结论。evidence 可传片段 id。更正同一属性时复用 subject 或指定 supersedes。",
     "memory_save_batch": "最多写 200 条独立记忆。evidence 可整批共用，也可逐条提供。任一证据无效会撤销整批。",
@@ -633,10 +634,22 @@ def _core_tool(tool: dict[str, Any]) -> dict[str, Any]:
                            "description": "结论、引文和片段正文共用的字数预算。"}
         props["session_key"] = record_tools.TEXT
     if name == "memory_recall":
-        props["include"] = {"type": "array", "items": {"enum": ["memory", "segments", "records", "evidence"]},
-                            "description": "默认返回记忆、片段和引文。records 与 segments 等价。"}
+        props["include"] = {"type": "array",
+                            "items": {"enum": ["memory", "segments", "records", "evidence", "events"]},
+                            "description": "默认返回记忆、片段和引文。records 与 segments 等价。events 另附相关事件。"}
         props["rerank"] = {"type": "boolean", "default": True, "description": "同组内按有效性、来源与置信度重排。"}
         props["expand"]["description"] = "设为 1 时，从前三条可见结果中选新名称在本地补查一次。"
+    if name == "event_read":
+        props.update({
+            "key": {"type": "string", "description": "单号，不区分大小写，例如订单号或运单号。"},
+            "id": {"type": "string", "description": "事件编号，取自召回结果里的 events 或本工具的返回。"},
+            "between": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": ["string", "number"]},
+                        "description": "[起, 止]，列出期间内有成员的事件。"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50,
+                      "description": "一页最多列出的成员数。"},
+            "cursor": {"type": "string", "description": "上一页返回的游标。"},
+            "card": {"type": "boolean", "description": "事件卡在后续阶段提供，传入时只返回成员原文和说明。"},
+        })
     if name == "memory_brief":
         props["kinds"]["description"] = "默认 preference 和 decision。也可选 workflow、experience、skill、fact。"
     if name in {"memory_brief", "session_checkpoint"}:
@@ -713,6 +726,11 @@ def _team_targets(auth: AuthContext, name: str, arguments: dict[str, Any]) -> li
     return [contexts[key] for key in dict.fromkeys(names)]
 
 
+def _event_members(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """审计按读到的成员计数。一件事的成员同属一个人，归属取自事件。"""
+    return [{"person": event["person"], "layer": event["layer"]} for event in events for _ in event["members"]]
+
+
 def _team_rank(groups: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     # 不同库中的 id 互不相关。每条记忆只出现在一张榜里，RRF 同分保留团队顺序。
     ranked = [(1 / (60 + rank), {**item, "team": team}) for team, items in groups.items()
@@ -757,16 +775,17 @@ def _merge_teams(
         answer.update(profile=profile, hasMore=more or answer["hasMore"])
         if "currentDevice" in first:
             answer["currentDevice"] = first["currentDevice"]
+        if any("events" in page for page in pages):
+            # 事件块按各团队的次序交错合并，沿用召回的上限，不占 results 的名额。
+            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:5]
     elif name == "records_search":
         answer = {"results": hits, "hasMore": more}
         if note:
             answer["note"] = note
         if any("events" in page for page in pages):
-            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:limit]
+            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:5]
     else:
         answer = _recall_answer(profile, hits, more, limit, note)
-        if any("events" in page for page in pages):
-            answer["events"] = _team_rank({team: page.get("events", []) for team, page in results.items()})[:5]
         if "currentDevice" in first:
             answer["currentDevice"] = first["currentDevice"]
     return answer
@@ -1257,15 +1276,16 @@ class Server:
             requested = ["memory"]
             notes.append("include 需要字符串数组，已使用 memory")
         include = ["segments" if k == "records" else k for k in requested]
-        if any(k not in default for k in include):
-            notes.append("当前支持 memory、segments、records 和 evidence，已忽略其他选项")
+        if any(k not in (*default, "events") for k in include):
+            notes.append("当前支持 memory、segments、records、evidence 和 events，已忽略其他选项")
         if records_only:
-            include = ["segments"]
+            include = ["segments", *(["events"] if "events" in include else [])]
         elif "evidence" in include and "memory" not in include:
             include.append("memory")
         allowed = record_tools.visibility(profile, args)
         if allowed is None:
-            page = {"results": [], "hasMore": False, "memories": [], "segments": [], "chars": 0, "budget": budget}
+            page = {"results": [], "hasMore": False, "memories": [], "segments": [], "chars": 0, "budget": budget,
+                    **({"events": []} if "events" in include else {})}
         else:
             filters = {**allowed, "layer": args.get("layer"), "person": str(args.get("person") or "").strip(),
                        "project": current_project.get(), "device_id": str(args.get("device") or "").strip(),
@@ -1278,15 +1298,36 @@ class Server:
         auth = current_auth.get()
         if auth and auth.role == "admin":
             from .engine.capabilities.hooks.audit import audit_private
-            audit_private(profile, auth.person, name, page["results"])
+            audit_private(profile, auth.person, name, page["results"] + _event_members(page.get("events", [])))
         notes.append(page.pop("note", ""))
         note = "；".join(filter(None, notes))
         return {**_recall_answer(profile, page["results"], page["hasMore"], limit, note), **page}
+
+    def _core_event_read(self, args: dict[str, Any]) -> dict[str, Any]:
+        """事件读取只列调用方看得到的成员。事件卡要调模型，排在后续阶段。"""
+        profile = self.memory.profile
+        allowed = record_tools.visibility(profile, args)
+        limit, note = _count(args, "limit", 50, 200)
+        if allowed is None:
+            page = {"events": [], "cursor": None}
+        else:
+            page = self.plane.read_events(
+                profile, allowed, event_id=str(args.get("id") or ""), key=str(args.get("key") or ""),
+                between=args.get("between"), cursor=str(args.get("cursor") or ""), limit=limit)
+        auth = current_auth.get()
+        if auth and auth.role == "admin":
+            from .engine.capabilities.hooks.audit import audit_private
+            audit_private(profile, auth.person, "event_read", _event_members(page["events"]))
+        if args.get("card") is True:
+            note = "；".join(filter(None, [note, "事件卡在后续阶段提供，本次只返回成员原文"]))
+        return {**page, **({"note": note} if note else {})}
 
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if self.core_mode and name in {"memory_recall", "records_search"}:
             return self._core_search(name, arguments)
+        if self.core_mode and name == "event_read":
+            return self._core_event_read(arguments)
         if self.core_mode and name == "session_checkpoint":
             days = library_setting(self.memory.profile, "retention.conversation_days", 90)
             return self.plane.library(self.memory.profile).checkpoint(

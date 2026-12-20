@@ -10,10 +10,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import events
 from .embedding import SegmentProvider, Vector, encode_query, encode_segments, store_vectors
 from .model import Memory, MemoryDraft, MemoryKind
 from .remember import WriteResult, active_evidence, clear_resolved_group, remember
 from .store import CORE_VERSION, Store
+
+
+def _tables(db: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
 def archive_segment(db: sqlite3.Connection, item_id: str) -> bool:
@@ -33,8 +38,7 @@ def archive_segment(db: sqlite3.Connection, item_id: str) -> bool:
             )
         """, (now, item_id, now))
         # 片段归档后退出事件；成员清零的事件随之归档。
-        from .events import detach
-        detach(db, item_id, now)
+        events.detach(db, item_id, now)
     return bool(changed.rowcount)
 
 
@@ -81,12 +85,10 @@ class Core:
                 fresh = [i for i, (row, mid) in enumerate(zip(prepared, ids, strict=True)) if row["id"] == mid]
                 written = len(fresh)
                 # 归并与片段写入同一事务。回执只列本批片段在本项目、本层所属的事件。
-                from .events import attach
-
                 now = datetime.now(timezone.utc).isoformat()
                 bridged = 0
                 for i in fresh:
-                    _, others = attach(db, prepared[i], now=now)
+                    _, others = events.attach(db, prepared[i], now=now)
                     bridged += bool(others)
                 if ids:
                     marks = ",".join("?" for _ in ids)
@@ -104,10 +106,8 @@ class Core:
 
     def rebuild_events(self) -> dict[str, int]:
         """按发生时间重放全部有效片段，事件编号尽量沿用。返回重放后的事件数和成员数。"""
-        from .events import replay
-
         with self.write() as db:
-            return replay(db, now=datetime.now(timezone.utc).isoformat())
+            return events.replay(db, now=datetime.now(timezone.utc).isoformat())
 
     def segment(self, item_id: str) -> dict[str, Any] | None:
         """按导入回执读取脱敏后的片段及归属，过期片段不再展示。"""
@@ -194,10 +194,28 @@ class Core:
                 vector = encode_query(query, provider)
             except Exception:
                 note = "向量查询不可用，本次使用关键词和锚点"
+        wanted = "events" in filters["include"]
+        seen: list[list[dict]] = []
         with self._store.read() as db:
             memories, segments = ([], []) if db is None else rank(
-                db, query, filters, top_k=top_k, vector=vector, expand=expand, rerank=rerank, words=words)
-        return pack(memories, segments, filters, top_k, budget, note=note, query=query)
+                db, query, filters, top_k=top_k, vector=vector, expand=expand, rerank=rerank, words=words,
+                collect=seen.append if wanted else None)
+            # v3 及更早的库只读打开时没有事件表，照常返回其余内容。
+            block = (events.block(db, filters, query, [hit["id"] for hit in seen[0]])
+                     if wanted and seen and "events" in _tables(db) else [])
+        page = pack(memories, segments, filters, top_k, budget, note=note, query=query)
+        if wanted:
+            page["events"] = block
+        return page
+
+    def event_read(self, filters: dict | None = None, *, event_id: str = "", key: str = "", between: Any = None,
+                   cursor: str = "", limit: int = 50) -> dict:
+        """按事件编号、单号或时间段读取事件，只含调用方看得到的成员。旧库只读时没有事件。"""
+        with self._store.read() as db:
+            if db is None or "events" not in _tables(db):
+                return {"events": [], "cursor": None}
+            return events.read(db, filters or {}, event_id=event_id, key=key, between=between, cursor=cursor,
+                               limit=limit)
 
     def brief(self, filters: dict, limit: int) -> tuple[list[dict], bool]:
         from .brief import brief

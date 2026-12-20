@@ -210,7 +210,7 @@ class CorePlane:
 
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
-                       "memory_recall", "memory_brief", "records_search", "session_checkpoint"})
+                       "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read"})
 
     @staticmethod
     def library(profile: str) -> Core:
@@ -296,24 +296,37 @@ class CorePlane:
     def search(self, profile: str, query: str, filters: dict, *, top_k: int,
                budget: int = 4000, expand: int = 0, rerank: bool = True) -> dict:
         """由产品层解析设备、时间和身份。核心只接收可信的过滤参数。"""
-        from .core.ingest import seconds
         from .segment_embedding import segment_provider
 
         scope = dict(filters)
         scope["owner"] = _resolve_owner("", current_device.get(), current_agent.get())[0]
         if scope.get("device_type"):
             scope["device_type"] = normalize_device_type(scope["device_type"])
-        interval = scope.get("between")
-        if interval is not None:
-            if not isinstance(interval, (list, tuple)) or len(interval) != 2:
-                raise ValueError("between 需要 [起, 止] 两个时间")
-            start, end = (datetime.fromtimestamp(seconds(t), timezone.utc) for t in interval)
-            if start > end:
-                raise ValueError("between 的起始时间要早于或等于结束时间")
-            scope["between"] = (start.isoformat(), end.isoformat())
+        scope["between"] = _utc_interval(scope.get("between"))
         core = self.library(profile)
         with segment_provider() as provider:
             return core.recall(query, scope, budget, top_k=top_k, provider=provider, expand=expand, rerank=rerank)
+
+    def read_events(self, profile: str, filters: dict, **options: Any) -> dict:
+        """事件读取沿用召回的身份解析，交接点只对本人可见。"""
+        scope = dict(filters)
+        scope["owner"] = _resolve_owner("", current_device.get(), current_agent.get())[0]
+        options["between"] = _utc_interval(options.get("between"))
+        return self.library(profile).event_read(scope, **options)
+
+
+def _utc_interval(interval: Any) -> tuple[str, str] | None:
+    """把调用方给的时间区间换成 UTC 文本，核心按文本比较。"""
+    from .core.ingest import seconds
+
+    if interval is None:
+        return None
+    if not isinstance(interval, (list, tuple)) or len(interval) != 2:
+        raise ValueError("between 需要 [起, 止] 两个时间")
+    start, end = (datetime.fromtimestamp(seconds(t), timezone.utc) for t in interval)
+    if start > end:
+        raise ValueError("between 的起始时间要早于或等于结束时间")
+    return start.isoformat(), end.isoformat()
 
 
 def core_health() -> dict[str, Any]:

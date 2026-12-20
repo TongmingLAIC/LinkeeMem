@@ -6,15 +6,14 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterable
+from typing import Callable, Iterable
 
-from . import anchors, visibility
+from . import anchors, events, visibility
 from .embedding import Vector
 from .search_text import fts_match, index_terms, matches, query_terms
 
 _SEGMENTS = "segments s JOIN sources src ON src.id=s.source_id"
 _SEGMENT_FIELDS = "s.*,src.person,src.layer,src.project,src.agent,src.session_key,src.device_id,src.device_type"
-_IDENTIFIER = re.compile(r"(?<![A-Za-z0-9_-])(?:[A-Za-z]{1,8}-?[0-9]{4,}[A-Za-z0-9_-]*|[0-9]{8,})(?![A-Za-z0-9_-])")
 _TIME = re.compile(r"(上周|本周|这周)([一二三四五六日天])?|昨天|今天|前天|上个月|上月|本月|这个月|这一个月|最近一个月|最近一周")
 _SCOPE = {"session": 0, "profile": 1, "global": 2}
 _TIERS = {"direct": 0, "doc": 1, "rule": 2, "model": 3}
@@ -179,7 +178,7 @@ class _Pool:
         if self.segment:
             keys = {(a["kind"], a["value"]) for a in anchors.extract(text)}
             keys.update(("term", name) for name in names)
-            keys.update((kind, m[0].upper()) for m in _IDENTIFIER.finditer(text) for kind in anchors.STRONG)
+            keys.update((kind, m[0].upper()) for m in events.IDENTIFIER.finditer(text) for kind in anchors.STRONG)
             if not keys:
                 return []
             if "segment_anchors" in self.tables:
@@ -344,8 +343,11 @@ def _rerank(hits: list[dict], filters: dict, intent: str, now: str) -> list[dict
 
 def rank(db: sqlite3.Connection, query: str, filters: dict, *, top_k: int,
          vector: Vector | None = None, expand: int = 0, rerank: bool = True,
-         words: tuple = ()) -> tuple[list[dict], list[dict]]:
-    """返回可供预算和层级配额选择的两组候选。全程共用调用方的只读快照。"""
+         words: tuple = (), collect: Callable[[list[dict]], None] | None = None) -> tuple[list[dict], list[dict]]:
+    """返回可供预算和层级配额选择的两组候选。全程共用调用方的只读快照。
+
+    要事件块时，调用方通过 collect 拿到全部片段候选，包括没有要求返回片段的情况。
+    """
     query = query[:500].strip()
     if not query_terms(query):
         return [], []
@@ -360,7 +362,7 @@ def rank(db: sqlite3.Connection, query: str, filters: dict, *, top_k: int,
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     include = filters.get("include", ["memory", "segments"])
     use_mem = "memory" in include
-    use_seg = "segments" in tables and ("segments" in include or "evidence" in include)
+    use_seg = "segments" in tables and ("segments" in include or "evidence" in include or "events" in include)
     limit = max(50, (top_k + 1) * 5)
     mem = _Pool(db, tables, filters, limit, False)
     seg = _Pool(db, tables, filters, limit, True)
@@ -393,4 +395,6 @@ def rank(db: sqlite3.Connection, query: str, filters: dict, *, top_k: int,
             head.sort(key=_when, reverse=True)
             head.sort(key=lambda h: round(h["score"], 3), reverse=True)
             memories[:top_k] = head
+    if collect is not None:
+        collect(segments)
     return memories, segments if "segments" in include else []

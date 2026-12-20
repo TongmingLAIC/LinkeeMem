@@ -1,12 +1,18 @@
-"""按具名单号把片段归成事件。归并只在调用方的写事务里做，起止时间和成员数取自成员片段。"""
+"""按具名单号把片段归成事件。归并只在调用方的写事务里做；事件块和读取只算调用方看得到的成员。"""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
+from collections.abc import Iterable
 from typing import Any
 
 from .anchors import identity_anchors
+
+# 问题里像单号的词。只认带字母或连字符的编号和八位以上的数字，短数字不当作单号。
+IDENTIFIER = re.compile(r"(?<![A-Za-z0-9_-])(?:[A-Za-z]{1,8}-?[0-9]{4,}[A-Za-z0-9_-]*|[0-9]{8,})(?![A-Za-z0-9_-])")
+BLOCK_EVENTS, BLOCK_MEMBERS, BLOCK_CHARS, BLOCK_KEEP = 5, 8, 1200, 20
 
 # 仍是事件成员的片段。过期片段照常计入，读取时再按可见范围隐藏。
 _MEMBERS = """FROM event_segments es JOIN segments s ON s.id=es.segment_id
@@ -176,3 +182,137 @@ def replay(db: sqlite3.Connection, *, person: str | None = None, now: str = "") 
             + (" AND event_id IN (SELECT id FROM events WHERE person=?)" if person is not None else ""), bind,
         ).fetchone()[0],
     }
+
+
+def _visible(filters: dict) -> tuple[str, list]:
+    """调用方看得到的成员。事件、单号和成员数都只在可见成员上计算。"""
+    from .visibility import where
+
+    condition, bind = where(filters, segment=True)
+    return ("WITH visible AS (SELECT es.event_id,s.id,s.kind,s.occurred_at,s.text,src.person,src.layer,src.project "
+            "FROM event_segments es JOIN segments s ON s.id=es.segment_id JOIN sources src ON src.id=s.source_id "
+            f"WHERE es.revoked_at='' AND ({condition})) "), bind
+
+
+def matched(db: sqlite3.Connection, cte: str, bind: list, values: list[str]) -> list[str]:
+    """单号对上的事件。只认可见成员自己带的单号，隐藏成员不能把事件带出来。"""
+    if not values:
+        return []
+    marks = ",".join("?" for _ in values)
+    return [row[0] for row in db.execute(
+        cte + f"""SELECT DISTINCT v.event_id FROM visible v
+            JOIN event_keys k ON k.event_id=v.event_id
+            JOIN segment_anchors a ON a.segment_id=v.id AND a.kind=k.key_kind AND a.value=k.key_value
+            WHERE k.key_value IN ({marks}) ORDER BY v.event_id""", [*bind, *values])]
+
+
+def _event(db: sqlite3.Connection, cte: str, bind: list, event_id: str, limit: int, offset: int = 0) -> dict | None:
+    selected = db.execute(
+        cte + "SELECT min(occurred_at),max(occurred_at),count(*) FROM visible WHERE event_id=?",
+        [*bind, event_id],
+    ).fetchone()
+    if not selected[2]:
+        return None
+    keys = db.execute(
+        cte + """SELECT DISTINCT k.key_kind,k.key_value FROM event_keys k
+            JOIN visible v ON v.event_id=k.event_id
+            JOIN segment_anchors a ON a.segment_id=v.id AND a.kind=k.key_kind AND a.value=k.key_value
+            WHERE k.event_id=? ORDER BY k.key_kind,k.key_value""", [*bind, event_id],
+    ).fetchall()
+    members = db.execute(
+        cte + "SELECT id,kind,occurred_at,text FROM visible WHERE event_id=? ORDER BY occurred_at,id LIMIT ? OFFSET ?",
+        [*bind, event_id, limit, offset],
+    ).fetchall()
+    # 个人归属不会随成员变化；项目和层可以不同，只显示可见成员共有的值。
+    owner = db.execute(
+        cte + """SELECT min(person),CASE WHEN min(layer)=max(layer) THEN min(layer) ELSE '' END,
+            CASE WHEN min(project)=max(project) THEN min(project) ELSE '' END
+            FROM visible WHERE event_id=?""", [*bind, event_id],
+    ).fetchone()
+    event = {
+        "id": event_id, "keys": [{"kind": kind, "value": value} for kind, value in keys],
+        "start": selected[0], "end": selected[1], "memberCount": selected[2],
+        "person": owner[0], "layer": owner[1], "project": owner[2],
+        "members": [{"id": m[0], "type": m[1], "at": m[2], "text": m[3]} for m in members],
+        "more": max(0, selected[2] - offset - len(members)),
+    }
+    return event
+
+
+def _append(ranked: list[str], found: Iterable[str]) -> None:
+    """按先后追加，已排的不重复。"""
+    for event_id in found:
+        if event_id not in ranked:
+            ranked.append(event_id)
+
+
+def block(db: sqlite3.Connection, filters: dict, query: str, hit_ids: list[str]) -> list[dict]:
+    """召回附带的事件块。单号对上的按问题里的先后排前面，其余按命中片段的先后。不占 results 的名额。"""
+    cte, bind = _visible(filters)
+    ranked: list[str] = []
+    # 一个单号可能连着多件事，逐个查才能保持问题里单号的先后。
+    for value in dict.fromkeys(m.group().upper() for m in IDENTIFIER.finditer(query)):
+        _append(ranked, matched(db, cte, bind, [value]))
+    wanted = list(dict.fromkeys(hit_ids))
+    if wanted:
+        found = {row[0]: row[1] for row in db.execute(
+            cte + "SELECT id,event_id FROM visible WHERE id IN (SELECT value FROM json_each(?))",
+            [*bind, json.dumps(wanted)],
+        )}
+        _append(ranked, [found[sid] for sid in wanted if sid in found])
+    events, remaining = [], BLOCK_CHARS
+    for event_id in ranked[:BLOCK_EVENTS]:
+        entry = _event(db, cte, bind, event_id, BLOCK_MEMBERS)
+        kept = []
+        for member in entry["members"]:
+            if len(member["text"]) > remaining:
+                # 放不下的成员截到剩余字数；剩余不足 BLOCK_KEEP 字时不再放，块到此为止。
+                entry["truncated"] = True
+                if remaining >= BLOCK_KEEP:
+                    member["text"] = member["text"][:remaining]
+                    kept.append(member)
+                    remaining = 0
+                break
+            kept.append(member)
+            remaining -= len(member["text"])
+        entry["members"] = kept
+        if not kept:
+            break
+        events.append(entry)
+    return events
+
+
+def read(
+    db: sqlite3.Connection, filters: dict, *, event_id: str = "", key: str = "", between: Any = None,
+    cursor: str = "", limit: int = 50,
+) -> dict:
+    """按事件编号、单号或时间段读取事件。一页最多 limit 条可见成员，游标是下一页的成员偏移。"""
+    if sum((bool(event_id), bool(key), between is not None)) != 1:
+        raise ValueError("event_read 需要 id、key 或 between 中的一项")
+    try:
+        size = max(1, min(200, int(limit)))
+        offset = max(0, int(cursor or 0))
+    except (TypeError, ValueError):
+        raise ValueError("cursor 请使用上一页返回的游标") from None
+    cte, bind = _visible(filters)
+    if event_id or key:
+        ids = [event_id] if event_id else matched(db, cte, bind, [key.strip().upper()])
+    else:
+        # 时间段只用来挑事件：只要有一段落在期间内，就列出它的全部可见成员。
+        bounded, args = _visible({**filters, "between": between})
+        ids = [row[0] for row in db.execute(
+            bounded + "SELECT event_id FROM visible GROUP BY event_id ORDER BY min(occurred_at),event_id", args)]
+    remaining, consumed, events, more = size, 0, [], False
+    for rid in ids:
+        event = _event(db, cte, bind, rid, remaining, max(0, offset - consumed))
+        if not event:
+            continue
+        consumed += event["memberCount"]
+        if not event["members"]:
+            continue
+        events.append(event)
+        remaining -= len(event["members"])
+        if remaining == 0:
+            more = event["more"] > 0 or rid != ids[-1]
+            break
+    return {"events": events, "cursor": str(offset + size) if more else None}

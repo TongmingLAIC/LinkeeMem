@@ -160,15 +160,16 @@ uv run --locked python scripts/render_mcp_config.py
 
 <a id="core-preview"></a>
 
-### 新核心预览（C2）
+### 新核心预览（C3）
 
-默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 11 个工具，实际可见范围取决于权限和配置。
+默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 12 个工具，实际可见范围取决于权限和配置。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
+- 记录里带订单号、运单号这类单号时，同一件事的片段归成一个事件。已知单号就调用 `event_read`，传 `{"key":"JD7701"}`，按时间列出经过；也可按事件 `id` 或时间段 `between` 读取。`memory_recall` 和 `records_search` 的 `include` 带 `events` 时，会附上相关的经过，不占 `top_k` 的名额。
 - 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
 
-首次写入 v1 或 v2 预览库前会备份并将 `core.db` 升至 v3。旧引擎的 `memory.db` 保持原样。事件时间线计划在 C3 接入。预览暂不支持后台整理和管理平台。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
+首次写入 v1 至 v3 的预览库前会备份并将 `core.db` 升至 v4，v2、v3 库里已有的片段会按时间重放，补成事件。旧引擎的 `memory.db` 保持原样。事件卡和后台整理尚未提供，管理平台暂不支持新核心。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
 
 ### 启动
 
@@ -262,7 +263,7 @@ uv run --locked python scripts/run_http.py
 
 ## 召回
 
-[C2 预览](#core-preview)的 `memory_recall` 默认使用 `include=["memory","segments","evidence"]`，也接受 `records` 作为 `segments` 的别名。`budget` 是字数预算，默认 4000，范围 1 至 50000。默认开启重排（`rerank=true`）。`expand` 默认 0，设为 1 可在本地补查一次关键词。用 `between` 指定时间范围，支持两个 ISO 时间或毫秒时间戳。
+[C3 预览](#core-preview)的 `memory_recall` 默认使用 `include=["memory","segments","evidence"]`，也接受 `records` 作为 `segments` 的别名。`budget` 是字数预算，默认 4000，范围 1 至 50000。默认开启重排（`rerank=true`）。`expand` 默认 0，设为 1 可在本地补查一次关键词。用 `between` 指定时间范围，支持两个 ISO 时间或毫秒时间戳。问题里带单号时，在 `include` 里加 `events` 可一并取回这件事的经过，最多 5 个事件、每个 8 条成员、整块 1200 字。
 
 默认的 `legacy` 模式下，配置向量模型后，`memory_recall` 会合并两路结果。
 

@@ -74,9 +74,14 @@ class CoreAccessTests(unittest.TestCase):
         self.assertEqual({t["name"] for t in tools},
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                           "memory_import_conversation", "records_ingest", "evolution_ingest",
-                          "memory_recall", "memory_brief", "session_checkpoint", "records_search"})
-        for term in ("event_read", "memory_forget_topic", "summary", "evolution_continue"):
+                          "memory_recall", "memory_brief", "session_checkpoint", "records_search",
+                          "event_read"})
+        for term in ("memory_forget_topic", "summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
+        recall = next(t for t in tools if t["name"] == "memory_recall")
+        self.assertIn("events", recall["inputSchema"]["properties"]["include"]["items"]["enum"])
+        event_read = next(t for t in tools if t["name"] == "event_read")
+        self.assertIn("单号", event_read["description"])
         save = next(t for t in tools if t["name"] == "memory_save")
         self.assertIn("evidence", save["inputSchema"]["properties"])
         self.assertIn("subject", save["inputSchema"]["properties"])
@@ -288,6 +293,68 @@ class CoreAccessTests(unittest.TestCase):
         self.denied(cross, "memory_save", team="gamma", content="无权写入")
         self.assertFalse((self.storage / "gamma").exists())
         self.assertFalse(list(self.storage.rglob("memory.db")))
+        self.denied(cross, "event_read", key="北斗", team="*")
+
+    def test_cross_team_event_blocks_are_merged_and_labelled(self) -> None:
+        cross = self.issue("zhangsan", wss=["alpha", "beta"])
+        refs = {}
+        for team in ("alpha", "beta"):
+            refs[team], = self.call(cross, "records_ingest", team=team, records=[
+                {"type": "note", "data": {"text": f"订单号 X10001 {team} 已受理"}, "timestamp": "2026-01-02"},
+            ])["ids"]
+        # 事件块按团队交错合并并标出来源；event_read 一次只读一个团队。
+        for tool in ("memory_recall", "records_search"):
+            page = self.call(cross, tool, query="X10001", team="*", include=["events"])
+            self.assertCountEqual([(e["team"], e["memberCount"], [m["id"] for m in e["members"]]) for e in page["events"]],
+                                  [(team, 1, [ref]) for team, ref in refs.items()])
+        # 多团队令牌指定一个团队时仍带 team 标记，与其他结果一致。
+        for tool in ("memory_recall", "records_search"):
+            page = self.call(cross, tool, query="X10001", team="beta", include=["events"])
+            self.assertEqual([(e["team"], [m["id"] for m in e["members"]]) for e in page["events"]],
+                             [("beta", [refs["beta"]])])
+        self.assertEqual(len(self.call(cross, "event_read", key="X10001")["events"]), 1)
+
+    def test_events_expose_only_visible_members_and_keys(self) -> None:
+        policy = self.transport.gate.store
+        policy.set_projects("alpha", {"A": {"members": ["zhangsan", "lisi"]}, "B": {"members": ["zhangsan"]}})
+        hidden, = self.call(self.owner, "records_ingest", project="B", records=[
+            {"type": "note", "data": {"text": "订单号 M12345 运单号 H12345 紫檀内部备注"}, "timestamp": "2026-01-02"},
+        ])["ids"]
+        shown, = self.call(self.owner, "records_ingest", project="A", records=[
+            {"type": "sms", "data": {"sender": "shop", "text": "订单号 M12345 已发货"}, "timestamp": "2026-01-03"},
+        ])["ids"]
+        handoff = self.call(self.owner, "session_checkpoint", session_key="s", project="A",
+                            note="订单号 M12345 等李四回复")["id"]
+        policy.grant("alpha", "lisi", "zhangsan", projects=["A"])
+        page = self.call(self.other, "event_read", key="M12345")
+        event, = page["events"]
+        self.assertEqual((event["keys"], [m["id"] for m in event["members"]], event["memberCount"], event["project"]),
+                         ([{"kind": "order_id", "value": "M12345"}], [shown], 1, "A"))
+        for text in ("H12345", "紫檀", "等李四回复", hidden, handoff):
+            self.assertNotIn(text, json.dumps(page, ensure_ascii=False))
+        self.assertEqual(self.call(self.other, "event_read", key="H12345")["events"], [])
+        page = self.call(self.other, "memory_recall", query="M12345", include=["segments", "events"])
+        self.assertEqual(([row["id"] for row in page["results"]], [m["id"] for e in page["events"] for m in e["members"]]),
+                         ([shown], [shown]))
+        # 授权只含 note 时这条短信不可见，事件和它的单号都不出现。
+        policy.grant("alpha", "lisi", "zhangsan", projects=["A"], kinds=["note"])
+        self.assertEqual(self.call(self.other, "event_read", key="M12345")["events"], [])
+        # 团队机器人只看团队层，成员的记录不属于它。
+        self.assertEqual(self.call(self.issue("robot", role="team_bot"), "event_read", key="M12345")["events"], [])
+        # 管理员看得到两个项目的成员，交接点仍只对本人可见；审计只记数量。
+        page = self.call(self.admin, "event_read", key="M12345")
+        event, = page["events"]
+        self.assertEqual((event["memberCount"], [k["value"] for k in event["keys"]], event["project"]),
+                         (2, ["M12345", "H12345"], ""))
+        self.assertEqual(sorted(m["id"] for m in event["members"]), sorted([hidden, shown]))
+        page = self.call(self.owner, "event_read", key="M12345")
+        self.assertEqual(sorted(m["id"] for m in page["events"][0]["members"]), sorted([hidden, shown, handoff]))
+        # 召回附带的事件块也计入审计：两条命中片段加事件里的两个成员。
+        self.call(self.admin, "memory_recall", query="M12345", include=["segments", "events"])
+        rows = [json.loads(line) for line in self.db.with_name("audit.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(r["reader"], r["tool"], r["subjects"]) for r in rows if r.get("action") == "admin.read_private"],
+                         [("boss", "event_read", {"zhangsan": 2}), ("boss", "memory_recall", {"zhangsan": 4})])
+        self.assertNotIn("紫檀", json.dumps(rows, ensure_ascii=False))
 
     def test_legacy_store_refuses_a_renamed_core_database(self) -> None:
         self.call(self.owner, "memory_save", content="核对模式")
