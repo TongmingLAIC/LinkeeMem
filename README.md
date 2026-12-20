@@ -448,6 +448,8 @@ Records with a shared labeled order, transaction, tracking or reservation number
 
 Use `memory_recall` for a decision you remember by topic and `memory_get` for a known memory ID. For the original text in the records layer, use `records_search` with a keyword and optional time or source filters. When two accounts conflict, show both to the user before acting.
 
+If the answer depends on a connection between memories, try `memory_recall` with `{"query":"Where is the supplier for the Cedar project based?","expand":1}`. The service takes new names from up to three visible memories and runs one more local keyword search with the same filters. A supplier name from one note can lead to an address in another. This is optional. Omit `expand` or set it to `0` for the original search. Records and event timelines use the original query.
+
 To pause a task, save the progress and next step with `session_checkpoint`. Resume in the same project with `memory_brief`, passing the same `session_key` and `sections=["session"]`. The [tool selection guide](skills/linkeemem/SKILL.md) covers more examples.
 
 ### Maintenance (0.6.0)

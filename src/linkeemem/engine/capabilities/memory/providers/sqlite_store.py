@@ -50,6 +50,7 @@ from linkeemem.engine.core.errors import CapabilityError
 from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryItem
 from linkeemem.engine.core.registry import memory_registry
+from linkeemem.engine.capabilities.memory.expansion import expansion_query, fuse_expanded
 from linkeemem.engine.capabilities.memory.search_text import (
     content_key,
     fts_match,
@@ -58,7 +59,7 @@ from linkeemem.engine.capabilities.memory.search_text import (
 )
 from linkeemem.engine.timing import report_event
 
-from linkeemem.request_trace import timed, span
+from linkeemem.request_trace import timed
 
 _log = get_logger("memory.sqlite")
 
@@ -888,6 +889,7 @@ class SQLiteMemoryStore:
         exact: bool = False,
         team_cap: int | None = None,
         between: Sequence[float] | None = None,
+        expansion_seeds: int = 0,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -934,29 +936,18 @@ class SQLiteMemoryStore:
             # historical alternatives available after currently applicable ones.
             now = datetime.now(timezone.utc)
             scored.sort(key=lambda pair: outside_validity(pair[1].metadata or {}, now))
-        # Prefer the first team_cap team entries. Defer the rest until
-        # member candidates run out. The caller may ask for a lookahead row.
-        if team_cap is not None and not layer and not exact and team_cap < top_k:
-            preferred, overflow = [], []
-            seen_team = 0
-            for pair in scored:
-                if (pair[1].metadata or {}).get("layer") == "team":
-                    seen_team += 1
-                    if seen_team > team_cap:
-                        overflow.append(pair)
-                        continue
-                preferred.append(pair)
-            scored = preferred + overflow
-        caps = dict(per_scope or {})
-        taken: dict[str, int] = {}
-        out: list[MemoryItem] = []
-        for _, item in scored:
-            if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
-                continue
-            taken[item.scope] = taken.get(item.scope, 0) + 1
-            out.append(item)
-            if len(out) >= top_k:
-                break
+            if expansion_seeds > 0 and scored:
+                # Never derive a query from a lookahead row or send it to an
+                # embedding service. Both searches use the same SQL visibility.
+                seeds = _select_hits(scored, min(3, expansion_seeds, top_k), team_cap if not layer else None, per_scope)
+                terms = expansion_query(query, (item.content for item in seeds))
+                if terms:
+                    second = await asyncio.to_thread(self._by_keywords, where, bind, terms, top_k)
+                    if second:
+                        second.sort(key=lambda pair: (-pair[0], -_when(pair[1]), _scope_priority(pair[1].scope)))
+                        scored = fuse_expanded(scored, second)
+                        scored.sort(key=lambda pair: outside_validity(pair[1].metadata or {}, now))
+        out = _select_hits(scored, top_k, team_cap if not layer and not exact else None, per_scope)
         if out:
             await asyncio.to_thread(self._note_recalled, [item.id for item in out])
         return out
@@ -1397,6 +1388,34 @@ class SQLiteMemoryStore:
             score = round(0.5 * coverage + 0.5 * max(strength, 0.0) / best, 4)
             out.append((score, _row_to_item(row, score=score, match_source="keyword")))
         return out
+
+
+def _select_hits(
+    scored: list[tuple[float, MemoryItem]], top_k: int, team_cap: int | None, per_scope: dict[str, int] | None,
+) -> list[MemoryItem]:
+    """Defer team overflow until member candidates run out, then apply scope caps."""
+    if team_cap is not None and team_cap < top_k:
+        preferred, overflow = [], []
+        seen_team = 0
+        for pair in scored:
+            if (pair[1].metadata or {}).get("layer") == "team":
+                seen_team += 1
+                if seen_team > team_cap:
+                    overflow.append(pair)
+                    continue
+            preferred.append(pair)
+        scored = preferred + overflow
+    caps = per_scope or {}
+    taken: dict[str, int] = {}
+    out: list[MemoryItem] = []
+    for _, item in scored:
+        if item.scope in caps and taken.get(item.scope, 0) >= caps[item.scope]:
+            continue
+        taken[item.scope] = taken.get(item.scope, 0) + 1
+        out.append(item)
+        if len(out) >= top_k:
+            break
+    return out
 
 
 def _fuse(*ranked: list[tuple[float, MemoryItem]]) -> list[tuple[float, MemoryItem]]:

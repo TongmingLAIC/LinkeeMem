@@ -114,6 +114,7 @@ def build_memory_tools(
         exact: bool = False,
         team_cap: int | None = None,
         between: list[float] | None = None,
+        expand: int = 0,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -145,6 +146,7 @@ def build_memory_tools(
             exact=exact,
             **({"team_cap": team_cap} if team_cap is not None else {}),
             **({"between": between} if between is not None else {}),
+            **({"expansion_seeds": min(3, top_k)} if type(expand) is int and expand == 1 and not exact else {}),
         )
         return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
@@ -326,6 +328,8 @@ def build_memory_tools(
                                               "Applies before top_k."},
                     "between": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                     "team_cap": {"type": "integer", "minimum": 1, "maximum": MAX_TOP_K},
+                    "expand": {"type": "integer", "enum": [0, 1], "default": 0,
+                               "description": "Search again locally using new entities in the first three hits."},
                     "exact": {"type": "boolean", "default": False,
                               "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
                 },

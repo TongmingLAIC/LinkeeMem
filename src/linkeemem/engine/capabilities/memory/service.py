@@ -13,7 +13,6 @@ isolation primitive — see `core/protocols.py::MemoryStore`.
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from linkeemem.engine.capabilities.embedding import LOCAL_PROVIDERS, build_embedding
@@ -133,6 +132,7 @@ class MemoryService:
         exact: bool = False,
         team_cap: int | None = None,
         between: list[float] | None = None,
+        expansion_seeds: int = 0,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
         effective_profile = (
@@ -152,6 +152,8 @@ class MemoryService:
             extra_filters["between"] = between
         if team_cap is not None:
             extra_filters["team_cap"] = team_cap
+        if expansion_seeds:
+            extra_filters["expansion_seeds"] = expansion_seeds
         hits = await self.long_term.recall(
             query,
             profile=effective_profile,

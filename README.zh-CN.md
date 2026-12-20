@@ -448,6 +448,8 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 
 知道主题、想查上次的决定，用 `memory_recall`。已有记忆编号、想看全文，用 `memory_get`。要核对记录层里的原文，用 `records_search` 搜关键词，可限定时间和来源。遇到矛盾说法，先向用户展示双方内容并请用户确认。
 
+答案要串联多条记忆时，可以向 `memory_recall` 传 `{"query":"白鹭项目的供应商总部在哪？","expand":1}`。引擎从首轮可见的前三条记忆里找出原问题没有提到的名称，在同一库内按原筛选条件补查一次。例如，先查到供应商是“晨星科技”，再用公司名查到总部地址。省略 `expand` 或设为 `0` 保持原检索方式。记录和事件时间线仍按原问题检索。
+
 暂停任务时用 `session_checkpoint` 保存进度和下一步。下次在同一项目中调用 `memory_brief`，传原来的 `session_key` 和 `sections=["session"]` 读取交接记录。更多例子见[工具选择指南](skills/linkeemem/SKILL.md)。
 
 ### 整理与遗忘（0.6.0）

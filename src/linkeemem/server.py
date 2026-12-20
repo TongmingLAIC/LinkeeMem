@@ -100,7 +100,7 @@ def brief_in_instructions() -> bool:
 LEGACY_COMPACT_TOOLS = {
     "grants_list": "谁能读我的个人记忆？我能读谁的？查授权范围和期限。",
     "memory_brief": "新对话先看近期偏好和决定。续接上次进度传 sections=[\"session\"] 和 session_key。",
-    "memory_recall": "上次怎么定的？按主题查记忆和经验。按 occurredAt 看时间，遇到 conflict 展示双方并请用户确认。",
+    "memory_recall": "上次怎么定的？按主题查记忆和经验。需串联多条线索时传 expand=1。按 occurredAt 看时间，遇到 conflict 展示双方并请用户确认。",
     "memory_save": "记住一条长期事实、偏好或决定。明确改口时用 supersedes 指向本人的旧记忆。",
     "memory_save_batch": "一次导入多条独立记忆，最多 200 条，不查重。更正旧记忆用 memory_save。",
     "memory_get": "已有记忆 id，查全文或历史状态。可读被替换或归档的条目。",
@@ -338,6 +338,10 @@ TOOLS: dict[str, dict[str, Any]] = {
             "properties": {
                 "project": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}], "description": "指定一个或多个项目，* 查询所有可见项目。"},
                 "query": {"type": "string"},
+                "expand": {
+                    "type": "integer", "enum": [0, 1], "default": 0,
+                    "description": "需要串联多条记忆时设为 1。用前三条记忆中的新实体在本地补查一次，默认 0。只作用于记忆条目。",
+                },
                 "top_k": {
                     "type": "integer",
                     "minimum": 1,
@@ -1276,6 +1280,10 @@ class Server:
             if not query:
                 raise ValueError("缺少 query")
             top_k, note = _top_k(arguments, 8)
+            expand = arguments.get("expand", 0)
+            if type(expand) is not int or expand not in (0, 1):
+                note = "；".join(filter(None, [note, "expand 需要整数 0 或 1，已按默认的 0 处理"]))
+                expand = 0
             origins, origin_note = _origins(arguments)
             if origin_note:
                 note = f"{note}；{origin_note}" if note else origin_note
@@ -1324,6 +1332,7 @@ class Server:
                 device=str(arguments.get("device") or ""),
                 device_type=str(arguments.get("deviceType") or ""),
                 origins=origins,
+                **({"expand": 1} if expand else {}),
                 **allowed,
             )
             hits, has_more = page.hits, page.has_more

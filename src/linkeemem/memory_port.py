@@ -823,6 +823,7 @@ class SharedMemory:
         kinds: list[str] | None = None,
         team_cap: int | None = None,
         between: list | None = None,
+        expand: int = 0,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -844,6 +845,8 @@ class SharedMemory:
                 arguments["between"] = interval(between)
             if team_cap is not None:
                 arguments["team_cap"] = team_cap
+            if expand == 1:
+                arguments["expand"] = 1
             # Filter in the store so top_k counts only matching memories.
             if layer in LAYERS:
                 arguments["layer"] = layer
