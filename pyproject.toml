@@ -38,6 +38,9 @@ dependencies = [
     "openpyxl>=3.1",
 ]
 
+[project.optional-dependencies]
+ann = ["hnswlib>=0.8,<1"]
+
 [project.scripts]
 linkeemem = "linkeemem.server:main"
 linkeemem-http = "linkeemem.http_server:main"

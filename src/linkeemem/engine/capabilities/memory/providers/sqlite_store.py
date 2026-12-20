@@ -51,6 +51,7 @@ from linkeemem.engine.core.logging import get_logger
 from linkeemem.engine.core.protocols import EmbeddingProvider, MemoryItem
 from linkeemem.engine.core.registry import memory_registry
 from linkeemem.engine.capabilities.memory.expansion import expansion_query, fuse_expanded
+from linkeemem.engine.capabilities.memory.record_ann import RecordIndex
 from linkeemem.engine.capabilities.memory.search_text import (
     content_key,
     fts_match,
@@ -1281,7 +1282,9 @@ class SQLiteMemoryStore:
             conn.execute("BEGIN")
             stamp = conn.execute(f"SELECT max(updated_at),count(*) FROM {self._vec_table}").fetchone()
 
-            def build() -> tuple[dict[str, int], np.ndarray, np.ndarray]:
+            is_record = self._vec_table == "records_vec"
+
+            def build() -> tuple[dict[str, int], np.ndarray, np.ndarray, RecordIndex | None]:
                 rows = conn.execute(f"SELECT id,vec FROM {self._vec_table} WHERE model=? AND dim=?",
                                     (self._model, len(query))).fetchall()
                 positions = {row[0]: i for i, row in enumerate(rows)}
@@ -1289,9 +1292,11 @@ class SQLiteMemoryStore:
                 norms = np.linalg.norm(matrix, axis=1)
                 norms[norms == 0] = np.inf
                 norms.setflags(write=False)
-                return positions, matrix, norms
+                return positions, matrix, norms, RecordIndex() if is_record else None
 
-            positions, matrix, norms = plane_cache.get_or_build("memvec", key, stamp, build)
+            positions, matrix, norms, index = plane_cache.get_or_build(
+                "recvec" if is_record else "memvec", key, stamp, build,
+            )
             if not positions:
                 return []
             # Only the matrix is shared. Re-evaluate kinds, owner, grants,
@@ -1303,7 +1308,15 @@ class SQLiteMemoryStore:
             if not visible:
                 return []
             indices = [positions[item_id] for item_id in visible]
-            similarity = ((matrix @ query) / (norms * norm))[indices]
+            candidates = index.candidates(matrix, query, indices, limit) if index is not None else None
+            if candidates is None:
+                similarity = ((matrix @ query) / (norms * norm))[indices]
+            else:
+                # Preserve SQL visibility and re-score the shortlist using
+                # the same vectors, cosine threshold and result format.
+                visible = [item_id for item_id in visible if positions[item_id] in candidates]
+                indices = [positions[item_id] for item_id in visible]
+                similarity = (matrix[indices] @ query) / (norms[indices] * norm)
             threshold = min_similarity()
             order = np.argsort(-similarity)
             chosen = [int(i) for i in order[similarity[order] >= threshold][:limit]]

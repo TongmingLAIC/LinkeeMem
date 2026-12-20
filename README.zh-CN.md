@@ -442,6 +442,8 @@ LinkeeMem 的开发与文档工作主要使用 [Cursor](https://cursor.com/) 和
 
 设置 `LINKEE_RECORDS=1` 后，工具列表提供记录写入与检索。新的用户原话默认保存到记录表。召回时传入 `include=["memory","records","evidence"]` 可查看匹配记录和可见出处。成员可保存交接点，并将本人记忆提交给管理平台审批共享。
 
+已有大量记录向量时，可用 `uv sync --locked --extra ann` 安装可选依赖 `linkeemem[ann]`。随后用 `uv run --locked --extra ann …` 启动，保留该选项。首次符合条件的查询会在内存中建立 HNSW 索引。每次查询都重新检查可见范围，并对可见候选精算余弦相似度。数据量小、筛选范围窄、缓存关闭或索引不可用时走全量检索。运行 `uv sync --locked` 并重启即可移除可选依赖，无需迁移数据库或重算向量。
+
 ### 事件（0.5.0）
 
 系统记录可按具名订单号、交易号、运单号和预订号归并。设置 `LINKEE_RECORDS=1` 后，可用 `event_read` 按 `key`、`id` 或 `between` 查询。向 `memory_recall` 或 `records_search` 的 `include` 加上 `events` 可读取可见的成员时间线。

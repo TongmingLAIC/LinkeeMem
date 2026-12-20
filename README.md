@@ -442,6 +442,8 @@ The project welcomes collaboration with researchers, developers, operating-syste
 
 Set `LINKEE_RECORDS=1` to list the ingestion and search tools. Raw user turns use the records table by default. Pass `include=["memory","records","evidence"]` to recall memories with records and visible sources. A member can save a session checkpoint and submit a memory for sharing. Review pending shares in LinkeeMemAdmin.
 
+For a large collection of embedded records, install the optional `linkeemem[ann]` extra with `uv sync --locked --extra ann`. Keep `--extra ann` on subsequent `uv run --locked --extra ann …` commands. The first eligible search builds an in-memory HNSW index. The service checks access on each request and recomputes cosine similarity for visible candidates. Small or narrowly filtered queries, a disabled plane cache, or an unavailable index use exhaustive search. To remove the extra, run `uv sync --locked` and restart. No database migration or re-embedding is needed.
+
 ### Events (0.5.0)
 
 Records with a shared labeled order, transaction, tracking or reservation number form an event. Use `event_read` with its `key`, `id` or `between` interval. Add `events` to `memory_recall.include` or `records_search.include` to receive the visible timeline. `LINKEE_RECORDS=1` lists `event_read` and the record tools.
