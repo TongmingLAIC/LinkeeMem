@@ -37,6 +37,7 @@ def create(db: sqlite3.Connection) -> None:
         ) WITHOUT ROWID
     """)
     db.execute("CREATE INDEX idx_event_keys_event ON event_keys(event_id)")
+    db.execute("CREATE INDEX idx_event_keys_value ON event_keys(key_value)")
     db.execute("""
         CREATE TABLE event_segments (
             event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
@@ -215,13 +216,21 @@ _CARRIED = """JOIN segment_anchors a ON a.segment_id=v.id
 
 
 def matched(db: sqlite3.Connection, cte: str, bind: list, values: list[str]) -> list[str]:
-    """单号对上的事件。只认可见成员自己带的单号，隐藏成员不能把事件带出来。"""
+    """单号对上的事件。只认可见成员自己带的单号，隐藏成员不能把事件带出来。
+
+    先在事件表里查出这些单号的种类，再从锚点索引按种类和单号取片段，不扫全部事件成员。
+    """
     if not values:
         return []
     marks = ",".join("?" for _ in values)
+    kinds = [row[0] for row in db.execute(
+        f"SELECT DISTINCT key_kind FROM event_keys WHERE key_value IN ({marks})", values)]
+    if not kinds:
+        return []
     return [row[0] for row in db.execute(
-        cte + f"""SELECT DISTINCT v.event_id FROM visible v {_CARRIED}
-            WHERE a.value IN ({marks}) ORDER BY v.event_id""", [*bind, *values])]
+        cte + f"""SELECT DISTINCT v.event_id FROM segment_anchors a JOIN visible v ON v.id=a.segment_id
+            WHERE a.kind IN ({','.join('?' for _ in kinds)}) AND a.value IN ({marks}) ORDER BY v.event_id""",
+        [*bind, *kinds, *values])]
 
 
 def _by_start(db: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
