@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import entities, events
+from . import consolidate, entities, events, jobs, lifecycle
 from .embedding import SegmentProvider, Vector, encode_query, encode_segments, store_vectors
 from .model import Memory, MemoryDraft, MemoryKind
 from .remember import WriteResult, active_evidence, clear_resolved_group, remember
@@ -21,25 +21,7 @@ def _tables(db: sqlite3.Connection) -> set[str]:
     return {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
 
-def archive_segment(db: sqlite3.Connection, item_id: str) -> bool:
-    """交接点被替换和手工归档共用同一条撤证路径。"""
-    now = datetime.now(timezone.utc).isoformat()
-    changed = db.execute("UPDATE segments SET status='archived', archived_at=? WHERE id=? AND status='active'",
-                         (now, item_id))
-    if changed.rowcount:
-        db.execute("UPDATE evidence SET withdrawn_at=? WHERE segment_id=? AND withdrawn_at=''", (now, item_id))
-        db.execute("""
-            UPDATE memories SET metadata=json_set(metadata, '$.no_evidence', json('true')), updated_at=?
-            WHERE id IN (SELECT memory_id FROM evidence WHERE segment_id=?)
-            AND NOT EXISTS (
-                SELECT 1 FROM evidence e JOIN segments s ON s.id=e.segment_id
-                WHERE e.memory_id=memories.id AND e.withdrawn_at='' AND s.status='active'
-                  AND (s.expires_at='' OR julianday(s.expires_at)>julianday(?))
-            )
-        """, (now, item_id, now))
-        # 片段归档后退出事件；成员清零的事件随之归档。
-        events.detach(db, item_id, now)
-    return bool(changed.rowcount)
+from .lifecycle import archive_segment  # noqa: E402  交接点替换和归档共用同一条撤证路径。
 
 
 class Core:
@@ -131,11 +113,11 @@ class Core:
             """, (item_id,)).fetchone()
             return dict(row) if row else None
 
-    def archive_segment(self, item_id: str) -> tuple[bool, int]:
+    def archive_segment(self, item_id: str, *, reason: str = "") -> tuple[bool, int]:
         """原文只归档。撤回引用后不再把该片段当作有效证据。"""
         with self.write() as db:
             revision = int(db.execute("SELECT value FROM schema_meta WHERE key='revision'").fetchone()[0])
-            return archive_segment(db, item_id), revision
+            return archive_segment(db, item_id, reason), revision
 
     def remember(self, draft: MemoryDraft, *, deduplicate: bool = True) -> tuple[str, bool]:
         """返回记忆 id 和是否命中已有记忆。"""
@@ -279,6 +261,145 @@ class Core:
             if db is None or db.execute("SELECT value FROM schema_meta WHERE key='core_version'").fetchone()[0] == "1":
                 return []
             return active_evidence(db, item_id, filters)
+
+    def tidy_run(self, *, quick: bool = False, options: dict | None = None, now: float | None = None,
+                 deadline: float | None = None) -> dict:
+        """持租约跑一轮整理和保留期清理。别的进程正在整理时返回 skipped=lease。"""
+        import time as _time
+        from datetime import datetime as _dt
+
+        began = _time.monotonic()
+        now = _time.time() if now is None else now
+        holder = jobs.new_holder()
+        with self.write() as db:
+            if not jobs.acquire(db, holder, _time.time()):
+                return {"skipped": "lease"}
+        counts: dict[str, int] = {}
+        applied = 0
+        try:
+            with self.write() as db:
+                if not jobs.renew(db, holder, _time.time()):
+                    return {"skipped": "lease"}
+                result = consolidate.run(db, now=now, quick=quick, options=options, deadline=deadline)
+                counts.update(result["counts"])
+                applied = result["autoApplied"]
+            if not quick:
+                with self.write() as db:
+                    if not jobs.renew(db, holder, _time.time()):
+                        return {"skipped": "lease"}
+                    swept = lifecycle.sweep(db, now=now, deadline=deadline)
+                for key, value in swept.items():
+                    if type(value) is int:
+                        counts[key] = counts.get(key, 0) + value
+            result = {"lastRunAt": now, "durationMs": round((_time.monotonic() - began) * 1000),
+                      "counts": counts, "autoApplied": applied}
+            with self.write() as db:
+                if jobs.renew(db, holder, _time.time()):
+                    db.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('tidy_last_run', ?)",
+                               (json.dumps(result, ensure_ascii=False),))
+            return result
+        finally:
+            with self.write() as db:
+                jobs.release(db, holder)
+
+    def tidy_status(self, now: float | None = None) -> dict:
+        with self._store.read() as db:
+            if db is None or "tidy_proposals" not in _tables(db):
+                return {"lastRunAt": None, "durationMs": 0, "counts": {}, "autoApplied": 0, "running": False}
+            return consolidate.status(db, now)
+
+    def tidy_list(self, **kwargs: Any) -> dict:
+        with self._store.read() as db:
+            if db is None or "tidy_proposals" not in _tables(db):
+                return {"items": []}
+            return consolidate.list_proposals(db, **kwargs)
+
+    def tidy_detail(self, item_id: str, **kwargs: Any) -> dict:
+        with self._store.read() as db:
+            if db is None:
+                raise ValueError("整理单不存在，请刷新列表。")
+            db.execute("BEGIN")
+            return consolidate.detail(db, item_id, **kwargs)
+
+    def tidy_stats(self, *, person: str | None = None) -> dict:
+        with self._store.read() as db:
+            if db is None or "tidy_proposals" not in _tables(db):
+                return {"groups": [], "counts": [], "open": 0, "overdue": 0}
+            return consolidate.stats(db, person=person)
+
+    def tidy_notices(self, person: str) -> list[dict]:
+        if not self._store.path.exists():
+            return []
+        with self.write() as db:
+            return consolidate.notices(db, person)
+
+    def tidy_decide(self, item_id: str, action: str, **kwargs: Any) -> dict:
+        with self.write() as db:
+            return consolidate.decide(db, item_id, action, **kwargs)
+
+    def detect_conflicts(self, memory_id: str, *, options: dict | None = None, detector: str = "write") -> list[dict]:
+        """写入后探测值型冲突，返回新开的冲突单。"""
+        with self.write() as db:
+            return consolidate.detect_write(db, memory_id, options=options, detector=detector)
+
+    def share(self, person: str, item_id: str, note: str = "", *, options: dict | None = None) -> dict:
+        with self.write() as db:
+            return consolidate.share(db, person, item_id, note, options=options)
+
+    def shares(self, status: str = "open") -> list[dict]:
+        with self._store.read() as db:
+            if db is None or "tidy_proposals" not in _tables(db):
+                return []
+            return consolidate.shares(db, status)
+
+    def decide_share(self, proposal: str, approve: bool, actor: str = "admin", *,
+                     options: dict | None = None) -> dict:
+        with self.write() as db:
+            return consolidate.decide_share(db, proposal, approve, actor, options=options)
+
+    def withdraw_source(self, source_id: str, *, hard: bool = False, now: float | None = None) -> dict:
+        with self.write() as db:
+            return lifecycle.withdraw_source(db, source_id, hard=hard, now=now)
+
+    def sweep(self, *, now: float | None = None) -> dict:
+        with self.write() as db:
+            return lifecycle.sweep(db, now=now)
+
+    def depart(self, person: str, *, now: float | None = None, purge_days: int = 90) -> dict:
+        with self.write() as db:
+            return lifecycle.depart(db, person, now=now, purge_days=purge_days)
+
+    def export_departure(self, person: str) -> str:
+        with self._store.read() as db:
+            if db is None:
+                raise ValueError("没有待处置的离职资料")
+            return lifecycle.export_departure(db, person)
+
+    def transfer_departure(self, person: str, to: str) -> dict:
+        with self.write() as db:
+            return lifecycle.transfer_departure(db, person, to)
+
+    def purge_departure(self, person: str) -> dict:
+        with self.write() as db:
+            return lifecycle.purge_departure(db, person)
+
+    def forget_topic(self, person: str, query: str, *, dry_run: bool = True, confirm_token: str = "",
+                     ids: list[str] | None = None, visibility: dict | None = None, provider: Any = None,
+                     now: float | None = None) -> dict:
+        return lifecycle.forget_topic(self, person, query, dry_run=dry_run, confirm_token=confirm_token, ids=ids,
+                                      visibility=visibility, provider=provider, now=now)
+
+    def archive_memory(self, item_id: str, reason: str = "manual", *, now: float | None = None) -> bool:
+        with self.write() as db:
+            return lifecycle.archive_memory(db, item_id, reason, now)
+
+    def restore_memory(self, item_id: str, *, now: float | None = None) -> bool:
+        with self.write() as db:
+            return lifecycle.restore_memory(db, item_id, now)
+
+    def restore_segment(self, item_id: str, *, now: float | None = None) -> bool:
+        with self.write() as db:
+            return lifecycle.restore_segment(db, item_id, now)
 
     def get(self, item_id: str) -> Memory | None:
         """按 id 读取，已取代和已归档的历史仍可核对。"""

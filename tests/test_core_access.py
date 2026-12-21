@@ -127,7 +127,7 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(self.transport.handle("GET", "/health", {}, b"").body)
 
         self.assertEqual(health()["memory_mode"], "core")
-        self.assertEqual(health()["core_version"], 5)
+        self.assertEqual(health()["core_version"], 6)
         self.assertFalse(self.db.exists())
         mid = self.call(self.owner, "memory_save", content="可读取")["id"]
         with self.assertRaisesRegex(ValueError, "core.db"):

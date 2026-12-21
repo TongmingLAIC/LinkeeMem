@@ -13,7 +13,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
-CORE_VERSION = 5
+CORE_VERSION = 6
 _LOCKS: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
 _GUARD = threading.Lock()
 
@@ -149,6 +149,43 @@ def _entities_v5(db: sqlite3.Connection) -> None:
     create(db)
 
 
+def _lifecycle_v6(db: sqlite3.Connection) -> None:
+    """后台整理、保留期、离职和任务表。旧记忆和片段的归档来源先留空。"""
+    db.execute("ALTER TABLE memories ADD COLUMN archived_by TEXT NOT NULL DEFAULT ''")
+    db.execute("ALTER TABLE segments ADD COLUMN archived_by TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE INDEX idx_memories_archived ON memories(archived_at) WHERE status='archived'")
+    db.execute("CREATE INDEX idx_segments_archived ON segments(archived_at) WHERE status='archived'")
+    db.execute("""CREATE TABLE tidy_proposals (
+        id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, layer TEXT NOT NULL,
+        person TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', targets TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}', reason TEXT NOT NULL DEFAULT '', detector TEXT NOT NULL,
+        score REAL, created_at REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open', decided_by TEXT,
+        decided_at REAL, decision TEXT)""")
+    db.execute("CREATE INDEX idx_tdy_open ON tidy_proposals(status, kind, layer, project, created_at)")
+    db.execute("""CREATE TABLE tidy_dismissed_pairs (
+        a TEXT NOT NULL, b TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(a, b))""")
+    db.execute("""CREATE TABLE tidy_notices (
+        proposal TEXT NOT NULL, person TEXT NOT NULL, memory TEXT NOT NULL, result TEXT NOT NULL,
+        reason TEXT NOT NULL, shown INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(proposal, person, memory))""")
+    db.execute("""CREATE TABLE topic_confirmations (
+        digest TEXT PRIMARY KEY NOT NULL, person TEXT NOT NULL, expires_at REAL NOT NULL, ids TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE departure_log (
+        person TEXT PRIMARY KEY NOT NULL, departed_at REAL NOT NULL, purge_at REAL NOT NULL, status TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE withdrawn_sources (
+        memory_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(memory_id, kind, ref))""")
+    db.execute("""CREATE TABLE jobs (
+        id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+    db.execute("CREATE INDEX idx_jobs_status ON jobs(status, kind, created_at)")
+    db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    db.execute("""CREATE TRIGGER evidence_withdrawn AFTER UPDATE OF withdrawn_at ON evidence
+        WHEN OLD.withdrawn_at='' AND NEW.withdrawn_at<>'' BEGIN
+        INSERT OR IGNORE INTO withdrawn_sources(memory_id, kind, ref) VALUES(NEW.memory_id, 'segment', NEW.segment_id);
+    END""")
+    db.execute("INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('tidy_lease', '{\"holder\":\"\",\"expires_at\":0}')")
+
+
 def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
     """备份包含 WAL 中的已提交内容。备份完成后才启动版本变更事务。"""
     folder = path.parent
@@ -170,7 +207,8 @@ def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
 
 
 def _migrate(db: sqlite3.Connection, version: int) -> None:
-    for target, step in enumerate((_create_v1, _segments_v2, _recall_v3, _events_v4, _entities_v5), 1):
+    for target, step in enumerate((_create_v1, _segments_v2, _recall_v3, _events_v4, _entities_v5,
+                                   _lifecycle_v6), 1):
         if target > version:
             step(db)
             db.execute("UPDATE schema_meta SET value=? WHERE key='core_version'", (str(target),))
@@ -204,6 +242,12 @@ def _version(db: sqlite3.Connection) -> int:
         if version >= 5:
             db.execute("SELECT id, name, kind, aliases, project FROM entities LIMIT 0")
             db.execute("SELECT entity_id, segment_id, method FROM mentions LIMIT 0")
+        if version >= 6:
+            db.execute("SELECT archived_by FROM memories LIMIT 0")
+            db.execute("SELECT archived_by FROM segments LIMIT 0")
+            db.execute("SELECT id, kind, targets, status FROM tidy_proposals LIMIT 0")
+            db.execute("SELECT id, kind, status FROM jobs LIMIT 0")
+            db.execute("SELECT person, purge_at, status FROM departure_log LIMIT 0")
         return version
     except sqlite3.DatabaseError as exc:
         raise ValueError("core.db 已损坏或不是兼容的核心库，请核对目录或从备份恢复。") from exc

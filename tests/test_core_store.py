@@ -42,8 +42,9 @@ class CoreStoreTests(unittest.TestCase):
         self.assertEqual(self.store.version(), CORE_VERSION)
         with self.store.read() as db:
             self.assertIs(db.row_factory, sqlite3.Row)
-            self.assertEqual(dict(db.execute("SELECT * FROM schema_meta")),
-                             {"mode": "core", "core_version": str(CORE_VERSION)})
+            meta = dict(db.execute("SELECT * FROM schema_meta"))
+            self.assertEqual((meta.pop("mode"), meta.pop("core_version")), ("core", str(CORE_VERSION)))
+            self.assertEqual(meta, {"tidy_lease": '{"holder":"","expires_at":0}'})
             row = db.execute("SELECT * FROM memories").fetchone()
             self.assertEqual(row["recorded_at"], stamp)
             self.assertEqual(row["metadata"], "{}")
