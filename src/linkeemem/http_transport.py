@@ -101,9 +101,10 @@ class HttpTransport:
                     "enabled": False, "errors": [], "upstreams": {},
                 })(),
             }, origin)
-        # 新核心只开放术语表的管理接口，其余管理接口和控制台页面仍不提供。
+        # 新核心开放术语、整理、冲突、共享和离职接口，其余管理接口和控制台页面仍不提供。
+        core_routes = ("/admin/terms", "/admin/tidy", "/admin/conflict", "/admin/departures", "/admin/shares")
         if (getattr(self.server, "core_mode", False) and (route.startswith("/admin") or route in CONSOLE_FILES)
-                and not route.startswith("/admin/terms")):
+                and not route.startswith(core_routes)):
             return self._json(404, {"error": "LINKEE_CORE=core 暂不提供管理接口，请使用 /mcp"}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
@@ -514,7 +515,13 @@ class HttpTransport:
                     result = records.archive(workspace, ids=data.get("ids"),
                                              source_type=data.get("source_type", ""), before=data.get("before"))
                 elif route == "/admin/shares":
-                    result = {"shares": proposals.shares(workspace, _query_text(query, "status") or "open")}
+                    if getattr(self.server, "core_mode", False):
+                        result = {"shares": self.server.plane.shares(workspace, _query_text(query, "status") or "open")}
+                    else:
+                        result = {"shares": proposals.shares(workspace, _query_text(query, "status") or "open")}
+                elif getattr(self.server, "core_mode", False):
+                    result = self.server.plane.decide_share(
+                        workspace, str(data.get("id") or ""), route.endswith("/approve"))
                 else:
                     result = proposals.decide_share(workspace, str(data.get("id") or ""), route.endswith("/approve"))
                 return self._json(200, result, origin)

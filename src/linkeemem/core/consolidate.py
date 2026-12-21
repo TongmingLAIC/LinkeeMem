@@ -234,18 +234,19 @@ def detail(db: sqlite3.Connection, id: str, *, person: str | None = None, projec
 
 def stats(db: sqlite3.Connection, *, person: str | None = None, now: float | None = None) -> dict:
     now = time.time() if now is None else now
-    where = " WHERE layer='member' AND person=?" if person is not None else ""
+    where = " AND layer='member' AND person=?" if person is not None else ""
     args = [person] if person is not None else []
     groups = [
         dict(r) for r in db.execute(
             """SELECT project,layer,status,count(*) AS count,
                sum(CASE WHEN created_at<? AND status='open' THEN 1 ELSE 0 END) AS overdue
-               FROM tidy_proposals""" + where + " AND kind='conflict' GROUP BY project,layer,status",
+               FROM tidy_proposals WHERE kind='conflict'""" + where + " GROUP BY project,layer,status",
             [now - 7 * 86400, *args],
         )
     ]
     kinds = [dict(r) for r in db.execute(
-        "SELECT kind,status,count(*) AS count FROM tidy_proposals" + where + " GROUP BY kind,status", args)]
+        "SELECT kind,status,count(*) AS count FROM tidy_proposals WHERE 1=1" + where + " GROUP BY kind,status",
+        args)]
     for r in groups:
         r["open"] = r["count"] if r["status"] == "open" else 0
     return {"groups": groups, "counts": kinds, "open": sum(r["count"] for r in groups if r["status"] == "open"),

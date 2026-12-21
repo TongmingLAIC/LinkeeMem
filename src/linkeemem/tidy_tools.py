@@ -32,9 +32,40 @@ TOOLS = {
 }
 
 
+def _core_call(app: Server, name: str, args: dict) -> dict:
+    profile = app.memory.profile
+    auth = current_auth.get()
+    person = auth.person if auth else owner()
+    projects = visible_projects(auth, current_access.get())
+    plane = app.plane
+    if name == "memory_forget_topic":
+        dry = args.get("dry_run", True)
+        allowed = visibility(profile, args)
+        if allowed is None:
+            raise PermissionError("请使用有权访问当前库的本人令牌。")
+        result = plane.forget_topic(
+            profile, person, str(args.get("query") or ""), dry_run=dry is not False,
+            confirm_token=str(args.get("confirm_token") or ""), ids=args.get("ids"), visibility=allowed)
+        if type(dry) is not bool:
+            result["note"] = "dry_run 需要布尔值，本次仅预演。"
+        return result
+    if name == "conflict_list":
+        return plane.tidy_list(
+            profile, kind="conflict", status=args.get("status") or "open",
+            person=None if auth and auth.role == "admin" else person, projects=projects)
+    if auth and auth.role != "member":
+        raise ValueError("请使用本人令牌处理个人冲突。")
+    return plane.tidy_decide(
+        profile, str(args.get("id") or ""), str(args.get("action") or ""), actor=person, person=person,
+        winner=args.get("winner", ""), content=args.get("content", ""), scopes=args.get("scopes"),
+        required_kind="conflict", projects=projects)
+
+
 def call(app: Server, name: str, args: dict) -> dict:
     from . import lifecycle
 
+    if getattr(app, "core_mode", False):
+        return _core_call(app, name, args)
     profile = app.memory.profile
     auth = current_auth.get()
     person = auth.person if auth else owner()
@@ -170,6 +201,44 @@ def admin(
     ctx = current_auth.set(auth)
     acl = current_access.set(transport.gate.store if transport.gate else None)
     try:
+        if getattr(transport.server, "core_mode", False):
+            plane = transport.server.plane
+            if route == "/admin/tidy/status":
+                result = plane.tidy_status(profile)
+            elif route == "/admin/tidy/run":
+                result = transport.server.tidy.request_run(profile)
+            elif route == "/admin/conflicts/stats":
+                result = plane.tidy_stats(profile, person=person)
+            elif route in {"/admin/tidy/proposals", "/admin/conflicts"}:
+                conflicts = route == "/admin/conflicts"
+                result = plane.tidy_list(
+                    profile, kind="conflict" if conflicts else data.get("kind", ""),
+                    status=data.get("status") or "open", **scopes,
+                    filter_project=data.get("project", ""), layer=data.get("layer", ""),
+                    detector=data.get("detector", ""), memory_kind=data.get("kind", "") if conflicts else "",
+                    limit=data.get("limit") or 200, sort=data.get("sort", "age"), cursor=data.get("cursor"))
+            elif route == "/admin/conflict":
+                result = plane.tidy_detail(profile, id, **scopes, required_kind="conflict")
+            elif route.startswith(("/admin/tidy/proposals/", "/admin/conflicts/")):
+                action = route.rsplit("/", 1)[-1]
+                if action in ("apply", "resolve"):
+                    action = data.get("action") or action
+                result = plane.tidy_decide(
+                    profile, id, action, actor=actor, **scopes, winner=data.get("winner", ""),
+                    content=data.get("content", ""), scopes=data.get("scopes"), to=data.get("to", ""),
+                    required_kind="conflict" if route.startswith("/admin/conflicts/") else "")
+            elif route == "/admin/departures":
+                result = plane.depart(profile, str(data.get("person") or ""))
+            elif route == "/admin/departures/export":
+                content = plane.export_departure(profile, str(data.get("person") or ""))
+                return HttpResponse(200, {**transport._cors(origin),
+                                          "Content-Type": "application/x-ndjson; charset=utf-8"},
+                                    content.encode("utf-8"))
+            elif route == "/admin/departures/transfer":
+                result = plane.transfer_departure(profile, str(data.get("person") or ""), str(data.get("to") or ""))
+            else:
+                result = plane.purge_departure(profile, str(data.get("person") or ""))
+            return transport._json(200, result, origin)
         if route == "/admin/tidy/status":
             result = tidy.status(profile)
         elif route == "/admin/tidy/run":

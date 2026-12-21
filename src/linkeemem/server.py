@@ -621,6 +621,10 @@ _CORE_DESCRIPTIONS = {
     "memory_import_conversation": "导入最多 100 轮历史对话，保留说话人和时间，返回原文片段 id。",
     "records_ingest": "导入最多 500 条带时间的系统记录、对话或轨迹，返回可用于 evidence 的片段 id。",
     "evolution_ingest": "按 sessionKey 保存对话原话，返回片段 id。预览阶段不会后台提炼经验。",
+    "conflict_list": "查看待处理的冲突单。默认 status=open，成员只看本人的。",
+    "conflict_resolve": "按冲突单 id 提交裁决：pick 保留一方，merge 合并，scope 区分范围，dismiss 忽略，undo 撤回。",
+    "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
+    "memory_share": "把本人的有效记忆申请共享到团队，等待审批。可用 note 说明原因。",
 }
 
 
@@ -829,8 +833,12 @@ class Server:
         self.core_mode = isinstance(plane, CorePlane)
         self.instructions = CORE_INSTRUCTIONS if self.core_mode else INSTRUCTIONS
         self.gateway = Gateway(Config()) if self.core_mode else Gateway.load()
-        from .tidy import TidyService
-        self.tidy = TidyService(memory, evolution.store, evolution.settings, evolution.llm)
+        if self.core_mode:
+            from .memory_port import CoreTidyService
+            self.tidy = CoreTidyService()
+        else:
+            from .tidy import TidyService
+            self.tidy = TidyService(memory, evolution.store, evolution.settings, evolution.llm)
 
     def close(self) -> None:
         self.tidy.close()

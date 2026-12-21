@@ -58,6 +58,60 @@ class CoreAccessTests(unittest.TestCase):
             self.sessions[token] = mcp_init(self.transport, token, {"name": "C2", "version": "1"})
         return self.sessions[token]
 
+    def test_core_tidy_conflict_share_departure_tools_and_admin_routes(self) -> None:
+        def request(method: str, route: str, data: dict | None = None, token: str = ADMIN_TOKEN, status: int = 200):
+            body = b"" if data is None else json.dumps(data).encode()
+            result = self.transport.handle(method, route, {
+                "Authorization": "Bearer " + token, "Content-Length": str(len(body)),
+                "Content-Type": "application/json",
+            }, body)
+            self.assertEqual(result.status, status, result.body)
+            return result
+
+        def data(method: str, route: str, payload: dict | None = None, token: str = ADMIN_TOKEN) -> dict:
+            return json.loads(request(method, route, payload, token).body)
+
+        request("GET", "/admin/memories", status=404)
+        first = self.call(self.owner, "memory_save", content="报销上限为 500 元", subject="报销上限",
+                          occurredAt="2026-12-16T08:00:00+08:00")
+        second = self.call(self.owner, "memory_save", content="报销上限为 800 元", subject="报销上限",
+                           occurredAt="2026-12-16T08:00:00+08:00")
+        self.assertTrue(second.get("conflicts"), second)
+        listed_conflicts = self.call(self.owner, "conflict_list")
+        self.assertEqual(len(listed_conflicts["items"]), 1)
+        proposal = listed_conflicts["items"][0]
+        self.assertEqual(proposal["kind"], "conflict")
+        resolved = self.call(self.owner, "conflict_resolve", id=proposal["id"], action="pick", winner=first["id"])
+        self.assertEqual(resolved["status"], "applied")
+        self.assertEqual(self.call(self.owner, "conflict_list")["items"], [])
+
+        shared = self.call(self.owner, "memory_share", id=first["id"], note="团队共用")
+        self.assertEqual(shared["status"], "pending")
+        pending = data("GET", "/admin/shares?workspace=alpha")["shares"]
+        self.assertEqual([s["id"] for s in pending], [shared["proposal"]])
+        approved = data("POST", "/admin/shares/approve", {"workspace": "alpha", "id": shared["proposal"]})
+        self.assertEqual(approved["status"], "shared")
+
+        topic = self.call(self.owner, "memory_save", content="报销单需要发票", subject="报销单据",
+                          occurredAt="2026-12-17T08:00:00+08:00")
+        preview = self.call(self.owner, "memory_forget_topic", query="报销单")
+        ids = [item["id"] for item in preview["items"]]
+        self.assertIn(topic["id"], ids)
+        forgotten = self.call(self.owner, "memory_forget_topic", query="报销单", dry_run=False,
+                              confirm_token=preview["confirm_token"], ids=[topic["id"]])
+        self.assertEqual(forgotten["archived"], 1)
+
+        self.assertEqual(data("GET", "/admin/tidy/status?workspace=alpha")["running"], False)
+        self.assertIn("items", data("GET", "/admin/tidy/proposals?workspace=alpha"))
+        self.assertIn("groups", data("GET", "/admin/conflicts/stats?workspace=alpha"))
+        self.assertEqual(data("POST", "/admin/tidy/run", {"workspace": "alpha"})["queued"], True)
+        departed = data("POST", "/admin/departures", {"workspace": "alpha", "person": "zhangsan"})
+        self.assertEqual(departed["person"], "zhangsan")
+        export = request("GET", "/admin/departures/export?workspace=alpha&person=zhangsan")
+        self.assertIn(b"zhangsan", export.body)
+        moved = data("POST", "/admin/departures/transfer", {"workspace": "alpha", "person": "zhangsan", "to": "lisi"})
+        self.assertGreaterEqual(moved["transferred"], 1)
+
     def call(self, token: str, name: str, **args) -> dict:
         return mcp_call(self.transport, token, self.session(token), name, args)
 
@@ -73,10 +127,11 @@ class CoreAccessTests(unittest.TestCase):
         tools = listed(self.transport, self.owner, self.session(self.owner))
         self.assertEqual({t["name"] for t in tools},
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
+                          "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                           "memory_import_conversation", "records_ingest", "evolution_ingest",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",
                           "event_read", "term_lookup"})
-        for term in ("memory_forget_topic", "summary", "evolution_continue"):
+        for term in ("summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
         recall = next(t for t in tools if t["name"] == "memory_recall")
         self.assertIn("events", recall["inputSchema"]["properties"]["include"]["items"]["enum"])

@@ -210,6 +210,7 @@ class CorePlane:
     """按请求解析核心库，不能跨团队复用数据库路径。"""
 
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
+                       "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
                        "term_lookup"})
@@ -341,12 +342,90 @@ class CorePlane:
             payload = {"entries": entries}
         return {**core.manage_terms(action, payload), "packs": list(PACKS)}
 
+    @staticmethod
+    def options(profile: str) -> dict[str, Any]:
+        from .settings_store import DEFAULTS, library_setting
+        return {key: library_setting(profile, key, default) for key, default in DEFAULTS.items()}
+
+    def share(self, profile: str, person: str, item_id: str, note: str = "") -> dict[str, Any]:
+        return self.library(profile).share(person, item_id, note, options=self.options(profile))
+
+    def shares(self, profile: str, status: str = "open") -> list[dict[str, Any]]:
+        return self.library(profile).shares(status)
+
+    def decide_share(self, profile: str, proposal: str, approve: bool, actor: str = "admin") -> dict[str, Any]:
+        return self.library(profile).decide_share(proposal, approve, actor, options=self.options(profile))
+
+    def forget_topic(self, profile: str, person: str, query: str, *, dry_run: bool = True,
+                     confirm_token: str = "", ids: Any = None, visibility: dict | None = None) -> dict[str, Any]:
+        from .segment_embedding import segment_provider
+        core = self.library(profile)
+        with segment_provider() as provider:
+            return core.forget_topic(person, query, dry_run=dry_run, confirm_token=confirm_token, ids=ids,
+                                     visibility=visibility, provider=provider)
+
+    def tidy_status(self, profile: str) -> dict[str, Any]:
+        return self.library(profile).tidy_status()
+
+    def tidy_list(self, profile: str, **kwargs: Any) -> dict[str, Any]:
+        return self.library(profile).tidy_list(**kwargs)
+
+    def tidy_detail(self, profile: str, item_id: str, **kwargs: Any) -> dict[str, Any]:
+        return self.library(profile).tidy_detail(item_id, **kwargs)
+
+    def tidy_stats(self, profile: str, *, person: str | None = None) -> dict[str, Any]:
+        return self.library(profile).tidy_stats(person=person)
+
+    def tidy_decide(self, profile: str, item_id: str, action: str, **kwargs: Any) -> dict[str, Any]:
+        return self.library(profile).tidy_decide(item_id, action, **kwargs)
+
+    def depart(self, profile: str, person: str) -> dict[str, Any]:
+        from .settings_store import library_setting
+        days = int(library_setting(profile, "departure.purge_days", 90))
+        return self.library(profile).depart(person, purge_days=days)
+
+    def export_departure(self, profile: str, person: str) -> str:
+        return self.library(profile).export_departure(person)
+
+    def transfer_departure(self, profile: str, person: str, to: str) -> dict[str, Any]:
+        return self.library(profile).transfer_departure(person, to)
+
+    def purge_departure(self, profile: str, person: str) -> dict[str, Any]:
+        return self.library(profile).purge_departure(person)
+
     def read_events(self, profile: str, filters: dict, **options: Any) -> dict:
         """事件读取沿用召回的身份解析，交接点只对本人可见。"""
         scope = dict(filters)
         scope["owner"] = _resolve_owner("", current_device.get(), current_agent.get())[0]
         options["between"] = _utc_interval(options.get("between"))
         return self.library(profile).event_read(scope, **options)
+
+
+class CoreTidyService:
+    """核心模式下的整理线程：扫描各库 core.db，按库设置定时运行。"""
+
+    def __init__(self) -> None:
+        from linkeemem.core import Core
+        from linkeemem.core.jobs import Worker
+        from linkeemem.paths import memory_root
+
+        def libraries():
+            root = memory_root() / "storage"
+            return [(path.parent.name, Core(path)) for path in root.glob("*/core.db")]
+
+        self._worker = Worker(libraries, CorePlane.options)
+
+    def start(self) -> None:
+        self._worker.start()
+
+    def quick(self, profile: str) -> dict:
+        return self._worker.quick(profile, CorePlane.library(profile))
+
+    def request_run(self, profile: str) -> dict:
+        return self._worker.request_run(profile, CorePlane.library(profile))
+
+    def close(self) -> None:
+        self._worker.close()
 
 
 def _utc_interval(interval: Any) -> tuple[str, str] | None:
@@ -530,6 +609,11 @@ class SharedMemory:
                 item_id, duplicate, retired, pending = self.plane.library(self.profile).remember_detailed(
                     draft, deduplicate=dedup_enabled(), provider=provider)
             saved = {"id": item_id, "deduplicated": duplicate}
+            if not duplicate:
+                opened = self.plane.library(self.profile).detect_conflicts(
+                    item_id, options=self.plane.options(self.profile))
+                if opened:
+                    pending = [*pending, *(item["with"] for item in opened)]
         else:
             saved = self._session("write", session_id or "shared", write)
         body = {

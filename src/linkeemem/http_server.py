@@ -206,8 +206,7 @@ def main() -> None:
     app = build_app()
     app.default_tool_profile = "compact"
     try:
-        if not app.core_mode:
-            app.tidy.start()
+        app.tidy.start()
         serve(HttpTransport(app, token, origins, gate=gate), host, port)
     finally:
         app.close()

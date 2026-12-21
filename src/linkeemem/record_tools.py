@@ -116,6 +116,8 @@ def call(app: Any, name: str, args: dict) -> dict:
     if name == "session_checkpoint":
         return handoff.checkpoint(profile, owner(), key, args.get("note"), args.get("items"), current_project.get())
     if name == "memory_share":
+        if getattr(app, "core_mode", False):
+            return app.plane.share(profile, owner(), str(args.get("id") or ""), str(args.get("note") or ""))
         return proposals.share(profile, owner(), str(args.get("id") or ""), str(args.get("note") or ""))
     auth = current_auth.get()
     stamped = stamp_save(auth, args) if auth else args
