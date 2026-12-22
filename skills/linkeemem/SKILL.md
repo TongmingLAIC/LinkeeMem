@@ -20,8 +20,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 已知 id 时用 `memory_get` 查记忆或原文，需要归档时用 `memory_forget`。用 `session_checkpoint` 保存本人进度和下一步，传 `session_key` 和 `note`。在同一项目用相同会话号续接。
 
 - 看到冲突时用 `conflict_list` 查看待处理冲突单，用 `conflict_resolve` 按 id 裁决（`pick`、`merge`、`scope`、`dismiss`、`undo`）。按主题遗忘先调用 `memory_forget_topic` 预览，等用户选定后带原 `query`、`ids`、`confirm_token` 和 `dry_run=false` 归档。想把本人的有效记忆共享到团队时用 `memory_share`，等待管理员审批。
-- 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索，`kb_list_documents`、`kb_count` 查看；表格用 `db_import_records` 导入，`db_list_tables`、`db_describe_table` 核对后用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。私密偏好和事实仍用 `memory_save`。
-- `kb_add_path`、`db_import_path`、`workspace_*`、`build_*`、`raw_file_read` 等旧工具在核心模式下不再提供，调用会返回说明 `note`。
+- 团队公共资料：文档用 `kb_add_text` 写入、`kb_add_file`（仅本地）写入本地文件，`kb_search` 检索，`kb_list_documents`、`kb_count` 查看；表格用 `db_import_records` 导入，`db_list_tables`、`db_describe_table` 核对后用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。私密偏好和事实仍用 `memory_save`。
+- `kb_add_path`、`db_import_path`、`raw_file_read`（均仅本地）以及 `workspace_*`、`build_*` 等旧工具在核心模式下不再提供，调用会返回说明 `note`。
 
 预览不提供下文的网关和后台沉淀。未获得原文访问权限时，只引用实际返回的内容。
 

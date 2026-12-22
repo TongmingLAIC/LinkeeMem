@@ -90,8 +90,14 @@ class C2UpgradeTests(unittest.TestCase):
         self.assert_searchable(backup)
         self.assert_searchable(self.path)
         after = self.snapshot(self.path)
-        for table in ("sources", "segments", "segment_vec", "evidence"):
+        for table in ("sources", "segment_vec", "evidence"):
             self.assertEqual(after[table], before[table])
+        # v6 给片段加了归档来源列，原有列的数据不变。
+        with closing(sqlite3.connect(self.path)) as db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(segments)")]
+        keep = [i for i, name in enumerate(columns) if name != "archived_by"]
+        self.assertEqual([[row[i] for i in keep] for row in after["segments"]],
+                         [[row[i] for i in keep] for row in before["segments"]])
         self.assertEqual(dict(after["schema_meta"])["revision"], "8")
         with store.Store(self.path).read() as db:
             rows = db.execute("SELECT text,terms FROM memories").fetchall()
