@@ -160,9 +160,9 @@ uv run --locked python scripts/render_mcp_config.py
 
 <a id="core-preview"></a>
 
-### 新核心预览（C3）
+### 新核心预览（C6）
 
-默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 13 个工具，实际可见范围取决于权限和配置。
+默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 32 个工具，实际可见范围取决于权限和配置。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
@@ -170,7 +170,10 @@ uv run --locked python scripts/render_mcp_config.py
 - 看不懂项目缩写或别名时调用 `term_lookup`，传 `{"text":"使用 WMS"}` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。术语表存在核心库里，通过 `/admin/terms` 系列接口维护；术语保存后，已有记忆和片段都能用标准词或别名查到。
 - 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
 
-首次写入 v1 至 v4 的预览库前会备份并将 `core.db` 升至 v5，v2、v3 库里已有的片段会按时间重放，补成事件。旧引擎的 `memory.db` 保持原样。事件卡和后台整理尚未提供，管理平台暂不支持新核心，术语表只能通过接口维护。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
+- 用 `conflict_list` 查看冲突单、`conflict_resolve` 裁决，用 `memory_forget_topic` 先预览再按主题归档，用 `memory_share` 把本人的有效记忆提交团队共享。后台整理线程随服务运行；管理员通过 `/admin/tidy`、`/admin/conflicts`、`/admin/shares`、`/admin/departures` 管理整理单、冲突、共享和离职处置。
+- 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索；表格用 `db_import_records` 导入，`db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`。
+
+首次写入旧预览库前会备份并将 `core.db` 升至 v6。旧引擎的 `memory.db` 保持原样；迁移单个库用 `uv run --locked python scripts/migrate_core.py --library <库名>`，会先备份旧库，再把记忆、原话片段、文档块和图谱边映射进 `core.db` 并按 id 对账。管理平台页面暂不支持新核心，接口可用。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
 
 ### 启动
 
