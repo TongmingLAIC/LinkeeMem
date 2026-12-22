@@ -200,6 +200,20 @@ class Core:
             page["events"] = block
         return page
 
+    def note_recalled(self, ids: Iterable[str], *, now: float | None = None) -> int:
+        """记录一次召回：计数加一，最近召回时间取本次。只更新仍有效的记忆。"""
+        import time as _time
+
+        wanted = list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+        if not wanted:
+            return 0
+        stamp = datetime.fromtimestamp(_time.time() if now is None else now, timezone.utc).isoformat()
+        with self.write() as db:
+            changed = db.executemany(
+                """UPDATE memories SET recall_count=recall_count+1, last_recalled_at=?
+                   WHERE id=? AND status='active'""", [(stamp, i) for i in wanted])
+            return changed.rowcount
+
     def terms(self) -> list[dict]:
         """术语表的全部条目，含各项目的术语。"""
         with self._store.read() as db:
@@ -238,6 +252,19 @@ class Core:
                 return {"events": [], "cursor": None}
             return events.read(db, filters or {}, event_id=event_id, key=key, between=between, cursor=cursor,
                                limit=limit)
+
+    def event_card_targets(self, limit: int = 5) -> list[dict]:
+        """待生成事件卡的事件和成员快照，调用方在事务外调模型。"""
+        with self._store.read() as db:
+            if db is None or "events" not in _tables(db):
+                return []
+            return events.pending_cards(db, limit=limit)
+
+    def save_event_card(self, event_id: str, card: dict, refs: list[str], *,
+                        member_ids: list[str] | None = None, now: float | None = None) -> str:
+        """保存事件卡为 episode 记忆。成员变化时返回空串。"""
+        with self.write() as db:
+            return events.save_card(db, event_id, card, refs, member_ids=member_ids, now=now)
 
     def brief(self, filters: dict, limit: int) -> tuple[list[dict], bool]:
         from .brief import brief
@@ -318,7 +345,6 @@ class Core:
         with self._store.read() as db:
             if db is None:
                 raise ValueError("整理单不存在，请刷新列表。")
-            db.execute("BEGIN")
             return consolidate.detail(db, item_id, **kwargs)
 
     def tidy_stats(self, *, person: str | None = None) -> dict:

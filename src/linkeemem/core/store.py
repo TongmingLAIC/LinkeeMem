@@ -13,7 +13,7 @@ from weakref import WeakSet, WeakValueDictionary
 
 from filelock import FileLock, Timeout
 
-CORE_VERSION = 6
+CORE_VERSION = 7
 _LOCKS: WeakValueDictionary[Path, threading.Lock] = WeakValueDictionary()
 _GUARD = threading.Lock()
 
@@ -186,6 +186,12 @@ def _lifecycle_v6(db: sqlite3.Connection) -> None:
     db.execute("INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('tidy_lease', '{\"holder\":\"\",\"expires_at\":0}')")
 
 
+def _recall_count_v7(db: sqlite3.Connection) -> None:
+    """召回计数和最近一次召回时间。旧记忆从零开始，不补算历史。"""
+    db.execute("ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+    db.execute("ALTER TABLE memories ADD COLUMN last_recalled_at TEXT NOT NULL DEFAULT ''")
+
+
 def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
     """备份包含 WAL 中的已提交内容。备份完成后才启动版本变更事务。"""
     folder = path.parent
@@ -208,7 +214,7 @@ def _backup(db: sqlite3.Connection, path: Path, version: int) -> None:
 
 def _migrate(db: sqlite3.Connection, version: int) -> None:
     for target, step in enumerate((_create_v1, _segments_v2, _recall_v3, _events_v4, _entities_v5,
-                                   _lifecycle_v6), 1):
+                                   _lifecycle_v6, _recall_count_v7), 1):
         if target > version:
             step(db)
             db.execute("UPDATE schema_meta SET value=? WHERE key='core_version'", (str(target),))
@@ -248,6 +254,8 @@ def _version(db: sqlite3.Connection) -> int:
             db.execute("SELECT id, kind, targets, status FROM tidy_proposals LIMIT 0")
             db.execute("SELECT id, kind, status FROM jobs LIMIT 0")
             db.execute("SELECT person, purge_at, status FROM departure_log LIMIT 0")
+        if version >= 7:
+            db.execute("SELECT recall_count, last_recalled_at FROM memories LIMIT 0")
         return version
     except sqlite3.DatabaseError as exc:
         raise ValueError("core.db 已损坏或不是兼容的核心库，请核对目录或从备份恢复。") from exc

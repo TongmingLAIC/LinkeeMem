@@ -146,6 +146,10 @@ def memory_hit(row: sqlite3.Row) -> dict:
         sourceTier=row["source_tier"], confidence=row["confidence"], conflict=bool(row["conflict_group"]),
         conflictGroup=row["conflict_group"], validFrom=row["valid_from"], validTo=row["valid_to"],
     )
+    # v7 之前的库只读打开时还没有召回计数字段。
+    if "recall_count" in row.keys():
+        hit["recallCount"] = int(row["recall_count"] or 0)
+        hit["lastRecalledAt"] = row["last_recalled_at"] or ""
     if isinstance(meta.get("validFrom"), str) and isinstance(meta.get("validTo"), str):
         hit.update(validFrom=meta["validFrom"], validTo=meta["validTo"])
     return hit

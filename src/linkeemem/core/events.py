@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterable
 from typing import Any
@@ -266,7 +267,140 @@ def _event(db: sqlite3.Connection, cte: str, bind: list, event_id: str, limit: i
         "members": [{"id": m[0], "type": m[1], "at": m[2], "text": m[3]} for m in members],
         "more": max(0, selected[2] - offset - len(members)),
     }
+    card = _card(db, cte, bind, event_id)
+    if card:
+        event["card"] = card
     return event
+
+
+def _visible_ids(db: sqlite3.Connection, cte: str, bind: list, event_id: str) -> list[str]:
+    return [r[0] for r in db.execute(
+        cte + "SELECT id FROM visible WHERE event_id=? ORDER BY occurred_at,id", [*bind, event_id])]
+
+
+def _card(db: sqlite3.Connection, cte: str, bind: list, event_id: str) -> dict | None:
+    """事件卡只在调用方看得到全部成员、且成员与生成时一致时返回。"""
+    row = db.execute("SELECT card_memory_id FROM events WHERE id=?", (event_id,)).fetchone()
+    if not row or not row[0]:
+        return None
+    memory = db.execute("SELECT id,text,metadata FROM memories WHERE id=? AND status='active' AND kind='episode'",
+                        (row[0],)).fetchone()
+    if not memory:
+        return None
+    meta = json.loads(memory["metadata"] or "{}")
+    if meta.get("eventId") != event_id or meta.get("memberIds") != _visible_ids(db, cte, bind, event_id):
+        return None
+    return {"id": memory["id"], "title": str(meta.get("title") or ""), "summary": memory["text"]}
+
+
+def card_members(db: sqlite3.Connection, event_id: str) -> list[dict]:
+    """生成事件卡时使用的全部有效成员，带归属，供调用方核对受众。"""
+    return [dict(r) for r in db.execute(
+        """SELECT s.id,s.kind AS type,s.occurred_at AS at,s.text,src.person,src.layer,src.project
+           FROM event_segments es JOIN segments s ON s.id=es.segment_id JOIN sources src ON src.id=s.source_id
+           WHERE es.event_id=? AND es.revoked_at='' AND s.status='active' AND s.archived_at=''
+             AND (s.expires_at='' OR julianday(s.expires_at)>julianday('now'))
+           ORDER BY s.occurred_at,s.id""", (event_id,))]
+
+
+def card_prompt(members: list[dict]) -> tuple[str, dict]:
+    """为一张事件卡的成员原文生成提示和返回结构，成员用 r1、r2 引用。"""
+    selected = {f"r{i}": m for i, m in enumerate(members, 1)}
+    entries = ["事件 e1"]
+    for ref, row in selected.items():
+        entries.append(f"[{ref}] {row.get('at') or row.get('occurred_at') or ''} {row.get('text', '')}")
+    prompt = ("为下列事件写一张卡。title 最多20字，summary 最多120字。只使用引用成员原文能核实的信息；"
+              "evidence 填本事件成员编号。只返回 JSON 对象："
+              '{"cards":[{"event":"e1","title":"…","summary":"…","evidence":["r1"]}]}\n' + "\n".join(entries))
+    item = {"type": "object", "additionalProperties": False, "required": ["event", "title", "summary", "evidence"],
+            "properties": {"event": {"type": "string", "enum": ["e1"]}, "title": {"type": "string"},
+                           "summary": {"type": "string"}, "evidence": {"type": "array",
+                               "items": {"type": "string", "enum": list(selected)}}}}
+    schema = {"type": "object", "additionalProperties": False, "required": ["cards"],
+              "properties": {"cards": {"type": "array", "items": item}}}
+    return prompt, schema
+
+
+def card_request(members: list[dict]) -> dict:
+    """event_read 传入 card=true 且还没有事件卡时，交给当前宿主模型生成。"""
+    if not members:
+        return {}
+    prompt, schema = card_prompt(members)
+    return {"needsModel": True, "prompt": prompt, "schema": schema,
+            "evidenceIds": {f"r{i}": m["id"] for i, m in enumerate(members, 1)}}
+
+
+def pending_cards(db: sqlite3.Connection, limit: int = 5) -> list[dict]:
+    """需要生成或重生成事件卡的事件：至少两个成员，且还没有与当前成员一致的卡。"""
+    rows = db.execute(
+        """SELECT e.id,e.card_memory_id FROM events e WHERE e.status='active' AND e.member_count>=2
+           ORDER BY e.updated_at,e.id""").fetchall()
+    result = []
+    for row in rows:
+        ids = [m["id"] for m in card_members(db, row["id"])]
+        if len(ids) < 2:
+            continue
+        card = db.execute("SELECT text,metadata FROM memories WHERE id=? AND status='active' AND kind='episode'",
+                          (row["card_memory_id"],)).fetchone() if row["card_memory_id"] else None
+        if card and json.loads(card["metadata"] or "{}").get("memberIds") == ids:
+            continue
+        result.append({"id": row["id"], "members": card_members(db, row["id"])})
+        if len(result) >= limit:
+            break
+    return result
+
+
+def save_card(db: sqlite3.Connection, event_id: str, card: dict, refs: list[str], *, member_ids: list[str] | None = None,
+              now: float | None = None) -> str:
+    """把事件卡存为 episode 记忆并挂到事件上。成员变化或引用不属于本事件时拒绝保存。"""
+    from datetime import datetime as _dt, timezone as _tz
+
+    from . import entities
+    from .search_text import content_key, index_terms
+
+    title, summary = card.get("title"), card.get("summary")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 20:
+        raise ValueError("事件卡标题需要 1 至 20 字")
+    if not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 120:
+        raise ValueError("事件卡摘要需要 1 至 120 字")
+    event = db.execute("SELECT * FROM events WHERE id=? AND status='active'", (event_id,)).fetchone()
+    if not event:
+        raise ValueError("事件不存在或已归档")
+    members = card_members(db, event_id)
+    ids = [m["id"] for m in members]
+    if len(ids) < 2 or (member_ids is not None and ids != list(member_ids)):
+        return ""
+    refs = list(dict.fromkeys(refs))
+    if not refs or any(ref not in ids for ref in refs):
+        raise ValueError("事件卡引用的成员不存在或属于其他事件")
+    stamp = _dt.fromtimestamp(time.time() if now is None else now, _tz.utc).isoformat()
+    text = summary.strip()
+    meta = json.dumps({"title": title.strip(), "eventId": event_id, "memberIds": ids, "evidence": refs,
+                       "origin": "model"}, ensure_ascii=False, separators=(",", ":"))
+    existing = db.execute("SELECT id FROM memories WHERE id=? AND status='active' AND kind='episode'",
+                          (event["card_memory_id"],)).fetchone() if event["card_memory_id"] else None
+    occurred = event["end_at"] or event["start_at"] or ""
+    if existing:
+        mid = existing[0]
+        db.execute(
+            """UPDATE memories SET text=?, terms=?, metadata=?, updated_at=?, content_key=?, occurred_at=?,
+               valid_from=? WHERE id=?""",
+            (text, index_terms(text, tuple(entities.vocabulary(db, event["project"]))), meta, stamp,
+             content_key(text) or mid, occurred, occurred, mid))
+        db.execute("DELETE FROM evidence WHERE memory_id=?", (mid,))
+    else:
+        mid = uuid.uuid4().hex
+        db.execute(
+            """INSERT INTO memories(id,text,kind,public_kind,subject,scope,session_id,person,layer,project,
+                  occurred_at,valid_from,recorded_at,origin,source_tier,metadata,updated_at,content_key,terms)
+               VALUES (?,?,'episode','episode','','profile','',?,?,?,?,?,?,'model','direct',?,?,?,?)""",
+            (mid, text, event["person"], event["layer"], event["project"], occurred, occurred, stamp, meta, stamp,
+             content_key(text) or mid, index_terms(text, tuple(entities.vocabulary(db, event["project"])))))
+    for ref in refs:
+        db.execute("""INSERT OR IGNORE INTO evidence(memory_id,segment_id,method,confidence,created_at)
+                      VALUES (?,?,'model',1.0,?)""", (mid, ref, stamp))
+    db.execute("UPDATE events SET card_memory_id=?, updated_at=? WHERE id=?", (mid, stamp, event_id))
+    return mid
 
 
 def _append(ranked: list[str], found: Iterable[str]) -> None:

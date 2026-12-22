@@ -495,6 +495,12 @@ def list_memories(
 ) -> list[dict[str, Any]]:
     """团队库里的记忆。state 取 active、archived 或 all；since、until 按创建时间（Unix 秒）筛；
     sort 取 created、updated 或 recall，认不出的按 created。"""
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.list_memories(workspace, limit, query=query, kind=kind, person=person, layer=layer,
+                                        device=device, device_type=device_type, state=state, since=since,
+                                        until=until, sort=sort)
     database = memory_database(workspace)
     if not database.exists():
         return []
@@ -602,6 +608,10 @@ def list_memories(
 
 
 def get_memory(workspace: str, item_id: str) -> dict[str, Any]:
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.get_memory(workspace, item_id)
     row = _load(workspace, item_id)
     metadata = row["metadata"]
     body: dict[str, Any] = {
@@ -653,6 +663,10 @@ def pin_memory(workspace: str, item_id: str, pinned: bool) -> dict[str, Any]:
     """只更新置顶标记，保留并发写入的其他元数据。"""
     if not isinstance(pinned, bool):
         raise ValueError("请用布尔值 pinned 设置或取消置顶")
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.pin_memory(workspace, item_id, pinned)
     path = memory_database(workspace)
     if not path.is_file():
         raise ValueError("找不到库，请检查 workspace")
@@ -677,6 +691,10 @@ def update_memory(workspace: str, item_id: str, content: str) -> dict[str, Any]:
         raise ValueError("记忆正文不能为空")
     if len(text) > 200_000:
         raise ValueError("记忆正文太长")
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.update_memory(workspace, item_id, content)
     row = _load(workspace, item_id)
     _write_content(workspace, item_id, text, row["metadata"])
     return get_memory(workspace, item_id)
@@ -685,6 +703,10 @@ def update_memory(workspace: str, item_id: str, content: str) -> dict[str, Any]:
 def set_memory_status(workspace: str, item_id: str, status: str) -> dict[str, Any]:
     if status not in {"active", "archived"}:
         raise ValueError("状态只能是 active 或 archived")
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.set_memory_status(workspace, item_id, status)
     row = _load(workspace, item_id)
     _set_status(workspace, item_id, status, row["metadata"])
     _follow_experience_skill(workspace, row, active=status == "active")
@@ -692,6 +714,10 @@ def set_memory_status(workspace: str, item_id: str, status: str) -> dict[str, An
 
 
 def delete_memory(workspace: str, item_id: str) -> dict[str, Any]:
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.delete_memory(workspace, item_id)
     row = _load(workspace, item_id)
     _follow_experience_skill(workspace, row, active=False)
     connection = sqlite3.connect(memory_database(workspace))

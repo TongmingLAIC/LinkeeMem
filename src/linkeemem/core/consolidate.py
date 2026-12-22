@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from . import entities
+from . import entities, events
 from .facts import equivalent, trigger
 from .search_text import content_key, index_terms, query_terms
 
@@ -208,6 +208,8 @@ def detail(db: sqlite3.Connection, id: str, *, person: str | None = None, projec
     result = _get(db, id, person, project, projects)
     if required_kind and result["kind"] != required_kind:
         raise ValueError("请选择正确类型的整理单。")
+    if result["kind"] == "fold":
+        return _fold_detail(db, result)
     rows = _rows(db, result["targets"])
     details = []
     for row in rows:
@@ -222,13 +224,40 @@ def detail(db: sqlite3.Connection, id: str, *, person: str | None = None, projec
                                     "kind", "public_kind", "status")}
         data["content"] = row["text"]
         data["support"] = _rank(db, row)[1]
-        data.update(occurredAt=row["occurred_at"], recallCount=0)
+        data.update(occurredAt=row["occurred_at"], recallCount=int(row.get("recall_count") or 0),
+                    lastRecalledAt=row.get("last_recalled_at") or "")
         data["evidence"] = _visible_evidence(db, row["id"])
         details.append(data)
     result.pop("decision", None)
     result["items"] = details
     result["suggestion"] = _suggest(db, rows)
     result["payload"]["suggestion"] = result["suggestion"]
+    return result
+
+
+def _fold_detail(db: sqlite3.Connection, result: dict) -> dict:
+    target = result["targets"][0] if result["targets"] else ""
+    row = db.execute(
+        """SELECT s.id,s.text,s.kind,s.occurred_at,s.created_at,s.status,src.person,src.layer,src.project,
+                  src.session_key
+           FROM segments s JOIN sources src ON src.id=s.source_id WHERE s.id=?""", (target,)).fetchone()
+    details = []
+    if row:
+        if (row["layer"] != result["layer"]
+                or (row["layer"] == "member" and (row["person"] or "") != result["person"])
+                or (result.get("project") is not None and row["project"] != result["project"])):
+            raise PermissionError("条目的所属范围已变化，请重新核对。")
+        details.append({
+            "id": row["id"], "text": row["text"], "content": row["text"], "kind": "record",
+            "public_kind": "record", "person": row["person"], "layer": row["layer"], "project": row["project"],
+            "occurred_at": row["occurred_at"], "occurredAt": row["occurred_at"], "origin": "import",
+            "status": row["status"], "support": 0, "recallCount": 0, "lastRecalledAt": "", "evidence": [],
+            "sessionKey": row["session_key"], "segmentKind": row["kind"],
+        })
+    result.pop("decision", None)
+    result["items"] = details
+    result["suggestion"] = {}
+    result["payload"]["suggestion"] = {}
     return result
 
 
@@ -367,6 +396,8 @@ def decide(
         raise ValueError("请选择正确类型的整理单。")
     if kind == "share":
         raise ValueError("请使用共享审批。")
+    if kind == "fold" and action == "undo":
+        return _undo_fold(db, id, p, actor, now)
     if action == "undo":
         journal = p.get("decision") or {}
         if p["status"] not in ("applied", "dismissed") or "before" not in journal:
@@ -392,6 +423,8 @@ def decide(
         return {"status": "undone"}
     if p["status"] != "open":
         raise ValueError("整理单已处理，请刷新。")
+    if kind == "fold":
+        return _decide_fold(db, id, p, action, actor, now)
     rows = _rows(db, targets)
     if action != "dismiss" and (len(rows) != len(targets) or any(r["status"] != "active" for r in rows)):
         raise ValueError("候选条目已改变，请刷新。")
@@ -527,6 +560,86 @@ def decide(
     return {"status": state, **({"id": journal["added"][0]} if journal["added"] else {})}
 
 
+def _segment_state(db: sqlite3.Connection, segment_id: str) -> dict:
+    row = db.execute("SELECT id,status,archived_at,archived_by FROM segments WHERE id=?", (segment_id,)).fetchone()
+    return {"row": dict(row)} if row else {}
+
+
+def _decide_fold(db: sqlite3.Connection, id: str, p: dict, action: str, actor: str, now: float) -> dict:
+    """折叠原话片段：归档后不再单独参与召回，撤回时恢复片段并按有效片段重放本人的事件。"""
+    from .lifecycle import archive_segment
+
+    targets = p["targets"]
+    if len(targets) != 1:
+        raise ValueError("候选已改变，请忽略旧建议并重新整理。")
+    segment_id = targets[0]
+    row = db.execute(
+        """SELECT s.id,s.status,src.person,src.layer,src.project,src.session_key
+           FROM segments s JOIN sources src ON src.id=s.source_id WHERE s.id=?""", (segment_id,)).fetchone()
+    if not row:
+        raise ValueError("候选条目已改变，请刷新。")
+    if (row["layer"] != p["layer"] or row["project"] != p["project"]
+            or (p["layer"] != "team" and row["person"] != p["person"])):
+        raise ValueError("条目已改变所属范围，请重新检查。")
+    before = _segment_state(db, segment_id)
+    if action != "dismiss" and row["status"] != "active":
+        raise ValueError("候选条目已改变，请刷新。")
+    state = "applied"
+    if action == "apply":
+        archive_segment(db, segment_id, "tidy", now)
+    elif action != "dismiss":
+        raise ValueError("当前建议不支持这项操作。")
+    else:
+        state = "dismissed"
+    journal = {"before": before, "after": _segment_state(db, segment_id), "action": action, "person": row["person"]}
+    db.execute("UPDATE tidy_proposals SET status=?, decision=?, decided_by=?, decided_at=? WHERE id=?",
+               (state, _json(journal), actor, now, id))
+    return {"status": state}
+
+
+def _undo_fold(db: sqlite3.Connection, id: str, p: dict, actor: str, now: float) -> dict:
+    journal = p.get("decision") or {}
+    if p["status"] not in ("applied", "dismissed") or "before" not in journal:
+        raise ValueError("这张单当前不能撤回。")
+    target = p["targets"][0] if p["targets"] else ""
+    if _segment_state(db, target) != journal["after"]:
+        raise ValueError("裁决后的条目已发生其他修改，请重新核对。")
+    row = journal["before"]["row"]
+    db.execute("UPDATE segments SET status=?, archived_at=?, archived_by=? WHERE id=?",
+               (row["status"], row["archived_at"], row["archived_by"], row["id"]))
+    events.replay(db, person=journal.get("person") or None, now=_iso(now))
+    db.execute("UPDATE tidy_proposals SET status='undone', decided_by=?, decided_at=? WHERE id=?",
+               (actor, now, id))
+    return {"status": "undone"}
+
+
+def _fold_candidates(db: sqlite3.Connection, now: float, limit: int = 500) -> list[tuple[str, str]]:
+    """个人层原话片段：同会话已经沉淀出偏好或流程记忆，且没有被有效记忆引用。"""
+    if "tidy_proposals" not in {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}:
+        return []
+    rows = db.execute(
+        """SELECT s.id AS id, s.created_at AS created_at, src.person AS person, src.layer AS layer,
+                  src.project AS project
+           FROM segments s JOIN sources src ON src.id=s.source_id
+           WHERE s.status='active' AND s.archived_at='' AND src.layer='member' AND src.person<>''
+             AND src.session_key<>'' AND coalesce(json_extract(s.meta,'$.checkpoint'),0)<>1
+             AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.segment_id=s.id AND e.withdrawn_at='')
+             AND EXISTS (
+                 SELECT 1 FROM memories m WHERE m.status='active' AND m.archived_at=''
+                   AND m.layer='member' AND m.person=src.person AND m.project=src.project
+                   AND m.session_id=src.session_key
+                   AND (m.kind IN ('preference','procedure') OR m.public_kind IN ('preference','experience','skill')))
+           ORDER BY s.rowid LIMIT ?""", (limit,)).fetchall()
+    found: list[tuple[str, str]] = []
+    for raw in rows:
+        item = {"layer": raw["layer"], "person": raw["person"], "project": raw["project"],
+                "updated_at": raw["created_at"]}
+        pid = _offer(db, "fold", item, [raw["id"]], "同会话已经沉淀出经验或偏好", now=now)
+        if pid:
+            found.append(("fold", pid))
+    return found
+
+
 def _offer(db: sqlite3.Connection, kind: str, item: dict, ids: list[str], reason: str,
            payload: dict | None = None, now: float | None = None) -> str | None:
     if len(ids) == 2 and db.execute("SELECT 1 FROM tidy_dismissed_pairs WHERE a=? AND b=?", sorted(ids)).fetchone():
@@ -611,7 +724,8 @@ def _candidates(db: sqlite3.Connection, row: dict, quick: bool, now: float, high
                     found.append(("supersede", pid))
     if row["layer"] == "team" and row["kind"] in ("rule", "decision"):
         cutoff = now - 180 * 86400
-        if _epoch(row["recorded_at"]) < cutoff and not db.execute(
+        last = _epoch(row.get("last_recalled_at")) or _epoch(row["recorded_at"])
+        if last < cutoff and not db.execute(
             "SELECT 1 FROM evidence WHERE memory_id=? AND withdrawn_at='' AND created_at>=?",
             (row["id"], _iso(cutoff)),
         ).fetchone():
@@ -681,6 +795,7 @@ def run(db: sqlite3.Connection, *, now: float | None = None, quick: bool = False
     """扫描 active 记忆：开整理单，并按设置自动合并个人层的重复。返回计数和游标。"""
     now = time.time() if now is None else now
     auto = bool(_option(options, "tidy.auto_member"))
+    fold = bool(_option(options, "tidy.auto_fold"))
     high = float(_option(options, "conflict.high"))
     cursor_key = "tidy_cursor_quick" if quick else "tidy_cursor"
     cursor = db.execute("SELECT value FROM schema_meta WHERE key=?", (cursor_key,)).fetchone()
@@ -714,6 +829,12 @@ def run(db: sqlite3.Connection, *, now: float | None = None, quick: bool = False
     else:
         cursor = last
     db.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (cursor_key, str(cursor)))
+    if not quick:
+        for kind, pid in _fold_candidates(db, now):
+            counts[kind] = counts.get(kind, 0) + 1
+            if fold:
+                decide(db, pid, "apply", actor="system", now=now)
+                applied += 1
     return {"counts": counts, "autoApplied": applied, "cursor": cursor}
 
 

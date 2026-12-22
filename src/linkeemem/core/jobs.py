@@ -90,10 +90,11 @@ def pending(db: sqlite3.Connection, kind: str = "") -> list[dict]:
 class Worker:
     """按库定时跑整理的后台线程。libraries() 返回 [(库名, Core)]，options(库名) 返回整理设置。"""
 
-    def __init__(self, libraries, options, *, interval: float = 60.0):
+    def __init__(self, libraries, options, *, interval: float = 60.0, after=None):
         self._libraries = libraries
         self._options = options
         self._interval = interval
+        self._after = after
         self._stop = threading.Event()
         self._lock = threading.RLock()
         self._threads: set[threading.Thread] = set()
@@ -146,13 +147,26 @@ class Worker:
                     last = core.tidy_status().get("lastRunAt") or 0
                     if last + hours * 3600 <= time.time():
                         core.tidy_run(options=options)
+                        self._run_after(profile, core)
                 except (OSError, sqlite3.Error, ValueError):
                     continue
             self._stop.wait(self._interval)
+
+    def _run_after(self, profile: str, core) -> None:
+        if self._after is None:
+            return
+        try:
+            self._after(profile, core)
+        except Exception:  # noqa: BLE001 附加任务失败不影响整理结果
+            pass
 
     def quick(self, profile: str, core) -> dict:
         return core.tidy_run(quick=True, options=self._options(profile))
 
     def request_run(self, profile: str, core) -> dict:
-        worker = self._launch(lambda: core.tidy_run(options=self._options(profile)))
+        def run() -> None:
+            core.tidy_run(options=self._options(profile))
+            self._run_after(profile, core)
+
+        worker = self._launch(run)
         return {"queued": worker is not None}

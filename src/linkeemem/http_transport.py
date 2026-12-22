@@ -101,11 +101,6 @@ class HttpTransport:
                     "enabled": False, "errors": [], "upstreams": {},
                 })(),
             }, origin)
-        # 新核心开放术语、整理、冲突、共享和离职接口，其余管理接口和控制台页面仍不提供。
-        core_routes = ("/admin/terms", "/admin/tidy", "/admin/conflict", "/admin/departures", "/admin/shares")
-        if (getattr(self.server, "core_mode", False) and (route.startswith("/admin") or route in CONSOLE_FILES)
-                and not route.startswith(core_routes)):
-            return self._json(404, {"error": "LINKEE_CORE=core 暂不提供管理接口，请使用 /mcp"}, origin)
         if route.startswith("/admin"):
             return self._admin(method, route, header_map, body, origin, parse_qs(parsed.query))
         if route == "/mcp" and not self.allow_mcp:
@@ -260,12 +255,19 @@ class HttpTransport:
                 return self._json(200, admin_views.read(self.server, route, self._workspace(query), query, not personal), origin)
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
+        core_mode = getattr(self.server, "core_mode", False)
+        if core_mode and route.startswith((
+            "/admin/experiences", "/admin/experience", "/admin/materials", "/admin/records",
+            "/admin/events", "/admin/event",
+        )):
+            return self._json(400, {"error": "核心模式不提供这项管理接口，请使用记忆、整理或事件读取工具"}, origin)
         if route == "/admin/status" and method == "GET":
             return self._json(
                 200,
                 {
                     "mode": "personal" if personal else "enterprise",
                     "profile": self.server.profile,
+                    **({"memoryMode": "core"} if core_mode else {}),
                 },
                 origin,
             )

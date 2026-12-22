@@ -214,7 +214,10 @@ class EventReadTests(_App):
         self.assertEqual((len(page["events"][0]["members"]), page["cursor"]), (2, None))
         self.assertIn("limit=999", page["note"])
         self.assertEqual(len(self.call("event_read", key="JD7701", limit="abc")["events"][0]["members"]), 2)
-        self.assertIn("事件卡在后续阶段提供", self.call("event_read", key="JD7701", card=True)["note"])
+        requested = self.call("event_read", key="JD7701", card=True)
+        self.assertTrue(requested["needsModel"])
+        self.assertEqual(requested["events"][0]["evidenceIds"], {"r1": requested["events"][0]["members"][0]["id"],
+                                                                "r2": requested["events"][0]["members"][1]["id"]})
         self.assertNotIn("note", self.call("event_read", key="JD7701"))
 
     def test_unknown_or_fully_archived_events_return_nothing(self) -> None:
@@ -287,11 +290,12 @@ class TermToolTests(unittest.TestCase):
         self.assertEqual(result.status, status, result.body)
         return json.loads(result.body)
 
-    def test_only_terms_admin_route_is_open_and_requires_the_token(self) -> None:
+    def test_admin_routes_require_token_and_core_mode_guards_legacy_routes(self) -> None:
         headers = {"Authorization": "Bearer " + PERSONAL_TOKEN}
         self.assertEqual(self.transport.handle("GET", "/admin/terms", {}, b"").status, 401)
-        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 404)
-        self.assertEqual(self.transport.handle("GET", "/admin/events", headers, b"").status, 404)
+        # 核心模式已适配记忆管理页，旧版经验、事件等管理接口仍不提供。
+        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 200)
+        self.assertEqual(self.transport.handle("GET", "/admin/events", headers, b"").status, 400)
         listed = self.request()
         self.assertEqual((listed["workspace"], listed["items"], listed["written"], listed["packs"]),
                          ("shared", [], 0, list(PACKS)))

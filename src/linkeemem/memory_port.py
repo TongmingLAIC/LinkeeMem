@@ -435,7 +435,12 @@ class CorePlane:
         scope["between"] = _utc_interval(scope.get("between"))
         core = self.library(profile)
         with segment_provider() as provider:
-            return core.recall(query, scope, budget, top_k=top_k, provider=provider, expand=expand, rerank=rerank)
+            page = core.recall(query, scope, budget, top_k=top_k, provider=provider, expand=expand, rerank=rerank)
+        try:
+            core.note_recalled([hit["id"] for hit in page.get("memories", [])])
+        except Exception:  # noqa: BLE001 只读库或写锁超时时召回照常返回
+            pass
+        return page
 
     def list_terms(self, profile: str, project: str = "") -> list[dict[str, Any]]:
         """term_lookup 的 list 和网关路由只用名称与别名，不带释义。"""
@@ -531,7 +536,7 @@ class CorePlane:
 class CoreTidyService:
     """核心模式下的整理线程：扫描各库 core.db，按库设置定时运行。"""
 
-    def __init__(self) -> None:
+    def __init__(self, llm: Any = None) -> None:
         from linkeemem.core import Core
         from linkeemem.core.jobs import Worker
         from linkeemem.paths import memory_root
@@ -540,7 +545,14 @@ class CoreTidyService:
             root = memory_root() / "storage"
             return [(path.parent.name, Core(path)) for path in root.glob("*/core.db")]
 
-        self._worker = Worker(libraries, CorePlane.options)
+        def after(profile: str, core: Any) -> None:
+            if llm is None:
+                return
+            from linkeemem.event_cards import run_core
+
+            run_core(core, llm)
+
+        self._worker = Worker(libraries, CorePlane.options, after=after)
 
     def start(self) -> None:
         self._worker.start()

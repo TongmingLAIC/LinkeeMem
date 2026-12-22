@@ -14,7 +14,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。
 - 查询约定用 `memory_recall`，传 `query`。默认 `include=["memory","segments","evidence"]`，`records` 也可指原文片段。`budget` 默认 4000 字，可设为 1 至 50000。默认 `rerank=true`、`expand=0`。要串联多条线索时设 `expand=1`，在当前可见范围内补查一次。看到 `conflict` 时列出不同说法，请用户确认。
 - 只核对原文用 `records_search`。可用 `source_type` 限定来源，用 `between` 指定起止 ISO 时间或毫秒时间戳。
-- 按单号查经过用 `event_read`，传 `key`、`id` 或 `between` 三选一。`records_search` 与 `memory_recall` 可在 `include` 里加 `events`，一起取回相关事件。成员超过一页时把 `cursor` 传给下一次 `event_read`。
+- 按单号查经过用 `event_read`，传 `key`、`id` 或 `between` 三选一。`records_search` 与 `memory_recall` 可在 `include` 里加 `events`，一起取回相关事件。成员超过一页时把 `cursor` 传给下一次 `event_read`。需要事件卡时传 `card=true`；事件带 `needsModel` 时，用当前模型按 `prompt` 只输出 JSON 作为事件卡建议。
 - 看不懂项目缩写、别名或专有名词时用 `term_lookup`，传 `text` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。查到的标准词可用于 `memory_recall`。
 - 用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话。`evolution_ingest` 在预览中只保存原话。把同人、同层、同项目的有效片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。跟踪同一属性时复用稳定的 `subject`。
 - 已知 id 时用 `memory_get` 查记忆或原文，需要归档时用 `memory_forget`。用 `session_checkpoint` 保存本人进度和下一步，传 `session_key` 和 `note`。在同一项目用相同会话号续接。

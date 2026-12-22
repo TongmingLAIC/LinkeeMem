@@ -118,8 +118,9 @@ def _insert_memory(db: sqlite3.Connection, row: dict, now: str) -> None:
            (id, text, kind, public_kind, subject, scope, session_id, person, layer, project, occurred_at,
             valid_from, valid_to, recorded_at, superseded_at, status, supersedes, superseded_by,
             confidence, source_tier, origin, conflict_group, terms, metadata, updated_at, content_key,
-            archived_at, archived_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')""",
+            archived_at, archived_by, recall_count, last_recalled_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '',
+            ?, ?)""",
         (legacy_id, text, core_kind, public_kind, str(meta.get("subject") or ""),
          row.get("scope") if row.get("scope") in ("global", "profile", "session") else "profile",
          str(row.get("session_id") or ""), str(row.get("person") or ""), layer, project, occurred_at,
@@ -128,7 +129,9 @@ def _insert_memory(db: sqlite3.Connection, row: dict, now: str) -> None:
          float(row.get("confidence") or 1.0) if isinstance(row.get("confidence"), (int, float)) else 1.0,
          "direct", str(row.get("origin") or "agent"), str(meta.get("conflictGroup") or ""),
          index_terms(text, ()), json.dumps(meta, ensure_ascii=False, separators=(",", ":")), now,
-         str(row.get("content_key") or "") or content_key(text), archived_at),
+         str(row.get("content_key") or "") or content_key(text), archived_at,
+         int(row.get("recall_count") or 0) if isinstance(row.get("recall_count"), (int, float)) else 0,
+         _iso(row.get("last_recalled_at"))),
     )
 
 

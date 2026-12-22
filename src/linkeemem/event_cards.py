@@ -192,6 +192,40 @@ def run(llm) -> list[dict]:
     return outcomes
 
 
+def run_core(core, llm, limit: int = 5) -> list[dict]:
+    """核心模式的事件卡：模型在事务外按成员原文生成，校验通过后存为 episode 记忆。"""
+    if not getattr(llm, "configured", False):
+        return []
+    from .core import events as core_events
+    from .evolution.pipeline import extract_json
+    from .evolution.llm import LlmError
+
+    outcomes = []
+    for target in core.event_card_targets(limit=limit):
+        members = target["members"]
+        if len(members) < 2 or len({(m["person"], m["layer"], m["project"]) for m in members}) != 1:
+            continue
+        prompt, schema = core_events.card_prompt(members)
+        try:
+            complete = getattr(llm, "complete_schema", None)
+            output = complete(prompt, schema, max_tokens=3000) if complete else llm.complete(prompt, max_tokens=3000)
+            cards = extract_json(output).get("cards")
+        except (LlmError, ValueError):
+            outcomes.append({"id": target["id"], "status": "rejected"})
+            continue
+        card = next((c for c in cards if isinstance(c, dict) and c.get("event") == "e1"), None) if isinstance(cards, list) else None
+        refs_map = {f"r{i}": m for i, m in enumerate(members, 1)}
+        checked = check_card(card, {ref: {"text": m["text"], "occurred_at": m["at"]} for ref, m in refs_map.items()})
+        if not checked.ok:
+            outcomes.append({"id": target["id"], "status": "rejected"})
+            continue
+        refs = [refs_map[ref]["id"] for ref in checked.draft["evidence"]]
+        saved = core.save_event_card(target["id"], checked.draft, refs,
+                                     member_ids=[m["id"] for m in members])
+        outcomes.append({"id": target["id"], "status": "done" if saved else "pending"})
+    return outcomes
+
+
 def setup_card_index(conn):
     """保留记录原来的词项；成员改变或事件重建时，在同一事务还原 FTS。"""
     conn.execute("""CREATE TABLE IF NOT EXISTS event_card_terms (

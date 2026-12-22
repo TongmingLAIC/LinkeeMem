@@ -653,7 +653,7 @@ def _core_tool(tool: dict[str, Any]) -> dict[str, Any]:
             "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50,
                       "description": "一页最多列出的成员数。"},
             "cursor": {"type": "string", "description": "上一页返回的游标。"},
-            "card": {"type": "boolean", "description": "事件卡在后续阶段提供，传入时只返回成员原文和说明。"},
+            "card": {"type": "boolean", "description": "设为 true 时附带已生成的事件卡；还没有卡的事件会返回 needsModel，请用当前模型按 prompt 只输出 JSON 作为事件卡建议。"},
         })
     if name == "memory_brief":
         props["kinds"]["description"] = "默认 preference 和 decision。也可选 workflow、experience、skill、fact。"
@@ -835,7 +835,7 @@ class Server:
         self.gateway = Gateway(Config()) if self.core_mode else Gateway.load()
         if self.core_mode:
             from .memory_port import CoreTidyService
-            self.tidy = CoreTidyService()
+            self.tidy = CoreTidyService(getattr(evolution, "llm", None))
         else:
             from .tidy import TidyService
             self.tidy = TidyService(memory, evolution.store, evolution.settings, evolution.llm)
@@ -1332,7 +1332,15 @@ class Server:
             from .engine.capabilities.hooks.audit import audit_private
             audit_private(profile, auth.person, "event_read", _event_members(page["events"]))
         if args.get("card") is True:
-            note = "；".join(filter(None, [note, "事件卡在后续阶段提供，本次只返回成员原文"]))
+            from .core import events as core_events
+
+            for event in page.get("events", []):
+                if not event.get("card") and event.get("members"):
+                    request = core_events.card_request(event["members"])
+                    if request:
+                        event.update(request)
+                        page.update(request)
+                        break
         return {**page, **({"note": note} if note else {})}
 
     def _core_term_lookup(self, args: dict[str, Any]) -> dict[str, Any]:

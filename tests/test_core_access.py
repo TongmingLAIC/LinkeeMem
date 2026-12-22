@@ -71,7 +71,9 @@ class CoreAccessTests(unittest.TestCase):
         def data(method: str, route: str, payload: dict | None = None, token: str = ADMIN_TOKEN) -> dict:
             return json.loads(request(method, route, payload, token).body)
 
-        request("GET", "/admin/memories", status=404)
+        self.assertEqual(data("GET", "/admin/status")["memoryMode"], "core")
+        self.assertEqual(data("GET", "/admin/overview?workspace=alpha")["memories"]["total"], 0)
+        self.assertEqual(data("GET", "/admin/memories?workspace=alpha")["items"], [])
         first = self.call(self.owner, "memory_save", content="报销上限为 500 元", subject="报销上限",
                           occurredAt="2026-12-16T08:00:00+08:00")
         second = self.call(self.owner, "memory_save", content="报销上限为 800 元", subject="报销上限",
@@ -109,6 +111,12 @@ class CoreAccessTests(unittest.TestCase):
         self.assertEqual(departed["person"], "zhangsan")
         export = request("GET", "/admin/departures/export?workspace=alpha&person=zhangsan")
         self.assertIn(b"zhangsan", export.body)
+        listed = data("GET", "/admin/memories?workspace=alpha&state=all")["items"]
+        self.assertTrue(any(item["id"] == first["id"] for item in listed))
+        detail = data("GET", "/admin/memory?workspace=alpha&id=" + first["id"])
+        self.assertEqual(detail["content"], "报销上限为 500 元")
+        overview = data("GET", "/admin/overview?workspace=alpha")
+        self.assertGreaterEqual(overview["memories"]["total"], 2)
         moved = data("POST", "/admin/departures/transfer", {"workspace": "alpha", "person": "zhangsan", "to": "lisi"})
         self.assertGreaterEqual(moved["transferred"], 1)
 
@@ -182,7 +190,7 @@ class CoreAccessTests(unittest.TestCase):
         self.assertIn("subject", save["inputSchema"]["properties"])
         self.assertNotIn("subject", TOOLS["memory_save"]["inputSchema"]["properties"])
         self.assertIn("evidence", TOOLS["memory_save"]["inputSchema"]["properties"])
-        self.assertEqual(self.transport.handle("GET", "/admin/memories", {}, b"").status, 404)
+        self.assertEqual(self.transport.handle("GET", "/admin/memories", {}, b"").status, 401)
         self.assertFalse(self.db.exists())
 
     def test_team_owner_and_admin_audit_for_single_and_batch_writes(self) -> None:
@@ -222,7 +230,7 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(self.transport.handle("GET", "/health", {}, b"").body)
 
         self.assertEqual(health()["memory_mode"], "core")
-        self.assertEqual(health()["core_version"], 6)
+        self.assertEqual(health()["core_version"], 7)
         self.assertFalse(self.db.exists())
         mid = self.call(self.owner, "memory_save", content="可读取")["id"]
         with self.assertRaisesRegex(ValueError, "core.db"):
@@ -420,8 +428,8 @@ class CoreAccessTests(unittest.TestCase):
             return json.loads(result.body)
 
         headers = {"Authorization": "Bearer " + ADMIN_TOKEN}
-        # 核心模式只开放术语的管理接口；成员令牌不能改术语。
-        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 404)
+        # 核心模式的管理接口读 core.db；成员令牌不能改术语。
+        self.assertEqual(self.transport.handle("GET", "/admin/memories", headers, b"").status, 200)
         request("GET", "/admin/terms", token=self.owner, status=401)
         word = {"term": "仓库管理系统", "aliases": ["WMS", "仓管平台"], "english": "warehouse-management"}
         page = request("POST", "/admin/terms", {"workspace": "alpha", **word})

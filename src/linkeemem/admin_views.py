@@ -51,17 +51,22 @@ def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | 
         from linkeemem.request_trace import query as request_query
 
         return request_query(workspace, query)
+    from linkeemem import admin_core
+
+    core = admin_core.is_core(workspace)
     if route == "/admin/overview":
-        return overview(server, workspace, team_mode)
+        return overview(server, workspace, team_mode, core=core)
     if route == "/admin/devices":
         return devices(workspace, _text(query, "device_type"))
     if route == "/admin/shortcuts":
         return shortcuts(server, workspace, team_mode)
     if route == "/admin/kb":
-        return kb(workspace)
+        return admin_core.kb(workspace) if core else kb(workspace)
     if route == "/admin/db":
-        return db(workspace)
+        return admin_core.db(workspace) if core else db(workspace)
     if route == "/admin/graph":
+        if core:
+            return admin_core.graph(workspace, _text(query, "q"), _text(query, "entity"), _flag(query, "full"))
         return graph(workspace, _text(query, "q"), _text(query, "entity"), _flag(query, "full"))
     if route == "/admin/skills":
         return skills(workspace)
@@ -91,12 +96,17 @@ def devices(workspace: str, device_type: str = "") -> dict[str, Any]:
     return {"workspace": workspace, "items": items}
 
 
-def overview(server: Any, workspace: str, team_mode: bool) -> dict[str, Any]:
+def overview(server: Any, workspace: str, team_mode: bool, *, core: bool = False) -> dict[str, Any]:
     """一个库的全貌：记忆按类型、层、成员、时间的分布，加上其他几个维度的数量。"""
+    from linkeemem import admin_core
+
     stats = memory_stats(workspace)
-    library_kb = kb(workspace)
-    library_db = db(workspace)
-    library_graph = graph(workspace, "", "")
+    if core:
+        library_kb, library_db, library_graph = admin_core.kb(workspace), admin_core.db(workspace), admin_core.graph(workspace)
+    else:
+        library_kb = kb(workspace)
+        library_db = db(workspace)
+        library_graph = graph(workspace, "", "")
     library_devices = devices(workspace)["items"]
     return {
         "workspace": workspace,
@@ -130,6 +140,10 @@ def memory_stats(workspace: str) -> dict[str, Any]:
         "vectors": {"built": 0, "total": 0},
         "experiences": {"pending": 0, "approved": 0, "rejected": 0},
     }
+    from linkeemem import admin_core
+
+    if admin_core.is_core(workspace):
+        return admin_core.memory_stats(workspace)
     created: list[float] = []
     database = memory_database(workspace)
     if database.exists():
