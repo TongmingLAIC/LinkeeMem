@@ -27,6 +27,8 @@ _FIELDS = {
     "note": ((), ("title", "text"), ("title", "text")),
     "conversation": (("role", "content"), (), ("content",)),
     "trajectory": (("role", "content"), (), ("content",)),
+    "doc": (("text",), (), ("text",)),
+    "db_row": (("text",), (), ("text",)),
 }
 _DEFAULT_DAYS = {"conversation": 90, "trajectory": 30, "system": 180}
 
@@ -122,8 +124,8 @@ def _segment(raw: Any, index: int, now: datetime, retention: dict, words: tuple)
     kind, data = record["source_type"], record["data"]
     at = datetime.fromtimestamp(record["occurred_at"], timezone.utc).isoformat()
     policy = kind if kind in {"conversation", "trajectory"} else "system"
-    days = retention.get(f"retention.{policy}_days")
-    if type(days) is not int or days < 0:
+    days = None if kind in {"doc", "db_row"} else retention.get(f"retention.{policy}_days")
+    if kind not in {"doc", "db_row"} and (type(days) is not int or days < 0):
         days = _DEFAULT_DAYS[policy]
 
     external = record["external_id"] or ""
@@ -133,6 +135,14 @@ def _segment(raw: Any, index: int, now: datetime, retention: dict, words: tuple)
         data["_redacted"] = data.get("_redacted", 0) + n
 
     locator = {"index": index}
+    if kind == "doc":
+        locator["source"] = _field(data, "source") or _field(data, "title")
+        if type(data.get("ordinal")) is int:
+            locator["chunk"] = data["ordinal"]
+    elif kind == "db_row":
+        locator["table"] = _field(data, "table")
+        if data.get("row") is not None:
+            locator["row"] = data["row"]
     if kind in {"conversation", "trajectory"}:
         locator["role"] = _field(data, "role")
         if speaker := _field(data, "speaker"):

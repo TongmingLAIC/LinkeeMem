@@ -112,6 +112,42 @@ class CoreAccessTests(unittest.TestCase):
         moved = data("POST", "/admin/departures/transfer", {"workspace": "alpha", "person": "zhangsan", "to": "lisi"})
         self.assertGreaterEqual(moved["transferred"], 1)
 
+    def test_core_docs_db_graph_tools_and_retired_tools(self) -> None:
+        added = self.call(self.owner, "kb_add_text", text="报销需要在每月五号前提交。", source="报销制度.md")
+        self.assertEqual(added["source"], "报销制度.md")
+        self.assertEqual(added["chunks_added"], 1)
+        found = self.call(self.owner, "kb_search", query="报销 五号")
+        self.assertGreaterEqual(found["count"], 1)
+        self.assertEqual(found["results"][0]["source"], "报销制度.md")
+        self.assertEqual(self.call(self.owner, "kb_list_documents")["items"][0]["source"], "报销制度.md")
+        self.assertEqual(self.call(self.owner, "kb_count")["chunks"], 1)
+        # 别人的私密文档看不到。
+        self.call(self.owner, "kb_add_text", text="私密内容", visibility="private")
+        self.assertEqual(self.call(self.other, "kb_count")["chunks"], 1)
+        self.assertEqual(self.call(self.owner, "kb_count")["chunks"], 2)
+        imported = self.call(self.owner, "db_import_records", table="tbl_报销",
+                             records=[{"姓名": "张三", "金额": 500}])
+        self.assertEqual(imported["imported"], 1)
+        self.assertIn("tbl_报销", self.call(self.owner, "db_list_tables")["tables"])
+        self.assertEqual(self.call(self.owner, "db_describe_table", table="tbl_报销")["row_count"], 1)
+        queried = self.call(self.owner, "db_query_sql", sql="SELECT 姓名, 金额 FROM tbl_报销")
+        self.assertEqual(queried["columns"], ["姓名", "金额"])
+        self.assertEqual(queried["rows"], [["张三", "500"]])
+        self.denied(self.owner, "db_query_sql", sql="DELETE FROM tbl_报销")
+
+        upserted = self.call(self.owner, "graph_upsert_triples",
+                             triples=[{"subject": "周报", "relation": "使用", "object": "Word"}])
+        self.assertEqual(upserted["upserted"], 1)
+        self.assertEqual(self.call(self.owner, "graph_schema")["relations"], ["使用"])
+        self.assertEqual(self.call(self.owner, "graph_search_entities", query="周")["entities"][0]["name"], "周报")
+        self.assertEqual(self.call(self.owner, "graph_neighbors", entity="周报")["count"], 1)
+        self.assertEqual(self.call(self.owner, "graph_traverse", start="周报")["paths"][0]["nodes"], ["周报", "Word"])
+        # 团队资料同队成员都能读；其他项目看不到。
+        self.assertEqual(self.call(self.other, "graph_schema")["relations"], ["使用"])
+
+        retired = self.call(self.owner, "workspace_inspect", path=".")
+        self.assertIn("note", retired)
+
     def call(self, token: str, name: str, **args) -> dict:
         return mcp_call(self.transport, token, self.session(token), name, args)
 
@@ -130,7 +166,11 @@ class CoreAccessTests(unittest.TestCase):
                           "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                           "memory_import_conversation", "records_ingest", "evolution_ingest",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",
-                          "event_read", "term_lookup"})
+                          "event_read", "term_lookup",
+                          "kb_add_text", "kb_search", "kb_list_documents", "kb_count",
+                          "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
+                          "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse",
+                          "graph_upsert_triples"})
         for term in ("summary", "evolution_continue"):
             self.assertNotIn(term, json.dumps(tools))
         recall = next(t for t in tools if t["name"] == "memory_recall")

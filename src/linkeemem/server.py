@@ -632,7 +632,7 @@ def _core_tool(tool: dict[str, Any]) -> dict[str, Any]:
     """两种展示档位都只公布核心当前支持的参数，保留旧服务的工具定义。"""
     public = deepcopy(tool)
     name = public["name"]
-    public["description"] = _CORE_DESCRIPTIONS[name]
+    public["description"] = _CORE_DESCRIPTIONS.get(name, public["description"])
     props = public["inputSchema"]["properties"]
     if name in {"memory_recall", "records_search"}:
         props["budget"] = {"type": "integer", "minimum": 1, "maximum": 50000, "default": 4000,
@@ -931,6 +931,8 @@ class Server:
         auth = current_auth.get()
         profile = auth.workspace if auth is not None else self.profile
         with request(name, profile, caller, person=auth.person if auth else "") as trace:
+            if isinstance(self.plane, CorePlane) and name in self.plane.retired:
+                return {"note": self.plane.retired[name]}
             if isinstance(self.plane, CorePlane) and name not in self.plane.tools:
                 raise ValueError("LINKEE_CORE=core 暂不支持此工具。请用 memory_get 按 id 读取，或在旧库使用 legacy 模式")
             if auth is None and isinstance(arguments, dict):
@@ -1253,6 +1255,8 @@ class Server:
 
     @timed("evolution.queue_material")
     def _queue_material(self, name: str, arguments: dict[str, Any], result: Any = None) -> None:
+        if self.core_mode:
+            return
         text = _material_text(name, arguments)
         if not text or _write_failed(result):
             return

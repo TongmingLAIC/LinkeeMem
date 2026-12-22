@@ -1,0 +1,492 @@
+"""资料接入：文档和表格落到核心。文档切块写片段，表格留在 SQLite 表里且每行同时是一条片段。"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+CHUNK = 512
+OVERLAP = 64
+MAX_CHUNKS = 500
+_ROW_LIMIT = 500
+_TABLE = re.compile(r"[^\W\d]\w{0,62}")
+_RESERVED = frozenset({
+    "schema_meta", "memories", "sources", "segments", "evidence", "events", "event_keys", "event_segments",
+    "entities", "mentions", "memory_vec", "segment_vec", "segment_anchors", "memories_fts", "segments_fts",
+    "tidy_proposals", "tidy_notices", "tidy_dismissed_pairs", "topic_confirmations", "departure_log",
+    "withdrawn_sources", "jobs", "settings", "memory_revisions",
+})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def chunk_text(text: str, size: int = CHUNK, overlap: int = OVERLAP) -> list[str]:
+    """按段落和句末标点切块；单段过长时按固定窗口带重叠切分。"""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return []
+    pieces: list[str] = []
+    for paragraph in re.split(r"\n{2,}", text):
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        if len(paragraph) <= size:
+            pieces.append(paragraph)
+            continue
+        for line in re.split(r"(?<=[。！？.!?;；])\s*", paragraph):
+            line = line.strip()
+            while len(line) > size:
+                pieces.append(line[:size])
+                line = line[max(1, size - overlap):].strip()
+            if line:
+                pieces.append(line)
+    chunks: list[str] = []
+    current = ""
+    for piece in pieces:
+        if current and len(current) + 1 + len(piece) > size:
+            chunks.append(current)
+            current = piece
+        else:
+            current = f"{current}\n{piece}".strip() if current else piece
+    if current:
+        chunks.append(current)
+    return chunks[:MAX_CHUNKS]
+
+
+def _source_name(source: str, text: str) -> str:
+    name = (source or "").strip()
+    if not name:
+        import hashlib
+        name = f"note-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}.md"
+    if Path(name).name != name:
+        raise ValueError("source 只能是文件名，不能是路径")
+    if Path(name).suffix.lower() not in {".md", ".markdown", ".txt"}:
+        name += ".md"
+    return name
+
+
+def add_text(core, text: str, source: str = "", *, person: str, layer: str = "team", project: str = "",
+             provider: Any = None) -> dict[str, Any]:
+    content = (text or "").strip() if isinstance(text, str) else ""
+    if not content:
+        raise ValueError("请提供 text 文本")
+    name = _source_name(source, content)
+    chunks = chunk_text(content)
+    stamp = _now()
+    rows = [{"type": "doc", "timestamp": stamp,
+             "data": {"title": name, "source": name, "ordinal": i, "text": chunk}}
+            for i, chunk in enumerate(chunks)]
+    result = core.ingest(rows, person=person, layer=layer, project=project, retention={}, provider=provider)
+    return {"source": name, "chunks_added": result["written"], "persisted": True, "ids": result["ids"]}
+
+
+def add_file(core, path: str, *, person: str, layer: str = "team", project: str = "",
+             provider: Any = None) -> dict[str, Any]:
+    file = Path(path)
+    if not file.is_file():
+        raise ValueError("找不到要导入的文件，请确认路径")
+    suffix = file.suffix.lower()
+    if suffix in {".md", ".markdown", ".txt", ".csv", ".json", ".log"}:
+        text = file.read_text(encoding="utf-8", errors="replace")
+    elif suffix == ".pdf":
+        from pypdf import PdfReader
+        text = "\n\n".join(page.extract_text() or "" for page in PdfReader(str(file)).pages)
+    elif suffix == ".docx":
+        from docx import Document
+        text = "\n\n".join(paragraph.text for paragraph in Document(str(file)).paragraphs)
+    elif suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+        workbook = load_workbook(str(file), read_only=True, data_only=True)
+        parts = []
+        for sheet in workbook.worksheets:
+            for row in sheet.iter_rows(values_only=True):
+                cells = [str(cell) for cell in row if cell is not None]
+                if cells:
+                    parts.append(" | ".join(cells))
+        text = "\n".join(parts)
+    else:
+        raise ValueError("不支持的文件类型，请使用文本、Markdown、PDF、Word 或 Excel 文件")
+    if not text.strip():
+        raise ValueError("文件没有可导入的文字")
+    return add_text(core, text, file.name, person=person, layer=layer, project=project, provider=provider)
+
+
+def search(core, query: str, filters: dict, *, top_k: int = 5, provider: Any = None) -> dict[str, Any]:
+    scope = dict(filters)
+    scope["source_type"] = ["doc"]
+    scope["include"] = ["segments"]
+    page = core.recall(query, scope, 50000, top_k=top_k, provider=provider)
+    results = []
+    for hit in page["segments"]:
+        try:
+            locator = json.loads(hit.get("locator") or "{}")
+        except ValueError:
+            locator = {}
+        source = locator.get("source") or locator.get("title") or ""
+        results.append({
+            "id": hit["id"], "text": hit["content"], "source": source,
+            "chunk": locator.get("chunk"), "score": hit.get("score", 0.0),
+            "metadata": {"source": source, "sourceType": hit.get("sourceType") or "doc",
+                         "person": hit.get("person") or "", "layer": hit.get("layer") or "",
+                         "project": hit.get("project") or ""},
+        })
+    return {"query": query, "top_k": top_k, "results": results, "count": len(results),
+            "total_count": None, "truncated": page.get("hasMore", False), "next_cursor": None}
+
+
+def list_documents(core, filters: dict) -> dict[str, Any]:
+    from .visibility import where
+    condition, bind = where({**filters, "kinds": ["doc"]}, segment=True)
+    with core._store.read() as db:
+        if db is None:
+            return {"count": 0, "items": []}
+        rows = db.execute(
+            f"""SELECT coalesce(json_extract(s.meta,'$.data.source'), json_extract(s.meta,'$.data.title'), '') AS source,
+                       count(*) AS chunks, max(s.created_at) AS updated_at
+                FROM segments s JOIN sources src ON src.id=s.source_id
+                WHERE {condition} AND s.kind='doc'
+                GROUP BY source ORDER BY source""", bind).fetchall()
+    items = [{"source": row["source"], "chunks": row["chunks"], "updated_at": row["updated_at"]} for row in rows]
+    return {"count": len(items), "items": items}
+
+
+def count_documents(core, filters: dict) -> dict[str, Any]:
+    from .visibility import where
+    condition, bind = where({**filters, "kinds": ["doc"]}, segment=True)
+    with core._store.read() as db:
+        if db is None:
+            return {"chunks": 0}
+        total = db.execute(
+            f"SELECT count(*) FROM segments s JOIN sources src ON src.id=s.source_id "
+            f"WHERE {condition} AND s.kind='doc'", bind).fetchone()[0]
+    return {"chunks": total}
+
+
+def delete_document(core, source: str, filters: dict) -> dict[str, Any]:
+    from .lifecycle import archive_segment, settle_withdrawals
+    from .visibility import where
+    condition, bind = where({**filters, "kinds": ["doc"]}, segment=True)
+    with core.write() as db:
+        ids = [r[0] for r in db.execute(
+            f"""SELECT s.id FROM segments s JOIN sources src ON src.id=s.source_id
+                WHERE {condition} AND s.kind='doc'
+                  AND coalesce(json_extract(s.meta,'$.data.source'), json_extract(s.meta,'$.data.title'), '')=?""",
+            [*bind, source])]
+        now = time.time()
+        for sid in ids:
+            archive_segment(db, sid, "source_withdrawn", now)
+        settle_withdrawals(db, now)
+    return {"deleted": len(ids), "source": source}
+
+
+def check_table(name: str) -> str:
+    if not isinstance(name, str) or not _TABLE.fullmatch(name):
+        raise ValueError("表名只能由字母、数字、下划线和汉字组成，且不能以数字开头")
+    if name.lower().startswith("sqlite_") or name.lower() in _RESERVED:
+        raise ValueError("这个表名留给系统使用，请换一个表名")
+    return name
+
+
+def _cell(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _column(key: str, used: set[str]) -> str:
+    """保留原始列名（引号内可用中文），不能安全作列名时替换成 ASCII 名称。"""
+    raw = str(key).strip()
+    if raw and len(raw) <= 64 and not re.search(r'["\x00-\x1f]', raw):
+        name = raw
+    else:
+        name = re.sub(r"[^A-Za-z0-9_]", "_", raw).strip("_") or "col"
+        if name[0].isdigit():
+            name = "c_" + name
+    if name.lower() in used or name.lower() == "_rowid":
+        base, n = name, 1
+        while f"{base}_{n}".lower() in used:
+            n += 1
+        name = f"{base}_{n}"
+    used.add(name.lower())
+    return name
+
+
+def import_records(core, table: str, records: Any, *, person: str, layer: str = "team", project: str = "",
+                   provider: Any = None, if_exists: str = "append") -> dict[str, Any]:
+    table = check_table(table)
+    if not isinstance(records, list) or not records or any(not isinstance(r, dict) for r in records):
+        raise ValueError("records 需要非空的 JSON 对象数组")
+    if len(records) > 500:
+        raise ValueError("单次最多导入 500 行，请分批导入")
+    if if_exists not in ("append", "replace", "fail"):
+        raise ValueError("if_exists 只支持 append、replace 或 fail")
+    keys: list[str] = []
+    for record in records:
+        for key in record:
+            if key not in keys:
+                keys.append(str(key))
+    used: set[str] = set()
+    columns = {key: _column(key, used) for key in keys}
+    with core.write() as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        if exists and if_exists == "fail":
+            raise ValueError("表已存在，请换一个表名或使用 append/replace")
+        if exists and if_exists == "replace":
+            db.execute(f'DROP TABLE "{table}"')
+            exists = None
+        if not exists:
+            defs = ", ".join(f'"{col}" TEXT' for col in columns.values())
+            db.execute(f'CREATE TABLE "{table}" (_rowid INTEGER PRIMARY KEY AUTOINCREMENT, {defs})')
+        else:
+            have = {r[1] for r in db.execute(f'PRAGMA table_info("{table}")')}
+            for col in columns.values():
+                if col not in have:
+                    db.execute(f'ALTER TABLE "{table}" ADD COLUMN "{col}" TEXT')
+        col_sql = ", ".join(f'"{col}"' for col in columns.values())
+        marks = ", ".join("?" for _ in columns)
+        rows = []
+        for record in records:
+            row = [_cell(record.get(key)) for key in keys]
+            cursor = db.execute(f'INSERT INTO "{table}" ({col_sql}) VALUES ({marks})', row)
+            rows.append((cursor.lastrowid, row))
+    stamp = _now()
+    segments = []
+    for rowid, row in rows:
+        text = "; ".join(f"{key}={'' if value is None else value}" for key, value in zip(keys, row))
+        segments.append({"type": "db_row", "timestamp": stamp,
+                         "data": {"table": table, "row": rowid, "text": text}})
+    result = core.ingest(segments, person=person, layer=layer, project=project, retention={}, provider=provider)
+    return {"table": table, "imported": len(rows), "columns": list(columns.values()), "ids": result["ids"]}
+
+
+def list_tables(core) -> dict[str, Any]:
+    with core._store.read() as db:
+        if db is None:
+            return {"tables": []}
+        names = [r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+    return {"tables": [n for n in names if not n.startswith(("sqlite_", "_", "memories_fts", "segments_fts"))
+                       and n.lower() not in _RESERVED]}
+
+
+def describe_table(core, table: str) -> dict[str, Any]:
+    table = check_table(table)
+    with core._store.read() as db:
+        if db is None or not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            raise ValueError("表不存在，请先用 db_list_tables 查看可用表名")
+        info = db.execute(f'PRAGMA table_info("{table}")').fetchall()
+        count = db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+    columns = [{"name": row["name"], "type": row["type"], "primary_key": bool(row["pk"])} for row in info]
+    return {"table": table, "columns": columns, "row_count": count}
+
+
+def query_sql(core, sql: str) -> dict[str, Any]:
+    if not isinstance(sql, str) or not sql.strip():
+        raise ValueError("请提供 sql")
+    statement = sql.strip().rstrip(";").strip()
+    if ";" in statement:
+        raise ValueError("一次只能执行一条 SELECT 语句")
+    if not re.match(r"(?is)^(select|with)\b", statement):
+        raise ValueError("只支持只读 SELECT 查询")
+    path = core._store.path
+    if not path.exists():
+        return {"columns": [], "rows": [], "truncated": False, "row_count": 0, "returned_count": 0}
+    from contextlib import closing
+    started = time.monotonic()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        try:
+            cursor = db.execute(statement)
+        except sqlite3.Error as exc:
+            raise ValueError(f"SQL 无法执行：{exc}") from None
+        rows = cursor.fetchmany(_ROW_LIMIT + 1)
+    truncated = len(rows) > _ROW_LIMIT
+    rows = rows[:_ROW_LIMIT]
+    columns = [d[0] for d in cursor.description or ()]
+    elapsed = round((time.monotonic() - started) * 1000, 2)
+    return {"columns": columns, "rows": [list(row) for row in rows], "truncated": truncated,
+            "elapsed_ms": elapsed, "row_count": len(rows), "returned_count": len(rows),
+            "total_count": None, "next_cursor": None}
+
+
+def upsert_triples(core, triples: Any, *, person: str, layer: str = "team", project: str = "",
+                   provider: Any = None) -> dict[str, Any]:
+    from .model import MemoryDraft
+    if not isinstance(triples, list) or not triples:
+        raise ValueError("triples 需要非空数组")
+    drafts, skipped = [], []
+    for index, triple in enumerate(triples):
+        if not isinstance(triple, dict):
+            skipped.append({"index": index, "reason": "三元组需要对象"})
+            continue
+        subject = str(triple.get("subject") or "").strip()
+        relation = str(triple.get("relation") or "").strip()
+        obj = str(triple.get("object") or "").strip()
+        if not subject or not relation or not obj:
+            skipped.append({"index": index, "reason": "缺少 subject、relation 或 object"})
+            continue
+        confidence = triple.get("confidence", 1.0)
+        if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+            confidence = 1.0
+        metadata = {"relation": relation, "object": obj, "subject_type": str(triple.get("subject_type") or "entity"),
+                    "object_type": str(triple.get("object_type") or "entity"), "confidence": confidence}
+        if triple.get("source"):
+            metadata["source"] = str(triple["source"])
+        text = f"{subject} {relation} {obj}"
+        try:
+            draft = MemoryDraft(text=text, kind="fact", subject=subject, person=person, layer=layer,
+                                project=project, metadata=metadata)
+            draft.validate()
+        except ValueError as exc:
+            skipped.append({"index": index, "reason": str(exc)})
+            continue
+        drafts.append(draft)
+    if not drafts:
+        return {"upserted": 0, "ids": [], "skipped": skipped}
+    results = core.remember_many_detailed(drafts, provider=provider)
+    ids = [row[0] for row in results]
+    return {"upserted": len(ids), "ids": ids, "deduplicated": sum(1 for row in results if row[1]), "skipped": skipped}
+
+
+def _graph_memories(core, filters: dict) -> list[dict]:
+    from .visibility import where
+    condition, bind = where({**filters, "kinds": ["fact"]})
+    with core._store.read() as db:
+        if db is None:
+            return []
+        rows = db.execute(
+            f"""SELECT m.id, m.subject, m.text, m.confidence, m.metadata, m.recorded_at, m.occurred_at
+                FROM memories m WHERE {condition}
+                  AND json_extract(m.metadata,'$.relation') IS NOT NULL
+                ORDER BY m.recorded_at DESC""", bind).fetchall()
+    return [{"id": r["id"], "subject": r["subject"] or "", "relation": json.loads(r["metadata"])["relation"],
+             "object": json.loads(r["metadata"]).get("object", ""), "confidence": r["confidence"],
+             "text": r["text"], "metadata": json.loads(r["metadata"])} for r in rows]
+
+
+def graph_schema(core, filters: dict) -> dict[str, Any]:
+    from .visibility import where
+    condition, bind = where({**filters, "kinds": ["fact"]})
+    with core._store.read() as db:
+        if db is None:
+            return {"node_types": [], "relations": []}
+        node_types = [r[0] for r in db.execute(
+            f"""SELECT DISTINCT json_extract(m.metadata,'$.subject_type') FROM memories m
+                WHERE {condition} AND json_extract(m.metadata,'$.relation') IS NOT NULL
+                AND json_extract(m.metadata,'$.subject_type') IS NOT NULL ORDER BY 1""", bind)]
+        relations = [r[0] for r in db.execute(
+            f"""SELECT DISTINCT json_extract(m.metadata,'$.relation') FROM memories m
+                WHERE {condition} AND json_extract(m.metadata,'$.relation') IS NOT NULL ORDER BY 1""", bind)]
+    return {"node_types": node_types, "relations": relations}
+
+
+def graph_search_entities(core, query: str, filters: dict, *, top_k: int = 5) -> dict[str, Any]:
+    limit = max(1, min(20, int(top_k or 5)))
+    q = (query or "").strip()
+    if not q:
+        raise ValueError("请提供 query")
+    from .visibility import where
+    condition, bind = where(filters)
+    condition, bind = f"({condition})", bind
+    with core._store.read() as db:
+        if db is None:
+            return {"query": q, "count": 0, "entities": []}
+        rows = db.execute(
+            f"""SELECT id, name, kind, aliases, project FROM entities
+                WHERE (name LIKE ? OR aliases LIKE ?) ORDER BY name LIMIT ?""",
+            [f"%{q}%", f"%{q}%", limit]).fetchall()
+        # 关系记忆里出现的名称即使还没进实体表也能查到。
+        names = {row["name"] for row in rows}
+        relation_names = db.execute(
+            f"""SELECT DISTINCT m.subject FROM memories m
+                WHERE {condition} AND json_extract(m.metadata,'$.relation') IS NOT NULL
+                  AND m.subject LIKE ? LIMIT ?""", [*bind, f"%{q}%", limit]).fetchall()
+    entities = [{"id": row["id"], "name": row["name"], "kind": row["kind"],
+                 "aliases": json.loads(row["aliases"] or "[]"), "project": row["project"]} for row in rows]
+    for (name,) in relation_names:
+        if name and name not in names:
+            names.add(name)
+            entities.append({"id": f"name:{name}", "name": name, "kind": "entity", "aliases": [], "project": ""})
+    return {"query": q, "count": len(entities[:limit]), "entities": entities[:limit]}
+
+
+def _edges(core, filters: dict) -> list[dict]:
+    return [{"subject": m["subject"], "relation": m["relation"], "object": m["object"],
+             "confidence": m["confidence"], "memoryId": m["id"], "evidence": []}
+            for m in _graph_memories(core, filters) if m["subject"] and m["object"]]
+
+
+def _entity_name(core, name: str, filters: dict) -> str:
+    """允许用实体 id 或名称作为起点。"""
+    if not name.startswith(("ent_", "name:")):
+        return name
+    with core._store.read() as db:
+        if db is not None and not name.startswith("name:"):
+            row = db.execute("SELECT name FROM entities WHERE id=?", (name,)).fetchone()
+            if row:
+                return row[0]
+    return name[2:] if name.startswith("name:") else name
+
+
+def graph_neighbors(core, entity: str, filters: dict, *, direction: str = "both",
+                    relation_filter: list | None = None, limit: int = 100) -> dict[str, Any]:
+    if direction not in ("out", "in", "both"):
+        raise ValueError("direction 只支持 out、in 或 both")
+    name = _entity_name(core, entity, filters)
+    relations = set(relation_filter or ())
+    edges = []
+    for edge in _edges(core, filters):
+        if relations and edge["relation"] not in relations:
+            continue
+        if direction in ("out", "both") and edge["subject"] == name:
+            edges.append(edge)
+        elif direction in ("in", "both") and edge["object"] == name:
+            edges.append(edge)
+    limit = max(1, min(500, int(limit or 100)))
+    truncated = len(edges) > limit
+    return {"entity": name, "direction": direction, "count": min(len(edges), limit),
+            "total_count": len(edges), "truncated": truncated, "next_cursor": limit if truncated else None,
+            "edges": edges[:limit]}
+
+
+def graph_traverse(core, start: str, filters: dict, *, max_hops: int = 2, relation_filter: list | None = None,
+                   max_results: int = 100) -> dict[str, Any]:
+    hops = max(1, min(5, int(max_hops or 2)))
+    name = _entity_name(core, start, filters)
+    edges = _edges(core, filters)
+    relations = set(relation_filter or ())
+    adjacency: dict[str, list[dict]] = {}
+    for edge in edges:
+        if relations and edge["relation"] not in relations:
+            continue
+        adjacency.setdefault(edge["subject"], []).append(edge)
+        adjacency.setdefault(edge["object"], []).append(edge)
+    paths: list[dict] = []
+    frontier = [([name], [])]
+    for _ in range(hops):
+        next_frontier = []
+        for nodes, path_edges in frontier:
+            for edge in adjacency.get(nodes[-1], []):
+                other = edge["object"] if edge["subject"] == nodes[-1] else edge["subject"]
+                if other in nodes:
+                    continue
+                new_nodes, new_edges = [*nodes, other], [*path_edges, edge]
+                paths.append({"nodes": new_nodes, "edges": new_edges,
+                              "weight": sum(e["confidence"] for e in new_edges) / len(new_edges)})
+                next_frontier.append((new_nodes, new_edges))
+        frontier = next_frontier
+        if not frontier:
+            break
+    paths.sort(key=lambda p: (-p["weight"], -len(p["nodes"])))
+    limit = max(1, min(500, int(max_results or 100)))
+    truncated = len(paths) > limit
+    visible = paths[:limit]
+    return {"start": name, "max_hops": hops, "count": len(visible), "total_count": len(paths),
+            "truncated": truncated, "next_cursor": limit if truncated else None, "paths": visible}

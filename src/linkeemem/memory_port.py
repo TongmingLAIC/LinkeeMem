@@ -213,7 +213,35 @@ class CorePlane:
                        "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
-                       "term_lookup"})
+                       "term_lookup",
+                       "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_count", "kb_delete_file",
+                       "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
+                       "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse",
+                       "graph_upsert_triples"})
+
+    # 核心模式不再支持的旧工具，调用时返回说明而不是报未知工具。
+    retired = {
+        "kb_add_path": "核心模式只支持 kb_add_file 导入单个文件，请改用 kb_add_file 或 kb_add_text。",
+        "db_import_path": "核心模式只支持 db_import_records 导入记录，请先用表格软件导出为记录再导入。",
+        "db_update_path": "核心模式不支持按路径更新表格，请重新用 db_import_records 导入并选择 if_exists=replace。",
+        "db_update_csv": "核心模式不支持按路径更新表格，请重新用 db_import_records 导入并选择 if_exists=replace。",
+        "db_update_records": "核心模式不支持更新已有行，请重新用 db_import_records 导入并选择 if_exists=replace。",
+        "db_delete_path": "核心模式不支持按路径删除表格，可重建同名表或用 if_exists=replace 覆盖。",
+        "db_import_csv": "核心模式请先用表格软件导出为记录，再用 db_import_records 导入。",
+        "graph_add_path": "核心模式请用 graph_upsert_triples 写入三元组。",
+        "graph_replace_source": "核心模式请用 graph_upsert_triples 写入三元组。",
+        "graph_forget_source": "核心模式暂不支持按来源删除图谱关系，可用 memory_forget 归档对应记忆。",
+        "graph_build_lineage": "核心模式的图谱关系由 graph_upsert_triples 直接写入，无需构建血缘。",
+        "raw_file_read": "核心模式不支持读取本地文件原文，请导入后用 kb_search 或 db_query_sql 查看。",
+        "workspace_inspect": "核心模式没有工作区，资料请直接用 kb_add_file、kb_add_text 或 db_import_records 导入。",
+        "workspace_prepare": "核心模式没有工作区，资料请直接用 kb_add_file、kb_add_text 或 db_import_records 导入。",
+        "workspace_publish": "核心模式没有工作区，资料请直接用 kb_add_file、kb_add_text 或 db_import_records 导入。",
+        "build_start": "核心模式没有构建任务，文档导入后即可用 kb_search 检索。",
+        "build_status": "核心模式没有构建任务，文档导入后即可用 kb_search 检索。",
+        "build_export": "核心模式没有构建任务，文档导入后即可用 kb_search 检索。",
+        "build_freeze": "核心模式没有构建任务，文档导入后即可用 kb_search 检索。",
+        "build_verify": "核心模式没有构建任务，文档导入后即可用 kb_search 检索。",
+    }
 
     @staticmethod
     def library(profile: str) -> Core:
@@ -282,10 +310,109 @@ class CorePlane:
         return {**_public_hit(item), "profile": profile}
 
     def tool_definitions(self) -> list[dict[str, Any]]:
-        return []
+        from linkeemem.engine.direct_tools import catalogue
+
+        specs = catalogue()
+        tools = []
+        for name in sorted(self.tools):
+            if name not in specs:
+                continue
+            spec = specs[name]
+            description = spec.description.replace("DataMind", "LinkeeMem").replace("datamind", "linkeemem").rstrip()
+            if "团队公共" not in description:
+                description += " 团队公共资料：同一团队内大家都能读；私密偏好和事实请用 memory_save。"
+            schema = json.loads(json.dumps(spec.input_schema))
+            schema["properties"] = {**(schema.get("properties") or {}), "profile": {"type": "string"}}
+            tools.append({"name": name, "description": description, "inputSchema": schema})
+        return tools
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name in self.retired:
+            return {"note": self.retired[name]}
+        if name in self.tools:
+            return self.docs(name, arguments)
         raise ValueError("LINKEE_CORE=core 暂不支持此操作，请使用 legacy 模式和独立的旧库")
+
+    def docs(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """团队公共资料：文档和表格按可见性写入核心，图谱关系存为 fact 记忆。"""
+        from . import record_tools
+        from .auth import current_auth
+        from .core import docs
+        from .segment_embedding import segment_provider
+
+        auth = current_auth.get()
+        profile = str(arguments.get("profile") or (auth.workspace if auth else "") or current_profile.get() or "")
+        if not profile:
+            raise ValueError("缺少库名，请传 profile")
+        owner = record_tools.owner()
+        allowed = record_tools.visibility(profile, arguments)
+        if allowed is None:
+            raise PermissionError("无权访问这个库的资料")
+        filters: dict[str, Any] = {"include_team": True, "member_persons": [owner]}
+        if allowed.get("projects") is not None:
+            filters["projects"] = allowed["projects"]
+        core = self.library(profile)
+        write = name in {"kb_add_text", "kb_add_file", "db_import_records", "graph_upsert_triples"}
+        # 核心片段必须带作者：团队层也记在写入者名下，读取时按 layer=team 共享。
+        layer, person, project = "team", owner, current_project.get()
+        if write:
+            visibility = arguments.get("visibility")
+            visibility = visibility if visibility in ("team", "project", "private") else "team"
+            if visibility == "private":
+                layer = "member"
+            requested = arguments.get("project")
+            if isinstance(requested, str) and requested:
+                project = requested
+
+        def count(key: str, default: int, low: int, high: int) -> int:
+            value = arguments.get(key)
+            return value if type(value) is int and low <= value <= high else default
+
+        with segment_provider() as provider:
+            if name == "kb_add_text":
+                return docs.add_text(core, arguments.get("text"), str(arguments.get("source") or ""),
+                                     person=person, layer=layer, project=project, provider=provider)
+            if name == "kb_add_file":
+                return docs.add_file(core, str(arguments.get("path") or ""), person=person, layer=layer,
+                                     project=project, provider=provider)
+            if name == "kb_search":
+                return docs.search(core, str(arguments.get("query") or ""), filters,
+                                   top_k=count("top_k", 5, 1, 50), provider=provider)
+            if name == "kb_list_documents":
+                return docs.list_documents(core, filters)
+            if name == "kb_count":
+                return docs.count_documents(core, filters)
+            if name == "kb_delete_file":
+                return docs.delete_document(core, Path(str(arguments.get("path") or "")).name, filters)
+            if name == "db_import_records":
+                if_exists = arguments.get("if_exists")
+                return docs.import_records(core, str(arguments.get("table") or ""), arguments.get("records"),
+                                           person=person, layer=layer, project=project, provider=provider,
+                                           if_exists=if_exists if if_exists in ("append", "replace", "fail") else "append")
+            if name == "db_list_tables":
+                return docs.list_tables(core)
+            if name == "db_describe_table":
+                return docs.describe_table(core, str(arguments.get("table") or ""))
+            if name == "db_query_sql":
+                return docs.query_sql(core, str(arguments.get("sql") or ""))
+            if name == "graph_schema":
+                return docs.graph_schema(core, filters)
+            if name == "graph_search_entities":
+                return docs.graph_search_entities(core, str(arguments.get("query") or ""), filters,
+                                                  top_k=count("top_k", 5, 1, 20))
+            if name == "graph_neighbors":
+                direction = arguments.get("direction")
+                return docs.graph_neighbors(core, str(arguments.get("entity") or ""), filters,
+                                            direction=direction if direction in ("out", "in", "both") else "both",
+                                            relation_filter=arguments.get("relation_filter"),
+                                            limit=count("limit", 100, 1, 500))
+            if name == "graph_traverse":
+                return docs.graph_traverse(core, str(arguments.get("start") or ""), filters,
+                                           max_hops=count("max_hops", 2, 1, 5),
+                                           relation_filter=arguments.get("relation_filter"),
+                                           max_results=count("max_results", 100, 1, 500))
+            return docs.upsert_triples(core, arguments.get("triples"), person=person, layer=layer,
+                                       project=project, provider=provider)
 
     def ingest_records(self, profile: str, rows: list, **options: Any) -> dict:
         from .segment_embedding import segment_provider
