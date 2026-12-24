@@ -137,6 +137,28 @@ COMPACT_TOOLS = {
 }
 
 
+# 核心模式的精简档：只列日常闭环的 17 个工具，其余仍可按名字调用。HTTP 入口和新配置默认走精简档。
+CORE_COMPACT_TOOLS = {
+    "memory_brief": "新对话先看近期偏好、决定和会话交接。续接上次进度传 sections=[\"session\"] 和 session_key。",
+    "memory_recall": "上次怎么定的？按主题查记忆、原文和出处。需串联线索时传 expand=1；遇到 conflict 展示双方并请用户确认。",
+    "memory_save": "记住一条长期事实、偏好或决定。明确改口时用 supersedes 指向旧记忆，经验类可用 evidence 引用片段 id。",
+    "memory_save_batch": "一次写入多条独立记忆，最多 200 条，不查重；更正旧记忆用 memory_save。",
+    "memory_get": "已知记忆 id，查全文、出处或历史状态。",
+    "memory_forget": "忘掉指定的一条记忆，按 id 归档。按主题清理用 memory_forget_topic。",
+    "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
+    "conflict_list": "查看待处理的冲突单和说法分歧。",
+    "conflict_resolve": "按冲突单 id 裁决：pick、merge、scope、dismiss、undo。",
+    "memory_share": "把本人的有效记忆提交给团队共享，等待管理员审批。",
+    "records_ingest": "导入系统记录、消息等原始数据为原文片段，返回片段 id。",
+    "records_search": "当时的原文怎么写？按关键词搜原始记录，可限定时间和来源。",
+    "event_read": "一张单经历了哪些步骤？按单号 key、事件 id 或时间段 between 查经过。",
+    "session_checkpoint": "下次要从这里接着做？用 session_key 和 note 保存本人进度与下一步。",
+    "term_lookup": "看不懂缩写或别名？查标准词和释义，传 list=true 浏览当前项目术语。",
+    "evolution_ingest": "完成多步任务后提交对话，积累可复用经验。返回 needsModel 时按 prompt 作答。",
+    "evolution_continue": "上一步返回 needsModel 时，用原 sessionKey 交回按 prompt 生成的 JSON。",
+}
+
+
 def tool_profile(default: str = "full") -> str:
     """显式配置优先。旧客户端未指定时继续列出完整清单。"""
     profile = os.environ.get("LINKEE_TOOL_PROFILE", "").strip().lower()
@@ -914,8 +936,11 @@ class Server:
             tools = authorized
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
-        if not isinstance(self.plane, CorePlane) and tool_profile(default_profile) == "compact":
-            descriptions = COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
+        if tool_profile(default_profile) == "compact":
+            if isinstance(self.plane, CorePlane):
+                descriptions = CORE_COMPACT_TOOLS
+            else:
+                descriptions = COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
             tools = [
                 {**tool, "description": descriptions[tool["name"]]}
                 for tool in tools if tool.get("name") in descriptions

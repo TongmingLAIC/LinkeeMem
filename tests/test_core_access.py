@@ -169,19 +169,13 @@ class CoreAccessTests(unittest.TestCase):
     def test_team_catalogue_and_handshake_are_limited_to_available_operations(self) -> None:
         self.assertIn("核心库", handshake(self.transport, self.owner)["instructions"])
         tools = listed(self.transport, self.owner, self.session(self.owner))
+        # 精简档只列日常闭环的 17 个工具；资料和治理类工具仍可按名字调用。
         self.assertEqual({t["name"] for t in tools},
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                           "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
-                          "memory_import_conversation", "records_ingest", "evolution_ingest",
-                          "evolution_run", "evolution_continue", "evolution_status", "dream_status",
-                          "shortcut_list", "shortcut_invoke", "shortcut_create", "shortcut_update",
-                          "shortcut_delete",
+                          "records_ingest", "evolution_ingest", "evolution_continue",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",
-                          "event_read", "term_lookup",
-                          "kb_add_text", "kb_search", "kb_list_documents", "kb_count",
-                          "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
-                          "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse",
-                          "graph_upsert_triples"})
+                          "event_read", "term_lookup"})
         for term in ("summary", "dream_configure"):
             self.assertNotIn(term, json.dumps(tools))
         recall = next(t for t in tools if t["name"] == "memory_recall")

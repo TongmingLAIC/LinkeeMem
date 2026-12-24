@@ -213,7 +213,6 @@ class CorePlane:
                        "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
                        "evolution_run", "evolution_continue", "evolution_status", "dream_status", "dream_configure",
-                       "shortcut_list", "shortcut_invoke", "shortcut_create", "shortcut_update", "shortcut_delete",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
                        "term_lookup",
                        "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_count", "kb_delete_file",
