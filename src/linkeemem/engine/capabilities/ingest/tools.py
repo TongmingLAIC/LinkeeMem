@@ -324,16 +324,16 @@ def build_ingest_tools(svc: IngestService) -> list[ToolSpec]:
         ToolSpec(
             name="kb_add_file",
             description=(
-                "Ingest a single document file (.md / .markdown / .txt) into the "
-                "knowledge base — chunked and immediately searchable. An embedding "
-                "model enables semantic search; without one, keyword/BM25 search "
-                "is used automatically. "
-                "Use this both when the user adds a NEW file and when they UPDATE "
-                "an existing one; re-ingesting the same path replaces its chunks "
-                "instead of duplicating them. The path must be inside an allowed root "
-                "(the active profile's data dir or the current working directory). "
-                "By default the file is also copied under the profile's `uploads/` "
-                "subdirectory so future updates can find it."
+                "Ingest a single document file into the knowledge base — chunked "
+                "and immediately searchable. An embedding model enables semantic "
+                "search; without one, keyword/BM25 search is used automatically. "
+                "Plain text and Markdown (.txt / .md / .markdown), CSV / JSON / log "
+                "files, PDF, Word (.docx) and Excel (.xlsx / .xlsm) files are read; "
+                "other formats are rejected. The path must be inside an allowed "
+                "root (the active profile's data dir, the server's working directory "
+                "or the system temp directory). Importing the same file again "
+                "replaces the previous version instead of duplicating it; chunks "
+                "whose text is unchanged are kept."
             ),
             input_schema={
                 "type": "object",

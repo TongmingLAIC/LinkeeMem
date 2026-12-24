@@ -1,6 +1,7 @@
 """资料接入：文档和表格落到核心。文档切块写片段，表格留在 SQLite 表里且每行同时是一条片段。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -59,36 +60,121 @@ def chunk_text(text: str, size: int = CHUNK, overlap: int = OVERLAP) -> list[str
     return chunks[:MAX_CHUNKS]
 
 
-def _source_name(source: str, text: str) -> str:
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _source_name(source: str, text: str, keep_suffix: bool = False) -> str:
     name = (source or "").strip()
     if not name:
-        import hashlib
-        name = f"note-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}.md"
+        name = f"note-{_digest(text)[:12]}.md"
     if Path(name).name != name:
         raise ValueError("source 只能是文件名，不能是路径")
-    if Path(name).suffix.lower() not in {".md", ".markdown", ".txt"}:
+    if not keep_suffix and Path(name).suffix.lower() not in {".md", ".markdown", ".txt"}:
         name += ".md"
     return name
 
 
+def _live_document(core, name: str, person: str, layer: str, project: str) -> list[tuple[str, str]]:
+    """同一作者、同一层、同一项目里这份文档现有的有效片段：编号和每块的内容键。"""
+    with core._store.read() as db:
+        if db is None:
+            return []
+        rows = db.execute(
+            """SELECT s.id, s.content_key FROM segments s JOIN sources src ON src.id=s.source_id
+               WHERE s.kind='doc' AND s.status='active' AND s.archived_at=''
+                 AND coalesce(json_extract(s.meta,'$.data.source'), json_extract(s.meta,'$.data.title'), '')=?
+                 AND src.person=? AND src.layer=? AND src.project=?
+               ORDER BY s.rowid""", (name, person, layer, project)).fetchall()
+    return [(row["id"], row["content_key"]) for row in rows]
+
+
+def _content_keys(rows: list[dict]) -> list[str] | None:
+    """按写入时同一套规则（脱敏之后）算出每块的内容键；算不了就不做比对。"""
+    from .ingest import parse_record
+    try:
+        return [parse_record(row, False, (), segment=True)[0]["content_key"] for row in rows]
+    except (ValueError, TypeError):
+        return None
+
+
+def _plan(rows: list[dict], keys: list[str] | None,
+          previous: list[tuple[str, str]]) -> tuple[list[dict], list[str], list[str]]:
+    """同名文档重新导入时逐块比对，返回要写入的块、沿用的旧片段编号和要归档的旧片段编号。
+
+    内容没变的块沿用旧片段，挂在它上面的证据和向量都还在；新版本里没有的块归档。
+    同一块内容在文档里重复出现只留一份。比对不了（keys 为 None）时全部按新写入，旧片段不动。
+    """
+    if keys is None or not previous:
+        return rows, [], []
+    wanted = set(keys)
+    kept: list[str] = []
+    kept_keys: set[str] = set()
+    stale: list[str] = []
+    for sid, key in previous:
+        if key in wanted and key not in kept_keys:
+            kept.append(sid)
+            kept_keys.add(key)
+        else:
+            stale.append(sid)
+    fresh = []
+    seen: set[str] = set()
+    for row, key in zip(rows, keys, strict=True):
+        if key not in kept_keys and key not in seen:
+            fresh.append(row)
+            seen.add(key)
+    return fresh, kept, stale
+
+
 def add_text(core, text: str, source: str = "", *, person: str, layer: str = "team", project: str = "",
-             provider: Any = None) -> dict[str, Any]:
+             provider: Any = None, keep_suffix: bool = False) -> dict[str, Any]:
+    """写入一份文档。同名文档（同一作者、层、项目）再写入就是替换：没变的块沿用，消失的块归档。"""
     content = (text or "").strip() if isinstance(text, str) else ""
     if not content:
         raise ValueError("请提供 text 文本")
-    name = _source_name(source, content)
-    chunks = chunk_text(content)
+    name = _source_name(source, content, keep_suffix)
     stamp = _now()
     rows = [{"type": "doc", "timestamp": stamp,
              "data": {"title": name, "source": name, "ordinal": i, "text": chunk}}
-            for i, chunk in enumerate(chunks)]
-    result = core.ingest(rows, person=person, layer=layer, project=project, retention={}, provider=provider)
-    return {"source": name, "chunks_added": result["written"], "persisted": True, "ids": result["ids"]}
+            for i, chunk in enumerate(chunk_text(content))]
+    keys = _content_keys(rows)
+    previous = _live_document(core, name, person, layer, project)
+    fresh, kept, stale = _plan(rows, keys, previous)
+    if not fresh and not stale:
+        # 同一份内容原样再导入：不重复写入。
+        return {"source": name, "chunks_added": 0, "persisted": True, "ids": kept,
+                "note": "内容与已导入的相同，没有重复写入"}
+    # 先写新块再归档旧块：中途失败时文档只多不少，重新导入一次就能补齐。
+    if fresh:
+        result = core.ingest(fresh, person=person, layer=layer, project=project, retention={}, provider=provider)
+    else:
+        result = {"written": 0, "ids": []}
+    settled = ""
+    if stale:
+        # 与按来源撤回走同一条路：归档消失的块，再结算证据全部撤回的记忆。
+        from .lifecycle import archive_segment, settle_withdrawals
+        with core.write() as db:
+            now = time.time()
+            for sid in stale:
+                archive_segment(db, sid, "source_withdrawn", now)
+            archived, reviews = settle_withdrawals(db, now)
+        if archived or reviews:
+            settled = f"；证据随之全部撤回的记忆归档 {archived} 条、转待复核 {reviews} 条"
+    note = ""
+    if previous:
+        note = (f"重新导入替换了旧版本：沿用未变的 {len(kept)} 块，归档 {len(stale)} 块，"
+                f"新写入 {result['written']} 块{settled}")
+    return {"source": name, "chunks_added": result["written"], "persisted": True,
+            "ids": [*kept, *result["ids"]], "note": note}
 
 
 def add_file(core, path: str, *, person: str, layer: str = "team", project: str = "",
-             provider: Any = None) -> dict[str, Any]:
-    file = Path(path)
+             provider: Any = None, allowed_roots: list[Path] | None = None) -> dict[str, Any]:
+    """导入一个本地文件。路径必须在允许的目录内：默认是数据目录，本机使用时还有工作目录和临时目录。"""
+    from linkeemem.paths import allowed_path_roots, resolve_allowed_path
+    # 先查范围再看文件在不在，范围之外的路径不去探测。
+    roots = allowed_path_roots(core._store.path.parent) if allowed_roots is None else allowed_roots
+    file = resolve_allowed_path(str(path or ""), roots)
     if not file.is_file():
         raise ValueError("找不到要导入的文件，请确认路径")
     suffix = file.suffix.lower()
@@ -114,7 +200,9 @@ def add_file(core, path: str, *, person: str, layer: str = "team", project: str 
         raise ValueError("不支持的文件类型，请使用文本、Markdown、PDF、Word 或 Excel 文件")
     if not text.strip():
         raise ValueError("文件没有可导入的文字")
-    return add_text(core, text, file.name, person=person, layer=layer, project=project, provider=provider)
+    # 来源名用原文件名，kb_delete_file 按文件名删除时找得到。
+    return add_text(core, text, file.name, person=person, layer=layer, project=project, provider=provider,
+                    keep_suffix=True)
 
 
 def search(core, query: str, filters: dict, *, top_k: int = 5, provider: Any = None) -> dict[str, Any]:
