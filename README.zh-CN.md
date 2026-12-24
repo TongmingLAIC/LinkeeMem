@@ -162,7 +162,7 @@ uv run --locked python scripts/render_mcp_config.py
 
 ### 核心引擎
 
-核心引擎是默认后端（`LINKEE_CORE=core`，不设该变量时也走核心）。升级后重启并刷新 MCP 工具清单。共支持 37 个工具，实际可见范围取决于权限和配置。新配置和 HTTP 入口默认使用精简档，只列 17 个日常工具，其余工具按名字仍可调用。
+核心引擎是默认后端（`LINKEE_CORE=core`，不设该变量时也走核心）。升级后重启并刷新 MCP 工具清单。共支持 32 个工具，实际可见范围取决于权限和配置。新配置和 HTTP 入口默认使用精简档，只列 17 个日常工具，其余工具按名字仍可调用。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
@@ -170,9 +170,9 @@ uv run --locked python scripts/render_mcp_config.py
 - 看不懂项目缩写或别名时调用 `term_lookup`，传 `{"text":"使用 WMS"}` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。术语表存在核心库里，通过 `/admin/terms` 系列接口维护；术语保存后，已有记忆和片段都能用标准词或别名查到。
 - 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
 
-- 经验沉淀支持两种方式。`evolution_ingest` 按 `sessionKey` 保存对话原话：配置了模型时由服务线程在后台提炼经验；没配置时返回 `needsModel` 和提示词，由宿主模型作答后用 `evolution_continue` 提交。`evolution_run` 可立即提炼某个会话，`evolution_status`、`dream_status` 查看进度。`dream_configure` 在个人实例中配置后台模型。
+- 经验沉淀支持两种方式。`evolution_ingest` 按 `sessionKey` 保存对话原话：配置了模型时由服务线程在后台提炼经验；没配置时返回 `needsModel` 和提示词，由宿主模型作答后用 `evolution_continue` 提交。在 `evolution_ingest` 里传 `run=true` 可立即提炼；`evolution_status` 查看进度和后台沉淀状态（`dream` 字段）。`dream_configure` 在个人实例中配置后台模型。
 - 用 `conflict_list` 查看冲突单、`conflict_resolve` 裁决，用 `memory_forget_topic` 先预览再按主题归档，用 `memory_share` 把本人的有效记忆提交团队共享。后台整理线程随服务运行；管理员通过 `/admin/tidy`、`/admin/conflicts`、`/admin/shares`、`/admin/departures` 管理整理单、冲突、共享和离职处置。
-- 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索；表格用 `db_import_records` 导入，`db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`。
+- 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索，`kb_list_documents` 列出（`count` 是文档数、`chunks` 是片段总数）；表格用 `db_import_records` 导入，`db_list_tables` 列表（传 `table` 看列和行数），再用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities` 定位实体，`graph_walk` 查邻边（传 `entity`、`direction`）或按跳数遍历（传 `start`、`max_hops`）。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`；已并入其他工具的旧名（`kb_count`、`db_describe_table`、`dream_status`、`evolution_run`、`graph_neighbors`、`graph_traverse`、`shortcut_*`）也返回 `note`，提示换用新工具。
 
 首次写入旧库前会备份并将 `core.db` 升至 v7。管理平台已适配核心引擎：概览、记忆、知识库、表格、图谱、整理、冲突、离职、共享和设置页面可用；旧版经验、素材、记录、事件管理接口返回 400，并提示改用对应工具。旧引擎（`LINKEE_CORE=legacy`）仅保留用于读取旧的 `memory.db`。迁移单个库用 `uv run --locked python scripts/migrate_core.py --library <库名>`，会先备份旧库，再把记忆、原话片段、文档块和图谱边映射进 `core.db` 并按 id 对账；迁完后旧库改名为 `memory.db.migrated`。详见[升级说明](docs/升级说明.md)。
 

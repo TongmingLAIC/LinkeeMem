@@ -51,19 +51,23 @@ class SkillToolTests(unittest.TestCase):
         # developer's .env may reach this app, and the data goes to a throw-away directory.
         from linkeemem.server import build_app, current_remote
 
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
-                mock.patch("linkeemem.paths.load_dotenv", return_value=False), \
-                mock.patch.dict(os.environ, {"LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution", "LINKEE_CORE": "legacy"}):
-            app = build_app()
-            try:
-                cls.local_tools = {tool["name"]: tool for tool in app.tool_definitions()}
-                token = current_remote.set(True)
+        cls.local_tools = {}
+        cls.cloud = set()
+        for mode in ("legacy", "core"):
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+                    mock.patch("linkeemem.paths.load_dotenv", return_value=False), \
+                    mock.patch.dict(os.environ, {"LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution", "LINKEE_CORE": mode}):
+                app = build_app()
                 try:
-                    cls.cloud = {tool["name"] for tool in app.tool_definitions()}
+                    for tool in app.tool_definitions():
+                        cls.local_tools.setdefault(tool["name"], tool)
+                    token = current_remote.set(True)
+                    try:
+                        cls.cloud |= {tool["name"] for tool in app.tool_definitions()}
+                    finally:
+                        current_remote.reset(token)
                 finally:
-                    current_remote.reset(token)
-            finally:
-                app.evolution.close()
+                    app.evolution.close()
         cls.texts = {path: path.read_text(encoding="utf-8") for path in FILES}
 
     def test_every_tool_these_documents_name_exists(self):

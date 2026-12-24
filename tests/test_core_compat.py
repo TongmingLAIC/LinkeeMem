@@ -23,13 +23,13 @@ from linkeemem.server import Server, build_app
 MODES = ("legacy", "core")
 DIRECT = {"memory_save", "memory_save_batch", "memory_get", "memory_forget", "memory_forget_topic",
           "conflict_list", "conflict_resolve", "memory_share",
-          "memory_import_conversation", "evolution_ingest", "evolution_run", "evolution_continue",
-          "evolution_status", "dream_status", "dream_configure",
+          "memory_import_conversation", "evolution_ingest", "evolution_continue",
+          "evolution_status", "dream_configure",
           "records_ingest",
           "memory_recall", "memory_brief", "session_checkpoint", "records_search", "event_read", "term_lookup",
-          "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_count", "kb_delete_file",
-          "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
-          "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse", "graph_upsert_triples"}
+          "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_delete_file",
+          "db_import_records", "db_list_tables", "db_query_sql",
+          "graph_schema", "graph_search_entities", "graph_walk", "graph_upsert_triples"}
 WHEN = "2025-03-01T16:30:00+00:00"
 WINDOW = {"validFrom": "2025-03-01T00:00:00+00:00", "validTo": "2025-04-01T00:00:00+00:00"}
 

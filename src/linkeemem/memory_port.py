@@ -212,16 +212,27 @@ class CorePlane:
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                        "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
-                       "evolution_run", "evolution_continue", "evolution_status", "dream_status", "dream_configure",
+                       "evolution_continue", "evolution_status", "dream_configure",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
                        "term_lookup",
-                       "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_count", "kb_delete_file",
-                       "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
-                       "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse",
+                       "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_delete_file",
+                       "db_import_records", "db_list_tables", "db_query_sql",
+                       "graph_schema", "graph_search_entities", "graph_walk",
                        "graph_upsert_triples"})
 
     # 核心模式不再支持的旧工具，调用时返回说明而不是报未知工具。
     retired = {
+        "dream_status": "核心模式请用 evolution_status 查看沉淀状态，返回里的 dream 字段就是后台沉淀状态。",
+        "evolution_run": "核心模式请在 evolution_ingest 里传 run=true 立即提炼，入参不变。",
+        "kb_count": "核心模式请用 kb_list_documents，返回里的 count 是文档数、chunks 是片段总数。",
+        "db_describe_table": "核心模式请用 db_list_tables 并传 table 查看列和行数。",
+        "graph_neighbors": "核心模式请用 graph_walk 传 entity 和 direction 查邻边。",
+        "graph_traverse": "核心模式请用 graph_walk 传 start 和 max_hops 按跳数遍历。",
+        "shortcut_list": "常用语只在旧引擎提供，核心模式不提供。",
+        "shortcut_invoke": "常用语只在旧引擎提供，核心模式不提供。",
+        "shortcut_create": "常用语只在旧引擎提供，核心模式不提供。",
+        "shortcut_update": "常用语只在旧引擎提供，核心模式不提供。",
+        "shortcut_delete": "常用语只在旧引擎提供，核心模式不提供。",
         "kb_add_path": "核心模式只支持 kb_add_file 导入单个文件，请改用 kb_add_file 或 kb_add_text。",
         "db_import_path": "核心模式只支持 db_import_records 导入记录，请先用表格软件导出为记录再导入。",
         "db_update_path": "核心模式不支持按路径更新表格，请重新用 db_import_records 导入并选择 if_exists=replace。",
@@ -381,8 +392,6 @@ class CorePlane:
                                    top_k=count("top_k", 5, 1, 50), provider=provider)
             if name == "kb_list_documents":
                 return docs.list_documents(core, filters)
-            if name == "kb_count":
-                return docs.count_documents(core, filters)
             if name == "kb_delete_file":
                 return docs.delete_document(core, Path(str(arguments.get("path") or "")).name, filters)
             if name == "db_import_records":
@@ -391,9 +400,10 @@ class CorePlane:
                                            person=person, layer=layer, project=project, provider=provider,
                                            if_exists=if_exists if if_exists in ("append", "replace", "fail") else "append")
             if name == "db_list_tables":
+                table = str(arguments.get("table") or "").strip()
+                if table:
+                    return docs.describe_table(core, table)
                 return docs.list_tables(core)
-            if name == "db_describe_table":
-                return docs.describe_table(core, str(arguments.get("table") or ""))
             if name == "db_query_sql":
                 return docs.query_sql(core, str(arguments.get("sql") or ""))
             if name == "graph_schema":
@@ -401,17 +411,21 @@ class CorePlane:
             if name == "graph_search_entities":
                 return docs.graph_search_entities(core, str(arguments.get("query") or ""), filters,
                                                   top_k=count("top_k", 5, 1, 20))
-            if name == "graph_neighbors":
+            if name == "graph_walk":
+                start = str(arguments.get("start") or "").strip()
+                if start:
+                    return docs.graph_traverse(core, start, filters,
+                                               max_hops=count("max_hops", 2, 1, 5),
+                                               relation_filter=arguments.get("relation_filter"),
+                                               max_results=count("max_results", 100, 1, 500))
+                entity = str(arguments.get("entity") or "").strip()
+                if not entity:
+                    raise ValueError("请提供 entity（查邻边）或 start（按跳数遍历）")
                 direction = arguments.get("direction")
-                return docs.graph_neighbors(core, str(arguments.get("entity") or ""), filters,
+                return docs.graph_neighbors(core, entity, filters,
                                             direction=direction if direction in ("out", "in", "both") else "both",
                                             relation_filter=arguments.get("relation_filter"),
                                             limit=count("limit", 100, 1, 500))
-            if name == "graph_traverse":
-                return docs.graph_traverse(core, str(arguments.get("start") or ""), filters,
-                                           max_hops=count("max_hops", 2, 1, 5),
-                                           relation_filter=arguments.get("relation_filter"),
-                                           max_results=count("max_results", 100, 1, 500))
             return docs.upsert_triples(core, arguments.get("triples"), person=person, layer=layer,
                                        project=project, provider=provider)
 

@@ -496,13 +496,14 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "evolution_ingest": {
         "name": "evolution_ingest",
-        "description": "完成一项多步任务后，用 sessionKey 和 messages 提交本轮做法，积累可复用经验。服务配置模型时先入队。返回 needsModel 时按 prompt 生成 JSON 并调用 evolution_continue。要求立即处理用 evolution_run。",
+        "description": "完成一项多步任务后，用 sessionKey 和 messages 提交本轮做法，积累可复用经验。服务配置模型时先入队。返回 needsModel 时按 prompt 生成 JSON 并调用 evolution_continue。要求立即处理传 run=true。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
                 "sessionKey": {"type": "string"},
                 "agentId": {"type": "string"},
                 "messages": _MESSAGES,
+                "run": {"type": "boolean", "description": "设为 true 时立即提炼本次对话和同一 sessionKey 已排队的内容，不等后台。"},
             },
             "required": ["sessionKey", "messages"],
         },
@@ -621,6 +622,22 @@ TOOLS: dict[str, dict[str, Any]] = {
 
 TOOLS.update(record_tools.TOOLS)
 TOOLS.update(tidy_tools.TOOLS)
+TOOLS["graph_walk"] = {
+    "name": "graph_walk",
+    "description": "在团队图谱里走一步或按跳数遍历：传 entity 查邻边，传 start 按 max_hops 遍历路径。",
+    "inputSchema": {
+        **_OBJECT,
+        "properties": {
+            "entity": {"type": "string", "description": "实体名称，查它的邻边。"},
+            "start": {"type": "string", "description": "起点实体名称，按 max_hops 遍历。"},
+            "direction": {"type": "string", "enum": ["out", "in", "both"], "description": "邻边方向，默认 both。"},
+            "max_hops": {"type": "integer", "minimum": 1, "maximum": 5, "default": 2},
+            "relation_filter": {"type": "array", "items": {"type": "string"}, "description": "只看这些关系。"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+            "max_results": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+        },
+    },
+}
 TOOLS["memory_recall"]["inputSchema"]["properties"].update(
     include=record_tools.STRINGS, between=record_tools.TIME, source_type=record_tools.SELECTION)
 TOOLS["memory_brief"]["inputSchema"]["properties"]["session_key"] = record_tools.TEXT
@@ -644,7 +661,11 @@ _CORE_DESCRIPTIONS = {
     "memory_forget": "按 id 归档。片段只能归档，记忆确认要彻底删除时才传 hard=true。",
     "memory_import_conversation": "导入最多 100 轮历史对话，保留说话人和时间，返回原文片段 id。",
     "records_ingest": "导入最多 500 条带时间的系统记录、对话或轨迹，返回可用于 evidence 的片段 id。",
-    "evolution_ingest": "按 sessionKey 保存对话原话；配置了模型时排队等后台提炼经验，否则返回 needsModel 用当前模型作答。",
+    "evolution_ingest": "按 sessionKey 保存对话原话；配置了模型时排队等后台提炼经验，否则返回 needsModel 用当前模型作答。传 run=true 立即提炼本次和已排队内容。",
+    "evolution_status": "查看模型是否接好、经验写到哪个库、常用语数量和后台沉淀状态（dream 字段）。",
+    "kb_list_documents": "列出可见文档及每份的块数，count 是文档数，chunks 是片段总数。",
+    "db_list_tables": "列出业务表；传 table 时返回该表的列和行数。",
+    "graph_walk": "在图谱里走一步或按跳数遍历：传 entity 查邻边（direction: out/in/both），传 start 按 max_hops 遍历路径。",
     "conflict_list": "查看待处理的冲突单。默认 status=open，成员只看本人的。",
     "conflict_resolve": "按冲突单 id 提交裁决：pick 保留一方，merge 合并，scope 区分范围，dismiss 忽略，undo 撤回。",
     "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
@@ -685,6 +706,8 @@ def _core_tool(tool: dict[str, Any]) -> dict[str, Any]:
         props["project"] = record_tools.TEXT
     if name in {"memory_import_conversation", "evolution_ingest"}:
         props["project"] = {"type": "string"}
+    if name == "db_list_tables":
+        props["table"] = {"type": "string", "description": "可选。传表名时返回该表的列和行数。"}
     if "supersedes" in props:
         props["supersedes"]["description"] = "同人、同层、同项目的有效旧记忆 id，可从上次保存的回执获取。"
     for fields in (props, props.get("items", {}).get("items", {}).get("properties", {})):
@@ -917,6 +940,8 @@ class Server:
                 continue
             extras.append(public)
         tools = [*TOOLS.values(), *extras]
+        if not isinstance(self.plane, CorePlane):
+            tools = [tool for tool in tools if tool["name"] != "graph_walk"]
         if isinstance(self.plane, CorePlane):
             tools = [_core_tool(tool) for tool in tools if tool["name"] in self.plane.tools]
         # 新模板和 HTTP 默认列出记录工具。仅切换显示档位不能改变旧客户端的默认值。
@@ -1393,6 +1418,8 @@ class Server:
             return self._core_event_read(arguments)
         if self.core_mode and name == "term_lookup":
             return self._core_term_lookup(arguments)
+        if self.core_mode and name == "graph_walk":
+            return self._forward(name, arguments)
         if self.core_mode and name == "session_checkpoint":
             days = library_setting(self.memory.profile, "retention.conversation_days", 90)
             return self.plane.library(self.memory.profile).checkpoint(
@@ -1716,7 +1743,8 @@ class Server:
             messages = normalize_messages(arguments.get("messages"))
             if not messages:
                 raise ValueError("缺少有效消息")
-            run = self.evolution.run_now if name == "evolution_run" else self.evolution.ingest
+            immediate = name == "evolution_run" or bool(arguments.get("run"))
+            run = self.evolution.run_now if immediate else self.evolution.ingest
             return run(session_key=self._scoped_session(session_key), agent_id=self._pool(), messages=messages)
         if name == "evolution_continue":
             session_key = str(arguments.get("sessionKey") or "").strip()

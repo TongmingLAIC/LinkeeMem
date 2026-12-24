@@ -47,6 +47,15 @@ class RoleScopeTests(unittest.TestCase):
                     current_remote.reset(token)
             finally:
                 app.evolution.close()
+        # 核心模式另有只在核心提供的工具（例如 graph_walk），同样要落在某个角色范围里。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+                mock.patch("linkeemem.paths.load_dotenv", return_value=False), \
+                mock.patch.dict(os.environ, {"LINKEE_RECORDS": "1", "LINKEE_CORE": "core", "LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution"}):
+            core = build_app()
+            try:
+                cls.local |= {tool["name"] for tool in core.tool_definitions()}
+            finally:
+                core.evolution.close()
 
     def test_no_scope_names_a_tool_the_engine_does_not_offer(self):
         scoped = set().union(*ROLE_SCOPES.values())

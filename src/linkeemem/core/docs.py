@@ -241,7 +241,7 @@ def list_documents(core, filters: dict) -> dict[str, Any]:
                 WHERE {condition} AND s.kind='doc'
                 GROUP BY source ORDER BY source""", bind).fetchall()
     items = [{"source": row["source"], "chunks": row["chunks"], "updated_at": row["updated_at"]} for row in rows]
-    return {"count": len(items), "items": items}
+    return {"count": len(items), "chunks": sum(item["chunks"] for item in items), "items": items}
 
 
 def count_documents(core, filters: dict) -> dict[str, Any]:

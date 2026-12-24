@@ -76,7 +76,7 @@ class CoreEvolutionTests(unittest.TestCase):
     def test_configured_model_runs_evolution_in_core(self) -> None:
         server = build(self.tmp, ScriptedLLM([SUMMARY, CREATE, DRAFT]))
         self.addCleanup(self.close, server)
-        answer = server.call_tool("evolution_run", {"sessionKey": "s2", "messages": MESSAGES})
+        answer = server.call_tool("evolution_ingest", {"sessionKey": "s2", "messages": MESSAGES, "run": True})
         self.assertTrue(answer["triggered"])
         self.assertEqual(answer["outcome"]["outcome"], "experience")
         hits = self.experiences(server)

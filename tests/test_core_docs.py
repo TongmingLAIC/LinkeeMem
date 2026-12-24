@@ -40,6 +40,8 @@ class CoreDocsTests(unittest.TestCase):
         self.assertEqual(docs.count_documents(self.core, {"include_team": True, "projects": ["望舒"]})["chunks"],
                          added["chunks_added"])
         listed = docs.list_documents(self.core, {"include_team": True, "projects": ["望舒"]})
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual(listed["chunks"], added["chunks_added"])
         self.assertEqual(listed["items"][0]["source"], "报销制度.md")
         self.assertEqual(listed["items"][0]["chunks"], added["chunks_added"])
         found = docs.search(self.core, "差旅住宿标准", {"include_team": True, "projects": ["望舒"]}, top_k=3)

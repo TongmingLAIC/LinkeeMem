@@ -45,6 +45,8 @@ ADMIN_MANAGEMENT_TOOLS = frozenset(
         "build_verify",
         # 直接写团队的技能库，不经过经验审批。
         "skill_upsert",
+        # 删除团队文档；普通成员不能删。
+        "kb_delete_file",
     }
 )
 OPERATION_TOOLS = frozenset({"operation_begin", "operation_close"})
@@ -79,6 +81,7 @@ MEMBER_SCOPES = frozenset(
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
+        "graph_walk",
         "graph_upsert_triples",
         "skill_list",
         "skill_search",
@@ -112,6 +115,7 @@ TEAM_BOT_SCOPES = frozenset(
         "graph_search_entities",
         "graph_neighbors",
         "graph_traverse",
+        "graph_walk",
         "evolution_status",
         "dream_status",
         "term_lookup",
