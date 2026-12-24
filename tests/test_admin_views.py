@@ -51,6 +51,7 @@ def library(**env_extra: str):
                 "LINKEE_DATA_ROOT": str(root / "root"),
                 "SKILL_EVOLUTION_DATA_DIR": str(root / "evolution"),
                 "LINKEE_LOCAL_CONSOLE": "0",
+                "LINKEE_CORE": "legacy",
                 **env_extra,
             }
         )

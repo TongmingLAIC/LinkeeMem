@@ -60,7 +60,7 @@ class BackfillScriptTests(unittest.TestCase):
     def environment(self, **values):
         """The process environment without any LinkeeMem setting, plus the given ones."""
         kept = {key: value for key, value in os.environ.items() if not key.startswith(("LINKEE_", "SKILL_EVOLUTION_"))}
-        return mock.patch.dict(os.environ, {**kept, **values}, clear=True)
+        return mock.patch.dict(os.environ, {"LINKEE_CORE": "legacy", **kept, **values}, clear=True)
 
     def save_without_vectors(self, *contents):
         from linkeemem.server import build_app

@@ -72,7 +72,7 @@ class CoreApiTests(unittest.TestCase):
         self.core.remember(self.draft)
         invalid = [
             {"text": "  "}, {"text": None}, {"kind": "summary"}, {"kind": "other"},
-            {"scope": "unknown"}, {"layer": "other"}, {"origin": "model"}, {"origin": "import"},
+            {"scope": "unknown"}, {"layer": "other"}, {"origin": "robot"},
             {"occurred_at": "没有日期"}, {"project": None}, {"metadata": []},
             {"metadata": {"x": object()}}, {"metadata": {"x": float("nan")}},
         ]

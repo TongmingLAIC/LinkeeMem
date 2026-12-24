@@ -152,6 +152,12 @@ def memory_hit(row: sqlite3.Row) -> dict:
         hit["lastRecalledAt"] = row["last_recalled_at"] or ""
     if isinstance(meta.get("validFrom"), str) and isinstance(meta.get("validTo"), str):
         hit.update(validFrom=meta["validFrom"], validTo=meta["validTo"])
+    # 经验待评测或已通过时，沉淀流程靠名称和状态找到它；其他记忆不带这些字段。
+    if hit["kind"] in ("experience", "skill"):
+        for key, label in (("name", "name"), ("status", "reviewStatus"), ("taskKey", "taskKey")):
+            value = meta.get(key)
+            if isinstance(value, str) and value:
+                hit[label] = value
     return hit
 
 

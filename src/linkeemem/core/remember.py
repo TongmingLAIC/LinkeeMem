@@ -77,7 +77,8 @@ def _metadata(draft: MemoryDraft) -> str:
 
 def _check_replacement(db: sqlite3.Connection, draft: MemoryDraft) -> sqlite3.Row:
     old = db.execute(
-        "SELECT id, status, person, layer, project, conflict_group, valid_from FROM memories WHERE id = ?",
+        "SELECT id, status, person, layer, project, conflict_group, valid_from, public_kind, metadata "
+        "FROM memories WHERE id = ?",
         (draft.supersedes,),
     ).fetchone()
     if old is None:
@@ -89,8 +90,18 @@ def _check_replacement(db: sqlite3.Connection, draft: MemoryDraft) -> sqlite3.Ro
     if old["person"] != draft.person:
         raise ValueError("supersedes 只能替换同一个人的记忆")
     if old["layer"] != draft.layer:
-        raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
+        # 已通过的团队经验由其作者修订时，新版本先写回作者自己的层等待再评测。
+        approved = old["public_kind"] == "experience" and _approved(old["metadata"])
+        if not approved:
+            raise ValueError("supersedes 不能跨个人记忆和团队记忆替换")
     return old
+
+
+def _approved(metadata: str) -> bool:
+    try:
+        return json.loads(metadata or "{}").get("status") == "approved"
+    except (TypeError, ValueError):
+        return False
 
 
 _CHANGE = re.compile(

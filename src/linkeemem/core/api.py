@@ -244,6 +244,23 @@ class Core:
             reindexed = entities.reindex(db) if written else {"segments": 0, "memories": 0}
             return {"written": written, "items": entities.items(db), **reindexed}
 
+    def session_experience(self, person: str, session_key: str) -> dict | None:
+        """本人该会话里待评测或已通过的经验，同一会话再次提交时用来修订。"""
+        from .visibility import memory_hit
+
+        with self._store.read() as db:
+            if db is None or db.execute("SELECT value FROM schema_meta WHERE key='core_version'").fetchone()[0] == "1":
+                return None
+            row = db.execute(
+                """SELECT m.* FROM memories m
+                   WHERE m.status='active' AND m.archived_at='' AND m.public_kind='experience'
+                     AND m.person=? AND m.layer='member' AND m.session_id=?
+                     AND json_extract(m.metadata,'$.status') IN ('pending','approved')
+                   ORDER BY m.recorded_at DESC, m.rowid DESC LIMIT 1""",
+                (person, session_key),
+            ).fetchone()
+            return memory_hit(row) if row else None
+
     def event_read(self, filters: dict | None = None, *, event_id: str = "", key: str = "", between: Any = None,
                    cursor: str = "", limit: int = 50) -> dict:
         """按事件编号、单号或时间段读取事件，只含调用方看得到的成员。旧库只读时没有事件。"""

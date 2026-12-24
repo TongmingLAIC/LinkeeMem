@@ -79,6 +79,7 @@ class MCPRegressions(unittest.TestCase):
             env.update({
                 "PYTHONPATH": str(ROOT / "src"),
                 "LINKEE_PROFILE": "regression",
+                "LINKEE_CORE": "legacy",
                 "LINKEE_DATA_ROOT": str(root / "memory"),
                 "SKILL_EVOLUTION_DATA_DIR": str(root / "evolution"),
                 "LINKEE_LLM_BASE_URL": "", "LINKEE_LLM_API_KEY": "", "LINKEE_LLM_MODEL": "",

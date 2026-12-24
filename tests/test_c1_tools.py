@@ -102,16 +102,17 @@ class CoreIngestTests(unittest.TestCase):
         self.assertEqual((saved["saved"], repeat["deduplicated"]), (2, 2))
         self.assertEqual(repeat["ids"], saved["ids"])
         self.assertEqual(len(set(saved["ids"])), 2)
-        with patch.dict(os.environ, LINKEE_RAW_TURNS="memory"), patch.object(
-                self.app.evolution, "ingest", side_effect=AssertionError("不应提交到旧后台")):
-            for expected in (2, 0):
+        with patch.dict(os.environ, LINKEE_RAW_TURNS="memory"):
+            # 沉淀入口只落用户原话片段，重复提交同一句不再写入；未配置模型时返回待作答提示，不写记忆。
+            for expected in (1, 0):
                 answer = self.call("evolution_ingest", sessionKey="active", messages=messages)
                 self.assertEqual(answer["persisted"], expected)
-                self.assertFalse(answer["triggered"])
+                if answer["triggered"]:
+                    self.assertTrue(answer.get("needsModel"))
             self.assertEqual(self.app.memory.save_user_turns(agent_id="a", session_key="raw", messages=messages), 1)
         with Store(self.path).read() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM memories").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT count(*) FROM segments").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT count(*) FROM segments").fetchone()[0], 4)
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 3)
 
     def test_segment_content_cannot_be_changed_and_full_text_uses_redacted_text(self) -> None:

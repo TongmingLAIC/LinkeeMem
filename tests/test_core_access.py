@@ -167,19 +167,22 @@ class CoreAccessTests(unittest.TestCase):
         self.assertTrue(result.get("isError"), result)
 
     def test_team_catalogue_and_handshake_are_limited_to_available_operations(self) -> None:
-        self.assertIn("新核心", handshake(self.transport, self.owner)["instructions"])
+        self.assertIn("核心库", handshake(self.transport, self.owner)["instructions"])
         tools = listed(self.transport, self.owner, self.session(self.owner))
         self.assertEqual({t["name"] for t in tools},
                          {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                           "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                           "memory_import_conversation", "records_ingest", "evolution_ingest",
+                          "evolution_run", "evolution_continue", "evolution_status", "dream_status",
+                          "shortcut_list", "shortcut_invoke", "shortcut_create", "shortcut_update",
+                          "shortcut_delete",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",
                           "event_read", "term_lookup",
                           "kb_add_text", "kb_search", "kb_list_documents", "kb_count",
                           "db_import_records", "db_list_tables", "db_describe_table", "db_query_sql",
                           "graph_schema", "graph_search_entities", "graph_neighbors", "graph_traverse",
                           "graph_upsert_triples"})
-        for term in ("summary", "evolution_continue"):
+        for term in ("summary", "dream_configure"):
             self.assertNotIn(term, json.dumps(tools))
         recall = next(t for t in tools if t["name"] == "memory_recall")
         self.assertIn("events", recall["inputSchema"]["properties"]["include"]["items"]["enum"])

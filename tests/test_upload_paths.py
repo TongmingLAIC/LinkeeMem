@@ -42,6 +42,7 @@ class UploadPathTests(unittest.TestCase):
         env.update(
             {
                 "LINKEE_PROFILE": "shared",
+                "LINKEE_CORE": "legacy",
                 "LINKEE_DATA_ROOT": str(self.root / "memory"),
                 "SKILL_EVOLUTION_DATA_DIR": str(self.root / "evolution"),
                 "LINKEE__DB__DIALECT": "sqlite",

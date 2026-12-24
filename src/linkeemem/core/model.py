@@ -56,8 +56,8 @@ class MemoryDraft:
             raise ValueError("不支持的 scope，请使用 global、profile 或 session")
         if self.layer not in ("member", "team"):
             raise ValueError("不支持的 layer，请使用 member 或 team")
-        if self.origin != "agent":
-            raise ValueError("核心当前仅支持 origin=agent 直接写入，其他来源请使用 legacy 模式")
+        if self.origin not in ("agent", "model", "import"):
+            raise ValueError("origin 只支持 agent、model 或 import")
         for name in ("person", "project", "session_id", "occurred_at", "supersedes", "content_key", "subject"):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} 必须是字符串")

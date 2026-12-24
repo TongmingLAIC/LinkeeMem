@@ -67,6 +67,7 @@ class EngineTimingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = Path(tmp) / "timing.jsonl"
             env = {
+                "LINKEE_CORE": "legacy",
                 "LINKEE_DATA_ROOT": str(Path(tmp) / "memory"),
                 "SKILL_EVOLUTION_DATA_DIR": str(Path(tmp) / "evolution"),
                 "LINKEE_TIMING_FILE": str(path),

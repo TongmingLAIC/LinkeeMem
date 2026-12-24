@@ -71,7 +71,7 @@ class RecordIndexTests(unittest.TestCase):
 class RecordSearchTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, {"LINKEE_DATA_ROOT": str(root / "memory"),
+        self.enterContext(patch.dict(os.environ, {"LINKEE_CORE": "legacy", "LINKEE_DATA_ROOT": str(root / "memory"),
             "SKILL_EVOLUTION_DATA_DIR": str(root / "evolution"), "LINKEE_PLANE_CACHE": "1",
             "LINKEE_RECALL_MIN_SIMILARITY": "0.2"}, clear=True))
         self.enterContext(patch("linkeemem.engine.plane_cache.plane_cache", PlaneCache()))

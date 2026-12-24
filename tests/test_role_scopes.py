@@ -36,7 +36,7 @@ class RoleScopeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
                 mock.patch("linkeemem.paths.load_dotenv", return_value=False), \
-                mock.patch.dict(os.environ, {"LINKEE_RECORDS": "1", "LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution"}):
+                mock.patch.dict(os.environ, {"LINKEE_RECORDS": "1", "LINKEE_CORE": "legacy", "LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution"}):
             app = build_app()
             try:
                 cls.local = {tool["name"] for tool in app.tool_definitions()}

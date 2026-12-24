@@ -212,6 +212,8 @@ class CorePlane:
     tools = frozenset({"memory_save", "memory_save_batch", "memory_get", "memory_forget",
                        "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                        "records_ingest", "memory_import_conversation", "evolution_ingest",
+                       "evolution_run", "evolution_continue", "evolution_status", "dream_status", "dream_configure",
+                       "shortcut_list", "shortcut_invoke", "shortcut_create", "shortcut_update", "shortcut_delete",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
                        "term_lookup",
                        "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_count", "kb_delete_file",
@@ -525,6 +527,9 @@ class CorePlane:
     def purge_departure(self, profile: str, person: str) -> dict[str, Any]:
         return self.library(profile).purge_departure(person)
 
+    def session_experience(self, profile: str, person: str, session_key: str) -> dict[str, Any] | None:
+        return self.library(profile).session_experience(person, session_key)
+
     def read_events(self, profile: str, filters: dict, **options: Any) -> dict:
         """事件读取沿用召回的身份解析，交接点只对本人可见。"""
         scope = dict(filters)
@@ -602,13 +607,18 @@ def core_health() -> dict[str, Any]:
     return {"memory_mode": "core", "core_version": CORE_VERSION, "read_only_libraries": sorted(read_only)}
 
 
+def core_mode() -> bool:
+    """当前进程是否使用核心库。默认核心，只有显式设置 LINKEE_CORE=legacy 才走旧引擎。"""
+    return (os.environ.get("LINKEE_CORE", "").strip().lower() or "core") == "core"
+
+
 def create_plane() -> DataPlane:
     """每个服务启动时选定一个后端，不在请求过程中热切换。"""
-    mode = os.environ.get("LINKEE_CORE", "").strip().lower() or "legacy"
-    if mode == "legacy":
-        return EnginePlane()
+    mode = os.environ.get("LINKEE_CORE", "").strip().lower() or "core"
     if mode == "core":
         return CorePlane()
+    if mode == "legacy":
+        return EnginePlane()
     raise ValueError("LINKEE_CORE 只能设置为 legacy 或 core，请检查配置后重启")
 
 
@@ -741,6 +751,8 @@ class SharedMemory:
 
         retired, pending = [], []
         if isinstance(self.plane, CorePlane):
+            if old_id:
+                self._check_replaceable_core(old_id, person=who, layer=layer)
             draft = self.plane.draft(content, kind, scope, session_id, record, occurred, old_id,
                                      subject=subject, evidence=accepted)
             from .segment_embedding import segment_provider
@@ -1110,6 +1122,21 @@ class SharedMemory:
                     return item
         return None
 
+    def _check_replaceable_core(self, old_id: str, *, person: str, layer: str) -> None:
+        """核心库取代前的归属检查：同人才能替换，跨层只放行作者修订已通过的经验。"""
+        found = self.plane.item(self.profile, old_id)
+        if found is None:
+            raise ValueError(f"supersedes 指向的记忆不存在：{old_id}")
+        metadata = _meta(found)
+        owner = str(metadata.get("person") or metadata.get("agent") or "")
+        if owner != person:
+            raise ValueError(f"supersedes 只能替换同一个人的记忆：原记录属于 {owner or '未知'}，本次写入属于 {person}")
+        old_layer = str(metadata.get("layer") or "member")
+        if old_layer != layer:
+            revised_experience = found.get("kind") == "experience" and str(metadata.get("status") or "") == "approved"
+            if not revised_experience:
+                raise CrossLayerReplacement("supersedes 不能跨个人记忆和团队记忆替换")
+
     @timed("memory.check_replaceable")
     def _check_replaceable(
         self, operation_id: str, old_id: str, *, person: str, layer: str, allow_legacy_personal: bool = False
@@ -1224,6 +1251,17 @@ class SharedMemory:
         visibility = _recall_visibility()
         if visibility is _DENY:
             return []
+        if isinstance(self.plane, CorePlane):
+            scope = visibility if isinstance(visibility, dict) else {}
+            page = self.recall_query(
+                query=text[:500], top_k=20, scope_filter=["global", "profile"],
+                member_persons=scope.get("member_persons"), projects=scope.get("projects"),
+                member_scopes=scope.get("member_scopes"), include_team=bool(scope.get("include_team")),
+            )
+            kept = [hit for hit in page.hits
+                    if _visible_memory(hit, scope or None)
+                    and (not exclude_session or hit.get("sessionKey") != exclude_session)]
+            return [_hit(hit) for hit in kept]
 
         def read(operation_id: str) -> list[dict[str, Any]]:
             arguments: dict[str, Any] = {
@@ -1290,6 +1328,17 @@ class SharedMemory:
             experiences.append({**item, "editable": item.get("person") == owner})
         if scope and not scope.get("include_team"):
             return experiences, []
+        if isinstance(self.plane, CorePlane):
+            # 核心模式没有独立的技能库：技能也是记忆，按 kind=skill 检索。
+            page = self.recall_query(
+                query=query, top_k=5, kinds=["skill"], scope_filter=["global", "profile"],
+                member_persons=visibility.get("member_persons"), projects=visibility.get("projects"),
+                member_scopes=visibility.get("member_scopes"), include_team=True,
+            )
+            skills = [{"name": str(hit.get("name") or str(hit.get("content") or "")[:40]),
+                       "description": str(hit.get("content") or "")}
+                      for hit in page.hits[:5] if _visible_memory(hit, scope)]
+            return experiences, skills
 
         def search(operation_id: str) -> list[dict[str, Any]]:
             data = self.plane.call("lk_skill_search", {"operation_id": operation_id, "profile": self.profile,
@@ -1783,7 +1832,7 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "snippet": str(item.get("content") or ""),
         "score": score,
-        "sessionId": str(metadata.get("sessionKey") or item.get("session_id") or ""),
+        "sessionId": str(metadata.get("sessionKey") or item.get("session_id") or item.get("sessionKey") or ""),
         "kind": str(item.get("kind") or ""),
         "id": str(item.get("id") or ""),
         "name": str(metadata.get("name") or ""),
@@ -1793,15 +1842,16 @@ def _hit(item: dict[str, Any]) -> dict[str, Any]:
 def _experience_hit(item: dict[str, Any]) -> dict[str, Any]:
     """沉淀内部使用的字段，不改变公开召回接口。"""
     meta = _meta(item)
-    return {**_public_hit(item), "name": str(meta.get("name") or ""), "reviewStatus": str(meta.get("status") or ""),
-            "taskKey": str(meta.get("taskKey") or "")}
+    return {**_public_hit(item), "name": str(meta.get("name") or item.get("name") or ""),
+            "reviewStatus": str(meta.get("status") or item.get("reviewStatus") or ""),
+            "taskKey": str(meta.get("taskKey") or item.get("taskKey") or "")}
 
 
 def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
     metadata = _meta(item)
     hit = _hit(item)
     try:
-        recall_count = int(item.get("recall_count") or 0)
+        recall_count = int(item.get("recall_count", item.get("recallCount")) or 0)
     except (TypeError, ValueError):
         recall_count = 0
     result: dict[str, Any] = {
@@ -1810,18 +1860,21 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "score": hit["score"],
         "kind": hit["kind"],
         "scope": str(item.get("scope") or ""),
-        "agent": str(metadata.get("agent") or ""),
-        "person": str(metadata.get("person") or metadata.get("agent") or ""),
-        "layer": str(metadata.get("layer") or "member"),
-        "origin": str(metadata.get("origin") or "agent"),
+        "agent": str(metadata.get("agent") or item.get("agent") or ""),
+        "person": str(metadata.get("person") or item.get("person") or metadata.get("agent") or item.get("agent") or ""),
+        "layer": str(metadata.get("layer") or item.get("layer") or "member"),
+        "origin": str(metadata.get("origin") or item.get("origin") or "agent"),
         "sessionKey": hit["sessionId"],
-        "project": str(metadata.get("project") or ""),
-        "createdAt": _iso(_timestamp(item.get("created_at"))),
-        "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("created_at"))),
-        "matchSource": str(item.get("match_source") or ""),
+        "project": str(metadata.get("project") or item.get("project") or ""),
+        "createdAt": _iso(_timestamp(item.get("created_at") or item.get("createdAt"))),
+        "occurredAt": _iso(_timestamp(item.get("occurred_at") or item.get("occurredAt") or item.get("created_at") or item.get("createdAt"))),
+        "matchSource": str(item.get("match_source") or item.get("matchSource") or ""),
         "recallCount": recall_count,
-        "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
+        "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at") or item.get("lastRecalledAt"))),
     }
+    for key in ("name", "reviewStatus", "taskKey"):
+        if isinstance(item.get(key), str) and item[key]:
+            result[key] = item[key]
     if metadata.get("validFrom") and metadata.get("validTo"):
         result.update(validFrom=metadata["validFrom"], validTo=metadata["validTo"])
     raw_device = metadata.get("device")

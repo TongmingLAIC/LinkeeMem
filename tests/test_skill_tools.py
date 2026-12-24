@@ -53,7 +53,7 @@ class SkillToolTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
                 mock.patch("linkeemem.paths.load_dotenv", return_value=False), \
-                mock.patch.dict(os.environ, {"LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution"}):
+                mock.patch.dict(os.environ, {"LINKEE_DATA_ROOT": f"{tmp}/memory", "SKILL_EVOLUTION_DATA_DIR": f"{tmp}/evolution", "LINKEE_CORE": "legacy"}):
             app = build_app()
             try:
                 cls.local_tools = {tool["name"]: tool for tool in app.tool_definitions()}

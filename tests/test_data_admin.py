@@ -19,6 +19,7 @@ class DataAdminTests(unittest.TestCase):
         base = Path(self._tmp.name)
         self.env = {
             **os.environ,
+            "LINKEE_CORE": "legacy",
             "LINKEE_DATA_ROOT": str(base / "memory"),
             "SKILL_EVOLUTION_DATA_DIR": str(base / "evolution"),
             "LINKEE_BACKUP_DIR": str(base / "backups"),

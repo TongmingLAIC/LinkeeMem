@@ -46,6 +46,7 @@ class EngineEventTimeTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self._tmp.name)
         self._env = mock.patch.dict(os.environ, {
+            "LINKEE_CORE": "legacy",
             "LINKEE_DATA_ROOT": str(root / "memory"),
             "SKILL_EVOLUTION_DATA_DIR": str(root / "evolution"),
         })

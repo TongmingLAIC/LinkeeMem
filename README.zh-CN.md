@@ -160,9 +160,9 @@ uv run --locked python scripts/render_mcp_config.py
 
 <a id="core-preview"></a>
 
-### 新核心预览（C6）
+### 核心引擎
 
-默认仍使用 `LINKEE_CORE=legacy`。请在独立测试实例中选择空库，例如 `LINKEE_PROFILE=core-preview`。设置 `LINKEE_CORE=core` 后重启并刷新 MCP 工具清单。预览共支持 32 个工具，实际可见范围取决于权限和配置。
+核心引擎是默认后端（`LINKEE_CORE=core`，不设该变量时也走核心）。升级后重启并刷新 MCP 工具清单。共支持 42 个工具，实际可见范围取决于权限和配置。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
@@ -170,10 +170,11 @@ uv run --locked python scripts/render_mcp_config.py
 - 看不懂项目缩写或别名时调用 `term_lookup`，传 `{"text":"使用 WMS"}` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。术语表存在核心库里，通过 `/admin/terms` 系列接口维护；术语保存后，已有记忆和片段都能用标准词或别名查到。
 - 暂停任务时调用 `session_checkpoint`，传 `{"session_key":"weekly","note":"核对新版模板"}`。回到同一项目后，向 `memory_brief` 传 `{"session_key":"weekly"}`。简报默认列出团队、个人和会话三区，可用 `sections` 选择需要的分区。
 
+- 经验沉淀支持两种方式。`evolution_ingest` 按 `sessionKey` 保存对话原话：配置了模型时由服务线程在后台提炼经验；没配置时返回 `needsModel` 和提示词，由宿主模型作答后用 `evolution_continue` 提交。`evolution_run` 可立即提炼某个会话，`evolution_status`、`dream_status` 查看进度。`dream_configure` 在个人实例中配置后台模型。`shortcut_list`、`shortcut_invoke`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理常用指令。
 - 用 `conflict_list` 查看冲突单、`conflict_resolve` 裁决，用 `memory_forget_topic` 先预览再按主题归档，用 `memory_share` 把本人的有效记忆提交团队共享。后台整理线程随服务运行；管理员通过 `/admin/tidy`、`/admin/conflicts`、`/admin/shares`、`/admin/departures` 管理整理单、冲突、共享和离职处置。
 - 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索；表格用 `db_import_records` 导入，`db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`。
 
-首次写入旧预览库前会备份并将 `core.db` 升至 v6。旧引擎的 `memory.db` 保持原样；迁移单个库用 `uv run --locked python scripts/migrate_core.py --library <库名>`，会先备份旧库，再把记忆、原话片段、文档块和图谱边映射进 `core.db` 并按 id 对账。管理平台页面暂不支持新核心，接口可用。恢复原库名和 `legacy` 后重启即可切回。详见[升级说明](docs/升级说明.md)。
+首次写入旧库前会备份并将 `core.db` 升至 v7。管理平台已适配核心引擎：概览、记忆、知识库、表格、图谱、整理、冲突、离职、共享和设置页面可用；旧版经验、素材、记录、事件管理接口返回 400，并提示改用对应工具。旧引擎（`LINKEE_CORE=legacy`）仅保留用于读取旧的 `memory.db`。迁移单个库用 `uv run --locked python scripts/migrate_core.py --library <库名>`，会先备份旧库，再把记忆、原话片段、文档块和图谱边映射进 `core.db` 并按 id 对账；迁完后旧库改名为 `memory.db.migrated`。详见[升级说明](docs/升级说明.md)。
 
 ### 启动
 
@@ -267,9 +268,9 @@ uv run --locked python scripts/run_http.py
 
 ## 召回
 
-[C3 预览](#core-preview)的 `memory_recall` 默认使用 `include=["memory","segments","evidence"]`，也接受 `records` 作为 `segments` 的别名。`budget` 是字数预算，默认 4000，范围 1 至 50000。默认开启重排（`rerank=true`）。`expand` 默认 0，设为 1 可在本地补查一次关键词。用 `between` 指定时间范围，支持两个 ISO 时间或毫秒时间戳。问题里带单号时，在 `include` 里加 `events` 可一并取回这件事的经过，最多 5 个事件、每个 8 条成员、整块 1200 字。
+`memory_recall` 默认使用 `include=["memory","segments","evidence"]`，也接受 `records` 作为 `segments` 的别名。`budget` 是字数预算，默认 4000，范围 1 至 50000。默认开启重排（`rerank=true`）。`expand` 默认 0，设为 1 可在本地补查一次关键词。用 `between` 指定时间范围，支持两个 ISO 时间或毫秒时间戳。问题里带单号时，在 `include` 里加 `events` 可一并取回这件事的经过，最多 5 个事件、每个 8 条成员、整块 1200 字。
 
-默认的 `legacy` 模式下，配置向量模型后，`memory_recall` 会合并两路结果。
+核心引擎按以下两路合并召回：
 
 - **关键词**：SQLite FTS5。中文不按空格切，按相邻两个字配对，“王五什么时候去健身”能找到“王五每周三下午去健身房”。查询里至少 20% 的词出现在一条记忆中才算命中（`LINKEE_RECALL_MIN_COVERAGE`，默认 0.2）。
 - **向量**：能找到换了说法的内容，“李四爱喝什么茶”能找到“李四喜欢喝绿茶”。余弦相似度达到 0.4 才算命中（`LINKEE_RECALL_MIN_SIMILARITY`，默认 0.4；不同模型的分数分布不同，换模型后可按实际情况调）。

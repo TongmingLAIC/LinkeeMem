@@ -65,6 +65,7 @@ def isolated_env(extra: dict[str, str] | None = None):
         "LINKEE_LLM_BASE_URL",
         "LINKEE_LLM_API_KEY",
         "LINKEE_LLM_MODEL",
+        "LINKEE_CORE",
     )
     previous = {k: os.environ.get(k) for k in keys}
     reset_registry_cache()
@@ -76,6 +77,7 @@ def isolated_env(extra: dict[str, str] | None = None):
         os.environ["SKILL_EVOLUTION_DATA_DIR"] = str(root / "evolution")
         os.environ["LINKEE_PROFILE"] = "shared"
         os.environ["LINKEE_MEMORY_EMBEDDING_PROVIDER"] = "none"
+        os.environ["LINKEE_CORE"] = "legacy"
         if extra:
             os.environ.update(extra)
         try:

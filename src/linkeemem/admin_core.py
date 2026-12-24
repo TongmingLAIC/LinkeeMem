@@ -31,11 +31,20 @@ def core_database(workspace: str) -> Path:
 
 
 def is_core(workspace: str) -> bool:
-    """库目录里是 core.db 而不是 memory.db 时，管理接口走核心适配。"""
+    """库目录里是 core.db 而不是 memory.db 时，管理接口走核心适配。
+
+    还没写入过的新库在默认的核心模式下也按核心展示；显式 legacy 时才回旧页面。
+    """
     if not _profile_name(workspace):
         return False
     path = core_database(workspace)
-    return path.is_file() and not path.with_name("memory.db").exists()
+    if path.with_name("memory.db").exists():
+        return False
+    if path.is_file():
+        return True
+    from linkeemem.memory_port import core_mode
+
+    return core_mode()
 
 
 def _epoch(value: Any) -> float | None:

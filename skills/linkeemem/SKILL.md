@@ -7,23 +7,24 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 同一授权范围内的智能体共享记忆。调用前先确定内容所在的域，再选择对应的 MCP 连接和可用工具。
 
-## 新核心预览（C6）
+## 核心引擎
 
-握手说明标明新核心模式时，按当前身份的工具清单执行本节。C6 支持以下 32 个工具（按权限过滤后可能更少）。默认 `legacy` 模式继续按下文的通用流程操作。
+本服务默认使用核心引擎，按当前身份的工具清单执行本节。共 42 个工具（按权限过滤后可能更少）。按路径读服务器文件的旧工具（`kb_add_path`、`db_import_path`、`raw_file_read`，均仅本地）以及 `operation_*`、`workspace_*`、`build_*`、`skill_*` 不在核心引擎提供，调用会返回说明 `note`；下文的通用流程选工具以本节为准。
 
 - 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。
 - 查询约定用 `memory_recall`，传 `query`。默认 `include=["memory","segments","evidence"]`，`records` 也可指原文片段。`budget` 默认 4000 字，可设为 1 至 50000。默认 `rerank=true`、`expand=0`。要串联多条线索时设 `expand=1`，在当前可见范围内补查一次。看到 `conflict` 时列出不同说法，请用户确认。
 - 只核对原文用 `records_search`。可用 `source_type` 限定来源，用 `between` 指定起止 ISO 时间或毫秒时间戳。
 - 按单号查经过用 `event_read`，传 `key`、`id` 或 `between` 三选一。`records_search` 与 `memory_recall` 可在 `include` 里加 `events`，一起取回相关事件。成员超过一页时把 `cursor` 传给下一次 `event_read`。需要事件卡时传 `card=true`；事件带 `needsModel` 时，用当前模型按 `prompt` 只输出 JSON 作为事件卡建议。
 - 看不懂项目缩写、别名或专有名词时用 `term_lookup`，传 `text` 查标准词和释义，传 `{"list":true}` 浏览当前项目的术语。查到的标准词可用于 `memory_recall`。
-- 用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话。`evolution_ingest` 在预览中只保存原话。把同人、同层、同项目的有效片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。跟踪同一属性时复用稳定的 `subject`。
+- 用 `records_ingest` 导入记录，`memory_import_conversation` 导入历史对话。把同人、同层、同项目的有效片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。跟踪同一属性时复用稳定的 `subject`。
+- 一段有步骤、有坑的任务结束后用 `evolution_ingest` 按 `sessionKey` 保存原话并沉淀经验。实例配置了模型时，服务在后台排队提炼（返回 `triggered=true`）；没配置时返回 `needsModel` 和 `summary`，用当前智能体自己的模型按 `prompt` 只输出 JSON，再调用 `evolution_continue` 提交。要立即提炼某个会话用 `evolution_run`；查看进度用 `evolution_status`、`dream_status`。提炼出的经验是 `pending` 的成员层记忆（`origin=model`），可在 `memory_recall` 结果中看到 `reviewStatus`。个人实例可用 `dream_configure` 调整后台沉淀时机。`shortcut_list`、`shortcut_invoke` 调用常用指令，`shortcut_create`、`shortcut_update`、`shortcut_delete` 维护。
 - 已知 id 时用 `memory_get` 查记忆或原文，需要归档时用 `memory_forget`。用 `session_checkpoint` 保存本人进度和下一步，传 `session_key` 和 `note`。在同一项目用相同会话号续接。
 
 - 看到冲突时用 `conflict_list` 查看待处理冲突单，用 `conflict_resolve` 按 id 裁决（`pick`、`merge`、`scope`、`dismiss`、`undo`）。按主题遗忘先调用 `memory_forget_topic` 预览，等用户选定后带原 `query`、`ids`、`confirm_token` 和 `dry_run=false` 归档。想把本人的有效记忆共享到团队时用 `memory_share`，等待管理员审批。
 - 团队公共资料：文档用 `kb_add_text` 写入、`kb_add_file`（仅本地）写入本地文件，`kb_search` 检索，`kb_list_documents`、`kb_count` 查看；表格用 `db_import_records` 导入，`db_list_tables`、`db_describe_table` 核对后用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities`、`graph_neighbors`、`graph_traverse` 查询。私密偏好和事实仍用 `memory_save`。
 - `kb_add_path`、`db_import_path`、`raw_file_read`（均仅本地）以及 `workspace_*`、`build_*` 等旧工具在核心模式下不再提供，调用会返回说明 `note`。
 
-预览不提供下文的网关和后台沉淀。未获得原文访问权限时，只引用实际返回的内容。
+未获得原文访问权限时，只引用实际返回的内容。
 
 ### 本机记忆网关
 

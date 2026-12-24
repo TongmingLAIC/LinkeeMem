@@ -160,9 +160,9 @@ The first run creates `integrations/mcp.json` with absolute paths and the compac
 
 <a id="core-preview"></a>
 
-### Core preview (C6)
+### Core engine
 
-The default remains `LINKEE_CORE=legacy`. On a separate test instance, choose an unused profile such as `LINKEE_PROFILE=core-preview`. Set `LINKEE_CORE=core`, restart and refresh the MCP tool list. The preview supports 32 tools, subject to permissions and configuration.
+The core engine is the default (`LINKEE_CORE=core`, also used when the variable is unset). Restart and refresh the MCP tool list after upgrading. It supports 42 tools, subject to permissions and configuration.
 
 - Import records with `records_ingest` and conversations with `memory_import_conversation` or `evolution_ingest`. Pass the returned segment IDs as `evidence` to `memory_save` or `memory_save_batch`. Use `memory_get` to inspect an ID and `memory_forget` to archive it.
 - Call `memory_recall` with `{"query":"weekly report format","budget":1200}` to get conclusions, original segments and visible evidence. Use `records_search` to check just the original text.
@@ -170,10 +170,11 @@ The default remains `LINKEE_CORE=legacy`. On a separate test instance, choose an
 - Call `term_lookup` with `{"text":"using WMS"}` to resolve an abbreviation or alias to its standard term and definition, or with `{"list":true}` to list the terms of the current project. The vocabulary lives in the core database and is maintained through the `/admin/terms` endpoints. Once a term is saved, existing memories and records are found by the standard term and by its aliases.
 - Save progress with `session_checkpoint` and `{"session_key":"weekly","note":"Verify the new template"}`. Resume in the same project with `memory_brief` and `{"session_key":"weekly"}`. The brief includes team, member and session sections by default. Use `sections` to select a subset.
 
+- Experience precipitation works in two ways. `evolution_ingest` saves a conversation's raw turns per `sessionKey`. When a model is configured, the server thread refines experiences in the background; otherwise the call returns `needsModel` with a prompt and schema, and the host model answers with `evolution_continue`. Call `evolution_run` to refine a session now, and `evolution_status` or `dream_status` to check progress. `dream_configure` sets the background model for personal instances. `shortcut_list`, `shortcut_invoke`, `shortcut_create`, `shortcut_update` and `shortcut_delete` manage saved shortcuts.
 - Use `conflict_list` and `conflict_resolve` to review and settle conflicts, `memory_forget_topic` to preview and archive a topic, and `memory_share` to propose a memory for the team. Background tidy runs on the server thread; admins manage proposals, shares and departures through `/admin/tidy`, `/admin/conflicts`, `/admin/shares` and `/admin/departures`.
-- Team materials: add documents with `kb_add_text` or `kb_add_file` and search them with `kb_search`; import rows with `db_import_records` and query them with `db_query_sql`; write relations with `graph_upsert_triples` and read them with `graph_schema`, `graph_search_entities`, `graph_neighbors` and `graph_traverse`. Legacy path-based tools such as `kb_add_path`, `workspace_*` and `build_*` return a `note` explaining they are not needed in core mode.
+- Team materials: add documents with `kb_add_text` or `kb_add_file` and search them with `kb_search`; import rows with `db_import_records` and query them with `db_query_sql`; write relations with `graph_upsert_triples` and read them with `graph_schema`, `graph_search_entities`, `graph_neighbors` and `graph_traverse`. Legacy path-based tools such as `kb_add_path`, `workspace_*` and `build_*` return a `note` explaining they are not needed in the core engine.
 
-The first write backs up an older preview database and upgrades it to `core.db` schema v6. Legacy `memory.db` files stay in place; migrate one library with `uv run --locked python scripts/migrate_core.py --library <name>`, which backs up the old database, maps memories, summary segments, document chunks and graph edges into `core.db`, and reconciles by id. The admin console does not support the new core; use its API endpoints. Restore the original profile and `legacy` setting and restart to switch back. See the [upgrade notes](docs/升级说明.md).
+The first write backs up an older database and upgrades it to `core.db` schema v7. The admin console supports the core engine: overview, memories, knowledge base, tables, graph, tidy, conflicts, departures, shares and settings are available; legacy experience, material, record and event admin endpoints return 400 and point to the corresponding tools. The legacy engine (`LINKEE_CORE=legacy`) is kept only to read old `memory.db` libraries. Migrate one library with `uv run --locked python scripts/migrate_core.py --library <name>`, which backs up the old database, maps memories, summary segments, document chunks and graph edges into `core.db`, and reconciles by id. After migration the old database is renamed `memory.db.migrated`. See the [upgrade notes](docs/升级说明.md).
 
 ### Start
 
@@ -267,9 +268,9 @@ The handshake instructions are a piece of text handed to the client at handshake
 
 ## Recall
 
-In the [C3 preview](#core-preview), `memory_recall` defaults to `include=["memory","segments","evidence"]`. `records` is an alias for `segments`. The `budget` is 4,000 characters by default and accepts 1–50,000. Reranking is on by default (`rerank=true`). Set `expand=1` for one additional local keyword search. The default is `0`. Use `between` with two ISO timestamps or epoch milliseconds to restrict the time range. When the query carries an order or tracking number, add `events` to `include` to get the related events as well: at most 5 events, 8 members each and 1,200 characters for the whole block.
+`memory_recall` defaults to `include=["memory","segments","evidence"]`. `records` is an alias for `segments`. The `budget` is 4,000 characters by default and accepts 1–50,000. Reranking is on by default (`rerank=true`). Set `expand=1` for one additional local keyword search. The default is `0`. Use `between` with two ISO timestamps or epoch milliseconds to restrict the time range. When the query carries an order or tracking number, add `events` to `include` to get the related events as well: at most 5 events, 8 members each and 1,200 characters for the whole block.
 
-In the default `legacy` mode, `memory_recall` combines two routes when an embedding model is configured.
+The routes below are combined by the core engine:
 
 - **Keywords**: SQLite FTS5. Chinese is not split on spaces but into adjacent character pairs, so "王五什么时候去健身" finds "王五每周三下午去健身房". A memory counts as a match when at least 20% of the query terms appear in it (`LINKEE_RECALL_MIN_COVERAGE`, default 0.2).
 - **Vectors**: find content phrased differently, so "李四爱喝什么茶" finds "李四喜欢喝绿茶". A cosine similarity of 0.4 is required (`LINKEE_RECALL_MIN_SIMILARITY`, default 0.4; score distributions differ between models, adjust after switching).

@@ -22,7 +22,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 def environment(data: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LINKEE", "SKILL_EVOLUTION"))}
     env.update({
-        "LINKEE_PROFILE": "shared", "LINKEE_DATA_ROOT": str(data / "memory"),
+        "LINKEE_PROFILE": "shared", "LINKEE_CORE": "legacy", "LINKEE_DATA_ROOT": str(data / "memory"),
         "SKILL_EVOLUTION_DATA_DIR": str(data / "evolution"), "LINKEE_REQUEST_TIMING": "0",
         "PYTHON_DOTENV_DISABLED": "1", "ANONYMIZED_TELEMETRY": "False",
         "LINKEE__DB__DIALECT": "sqlite", "LINKEE__DB__DSN": "",

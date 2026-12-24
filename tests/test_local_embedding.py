@@ -387,7 +387,8 @@ class LocalEmbeddingServerTests(_FakeModelCase):
         self.assertEqual(self.call("memory_recall", {"query": "李四爱喝什么茶"})["results"], [])
 
     def test_backfill_script_reports_the_local_model(self):
-        self.start()
+        # 回填脚本只回填旧引擎的 memory.db 向量，按旧模式建库。
+        self.start(LINKEE_CORE="legacy")
         self.call("memory_save", {"content": "李四喜欢喝绿茶", "person": "李四"})
         module, script = load_script()
         out = io.StringIO()

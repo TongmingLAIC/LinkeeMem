@@ -467,8 +467,7 @@ class EvolutionService:
             finally:
                 _dream_library.reset(pinned)
                 current_profile.reset(token)
-        from linkeemem.event_cards import run as run_event_cards
-        cards = run_event_cards(self.llm)
+        cards = self._event_cards()
         self._default_store.mark_dream_run(now)
         return {
             "ran": True,
@@ -477,6 +476,25 @@ class EvolutionService:
             **({"eventCards": cards} if cards else {}),
             "dream": self.status()["dream"],
         }
+
+    def _event_cards(self) -> list[dict[str, Any]]:
+        """生成事件卡：核心模式按各库 core.db 生成，旧引擎走事件表。"""
+        from linkeemem.memory_port import CorePlane, core_mode
+        from linkeemem.paths import memory_root
+
+        if not core_mode():
+            from linkeemem.event_cards import run as run_event_cards
+            return run_event_cards(self.llm)
+        from linkeemem.core import Core
+        from linkeemem.event_cards import run_core
+
+        outcomes: list[dict[str, Any]] = []
+        for path in sorted((memory_root() / "storage").glob("*/core.db")):
+            try:
+                outcomes.extend(run_core(Core(path), self.llm))
+            except Exception as exc:  # noqa: BLE001 单个库出错不挡其他库的事件卡
+                _log.warning("event_cards_failed", extra={"library": path.parent.name, "err": repr(exc)})
+        return outcomes
 
     def _dream_actor(self) -> dict[str, str]:
         from linkeemem.auth import current_access, current_auth, current_project
@@ -1376,6 +1394,10 @@ class EvolutionService:
 
     def _unpublish_experience_skill(self, experience_id: str, skill: str) -> None:
         """旧版归档后，它发布出去的技能也从团队的技能库里撤下。撤不下不影响这次修订，只记一笔。"""
+        from linkeemem.memory_port import core_mode
+
+        if core_mode():
+            return  # 核心模式的技能是记忆，修订时旧版本已随 supersedes 归档
         from linkeemem.experience_skills import unpublish
 
         try:

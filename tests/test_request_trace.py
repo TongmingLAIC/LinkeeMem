@@ -25,6 +25,7 @@ class RequestTraceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.temp.cleanup)
         self.env = mock.patch.dict(os.environ, {
+            "LINKEE_CORE": "legacy",
             "LINKEE_DATA_ROOT": self.temp.name, "LINKEE_REQUEST_TIMING": "1",
             "LINKEE_REQUEST_MAX_RECORDS": "10000", "LINKEE_REQUEST_RETENTION_DAYS": "7",
         })
@@ -212,7 +213,7 @@ for index in range(6):
         from linkeemem.server import build_app
         from linkeemem.http_transport import HttpTransport
         env = {key: value for key, value in os.environ.items() if not key.startswith(("LINKEE_", "SKILL_EVOLUTION_"))}
-        env.update(LINKEE_DATA_ROOT=self.temp.name, SKILL_EVOLUTION_DATA_DIR=str(Path(self.temp.name) / "evolution"), LINKEE_REQUEST_TIMING="1", LINKEE_LOCAL_CONSOLE="0")
+        env.update(LINKEE_CORE="legacy", LINKEE_DATA_ROOT=self.temp.name, SKILL_EVOLUTION_DATA_DIR=str(Path(self.temp.name) / "evolution"), LINKEE_REQUEST_TIMING="1", LINKEE_LOCAL_CONSOLE="0")
         with mock.patch.dict(os.environ, env, clear=True):
             app = build_app()
             try:

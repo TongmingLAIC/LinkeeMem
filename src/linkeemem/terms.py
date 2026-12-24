@@ -52,12 +52,29 @@ def _path(profile: str) -> Path:
     return memory_root() / "storage" / profile / "memory.db"
 
 
+def _core(profile: str):
+    """核心模式下术语存在 core.db 的实体表；旧引擎仍读 memory.db。"""
+    from linkeemem.memory_port import CorePlane, core_mode
+
+    if not core_mode():
+        return None
+    return CorePlane.library(profile)
+
+
 def list_terms(profile: str) -> list[dict[str, Any]]:
     """网关路由仅需当前库和项目的名称与别名，省略释义等其余字段。"""
+    core = _core(profile)
+    if core is not None:
+        project = current_project.get()
+        return [{"term": row["term"], "aliases": list(row["aliases"])}
+                for row in core.vocabulary(project)]
     return [{"term": row["term"], "aliases": list(row["aliases"])} for row in vocabulary(_path(profile))]
 
 
 def lookup(profile: str, text: str) -> list[dict[str, Any]]:
+    core = _core(profile)
+    if core is not None:
+        return core.lookup_terms(text, current_project.get())
     found = matches(text, vocabulary(_path(profile)))
     return [{k: list(row[k]) if k == "aliases" else row[k] for k in _FIELDS} for row in found]
 
