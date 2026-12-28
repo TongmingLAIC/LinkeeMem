@@ -7,6 +7,10 @@
 <p align="center">众忆 · The memory component of Linkee OS · A shared memory engine for multiple agents</p>
 
 <p align="center">
+  Companion admin platform: <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin">LinkeeMemAdmin</a> · teams, members, access tokens and memory governance (for enterprise team use)
+</p>
+
+<p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -25,6 +29,7 @@ The memory holds memory entries, documents, tables, a knowledge graph, and exper
 - **One memory, several entry points.** Local stdio and cloud HTTP expose the same data and the same memory tools; the few tools that read server paths exist only on local stdio (see [Cloud and teams](#cloud)). Agents on one machine share one project directory; agents of one team share one server.
 - **Works without a model.** Writing to and searching memory entries, documents, tables and the graph needs no model. Once a model is configured, the service turns conversations into experiences and extracts facts from newly written material while it is idle. Only material written as text or records takes that step; files uploaded from your machine leave an upload record, see [Cloud and teams](#cloud).
 - **From memory to experience.** The conversation of a multi-step task can settle into a reusable experience and, once evaluated, become a skill. This capability was contributed by ZTE; see [Acknowledgements](#acknowledgements).
+- **Team management has a companion admin platform.** Personal use needs only LinkeeMem; for enterprise teams, run the separate [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) platform, which registers teams, members and clients, issues and revokes access tokens, isolates memories per person and per team, and reviews team proposals, experiences and member self-service views. It is a separate repository and works through LinkeeMem's `/admin` API, see [Cloud and teams](#cloud).
 
 <a id="architecture"></a>
 

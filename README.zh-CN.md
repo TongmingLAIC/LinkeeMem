@@ -7,6 +7,10 @@
 <p align="center">灵玑（Linkee OS）的记忆能力组件 · 面向多智能体的共享记忆引擎</p>
 
 <p align="center">
+  配套管理平台：<a href="https://github.com/TongmingLAIC/LinkeeMemAdmin">LinkeeMemAdmin</a> · 团队、成员、访问令牌与记忆治理（企业团队使用时配置）
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
@@ -25,6 +29,7 @@
 - **一份记忆，多处接入。** 本地 stdio 和云端 HTTP 两种入口使用同一份数据和同一套记忆工具，读取服务器路径的少数工具只在本地 stdio 提供（见[云端与团队](#cloud)）。同一台机器上的智能体共用一个项目目录，同一个团队的智能体共用一台服务器。
 - **不配模型也能用。** 记忆条目、文档、表格、图谱的写入和检索都不需要模型。配上模型后，服务在空闲时把对话收成经验、从新写入的资料里抽出事实。进这一步的是用正文和记录写入的资料；从本机文件上传的只留上传记录，见[云端与团队](#cloud)。
 - **记忆转化成经验。** 一段多步骤任务的对话可以沉淀为可复用的经验，评测通过后成为技能。这部分能力由中兴提供，见[致谢](#acknowledgements)。
+- **团队管理有配套的管理平台。** 个人自用只需要 LinkeeMem；企业团队使用时，另起 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 管理平台，负责登记团队、成员和接入端，签发和吊销访问令牌，划分按人、按团队的记忆隔离，审核团队提案、经验与成员登录查看自己的记忆。管理平台是独立的仓库，通过 LinkeeMem 的 `/admin` 接口工作，见[云端与团队](#cloud)。
 
 <a id="architecture"></a>
 
