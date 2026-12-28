@@ -297,7 +297,7 @@ mem.example.com {
 
 如果浏览器会从别的站点调用，把该站点的 Origin 放进 `LINKEE_HTTP_ALLOWED_ORIGINS`，多个值用逗号分开。`localhost`、`127.0.0.1` 和 `::1` 默认允许，没有 Origin 的本地客户端不受这项限制。支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，令牌换成服务器实际使用的令牌。令牌放在每个开发者自己的 MCP 配置里，不要写进仓库。只接受本地启动命令的智能体，可以在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。
 
-上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只接受管理令牌，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作，详见它的 README。
+上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只接受管理令牌，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作；第一次配置可以照着它的[快速上手](https://github.com/TongmingLAIC/LinkeeMemAdmin/blob/master/docs/快速上手.md)一步步做，详见它的 README。
 
 `/admin` 下还有一组只读的汇总接口，两种模式都有，内置页面和管理平台都用它们：`overview`、`memories`、`memory`、`shortcuts`、`kb`、`db`、`graph`、`skills`、`evolution`、`libraries` 和 `dream`。它们直接读各个库的落盘文件，不经过 MCP 工具，也不写任何东西。
 
