@@ -139,7 +139,9 @@ class TidyRoutes(unittest.TestCase):
         self.request("conflicts/resolve", self.world.member, body={"id": pid, "action": "scope", "scopes": scopes})
         self.assertFalse(detect_write("alpha", payload["a"]))
         hits = self.app.call_tool("memory_recall", {"query": "仓储预算500元", "person": "zhangsan"})["results"]
-        self.assertEqual([h["id"] for h in hits], ids[::-1])
+        # 时间范围已过的那条不再被召回（有效期规则），但 memory_get 仍可读；仍在窗口内的照常召回。
+        self.assertEqual([h["id"] for h in hits], [ids[1]])
+        self.assertTrue(self.app.call_tool("memory_get", {"id": ids[0]})["found"])
         self.request("conflicts/undo", self.world.member, body={"id": pid})
         (pending,) = self.request("conflicts", self.world.member)["items"]
         self.request("conflicts/dismiss", self.world.member, body={"id": pending["id"]})

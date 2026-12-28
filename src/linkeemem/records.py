@@ -192,7 +192,7 @@ def _filters(*, visibility=None, person="", layer="", project=None, device_id=""
         bind.extend(bounds)
     SQLiteMemoryStore._visibility_filters(clauses, bind, projects=visibility.get("projects"),
         member_scopes=visibility.get("member_scopes"), member_persons=visibility.get("member_persons"),
-        include_team=visibility.get("include_team", False), kind_column="source_type")
+        include_team=visibility.get("include_team", False), kind_column="source_type", has_metadata=False)
     return " AND ".join(clauses), bind
 
 

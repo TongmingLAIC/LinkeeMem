@@ -7,6 +7,10 @@
 <p align="center">灵玑（Linkee OS）的记忆能力组件 · 面向多智能体的共享记忆引擎</p>
 
 <p align="center">
+  配套管理平台：<a href="https://github.com/TongmingLAIC/LinkeeMemAdmin">LinkeeMemAdmin</a> · 团队、成员、访问令牌与记忆治理（企业团队使用时配置）
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
@@ -25,6 +29,7 @@
 - **一份记忆，多处接入。** 本地 stdio 和云端 HTTP 两种入口使用同一份数据和同一套记忆工具，读取服务器路径的少数工具只在本地 stdio 提供（见[云端与团队](#cloud)）。同一台机器上的智能体共用一个项目目录，同一个团队的智能体共用一台服务器。
 - **不配模型也能用。** 记忆条目、文档、表格、图谱的写入和检索都不需要模型。配上模型后，服务在空闲时把对话收成经验、从新写入的资料里抽出事实。进这一步的是用正文和记录写入的资料；从本机文件上传的只留上传记录，见[云端与团队](#cloud)。
 - **记忆转化成经验。** 一段多步骤任务的对话可以沉淀为可复用的经验，评测通过后成为技能。这部分能力由中兴提供，见[致谢](#acknowledgements)。
+- **团队管理有配套的管理平台。** 个人自用只需要 LinkeeMem；企业团队使用时，另起 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 管理平台，负责登记团队、成员和接入端，签发和吊销访问令牌，划分按人、按团队的记忆隔离，审核团队提案、经验与成员登录查看自己的记忆。管理平台是独立的仓库，通过 LinkeeMem 的 `/admin` 接口工作，见[云端与团队](#cloud)。
 
 <a id="architecture"></a>
 
@@ -92,9 +97,10 @@
 几个约定：
 
 - `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。团队汇总只接收团队层或已审批的来源。先用 `memory_rollup` 获取候选，再将返回的 `rollupId` 和每项的来源编号 `sources` 交给 `memory_rollup_commit`。
+- 团队记忆可以只面向某些人或某些小组：元数据 `audience` 写 `{"persons": [...], "groups": [...]}`，两组都为空表示全团队；成员令牌里的 `groups` 声明（由管理平台按小组成员写入）决定能看到哪些小组的记忆，管理员和 `team_bot` 看全部。一条已通过的团队记忆对不同的人有不同但都成立的解读时，成员用 `memory_perspective` 并列写下自己的视角（不改正文、不隐藏这条记忆，召回结果的 `perspectives` 会带上），管理员在管理端合并进正文或忽略；成员用 `memory_confirm` 确认符合自己的经历，多人确认数（`confirmCount`）展示给审核人；`memory_flag` 仍用于内容确实不对或过时的情况。
 - 会话偏好默认核对用户原话（`LINKEE_DREAM_PREFERENCES=strict`），设为 `legacy` 可恢复旧规则，`off` 关闭抽取。新经验需要任务重复出现。个人模式可在记忆详情评测经验。见[升级说明](docs/升级说明.md)。
 - PDF 默认在本机解析。仅在允许向外部服务提交文件时设置 `LINKEE_MINERU=auto` 或 `on`。团队配额在保存库设置后生效。`memory_brief` 支持分区和字数预算，`shortcut_invoke` 返回常用语并记录使用次数。
-- 后台默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后开始沉淀；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。
+- 后台默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后开始沉淀；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。后台还会定期整理已有记忆（不需要模型）：过期的按 `validTo` 归档，同组完全重复的只留最新，个人层高度相近的合并成最新那条，归档记录保留正文并记下 `consolidatedInto`；团队层的近似条目、待审和被标记的团队记忆不自动合并。整理用 `dream_configure` 的 `consolidateEnabled` 开关。
 - 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理，单独存在 `data/evolution/evolution.sqlite`。
 - 模型出错时记忆的读写不受影响，只是经验和事实暂时生成不了。超时、限流和服务端错误会放回队列重试，最多 3 次；`evolution_status` 的 `lastModelError` 记录最近一次失败的时间和原因。
 
@@ -195,6 +201,8 @@ uv run --locked python scripts/run_http.py
 ### 内置页面
 
 两个入口都带一个不需要构建的页面，用来看一个库里都有什么：记忆按类型、层、成员和时间的分布，以及常用语、知识库、数据表、图谱和技能。图谱页有一张可以收起的全图，点一个实体看它连着什么，滚轮缩放、拖动平移。打开后粘贴一次令牌，令牌只留在当前标签页里。个人模式填共享令牌；团队模式填管理令牌，再选库。
+
+团队模式下还有一组 `/member/*` 只读接口（`me`、`overview`、`memories`、`memory`），给管理平台的成员登录视图用：只接受团队令牌，按令牌里的 `ws`、`sub`、`role` 过滤，成员只能看到团队共享的已通过记忆、自己的个人记忆和被授权可读的同事记忆；管理员角色令牌看全库有效记忆，`team_bot` 只看团队层，`ingestor` 返回 403，个人模式下返回 404。成员登录页和可视化在 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 管理端里。
 
 | 入口 | 页面地址 |
 |---|---|
@@ -339,7 +347,7 @@ mem.example.com {
 
 如果浏览器会从别的站点调用，把该站点的 Origin 放进 `LINKEE_HTTP_ALLOWED_ORIGINS`，多个值用逗号分开。`localhost`、`127.0.0.1` 和 `::1` 默认允许，没有 Origin 的本地客户端不受这项限制。支持远程 MCP 的智能体使用 `integrations/mcp.remote.example.json` 这一段，把地址换成服务器的 HTTPS 地址，令牌换成服务器实际使用的令牌。令牌放在每个开发者自己的 MCP 配置里，不要写进仓库。只接受本地启动命令的智能体，可以在本机运行一个转发程序，把 stdio 转到这个 HTTPS 地址。
 
-上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只接受管理令牌，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作，详见它的 README。
+上面这一把令牌就是正常的 MCP 接入，本地 stdio 和云端 HTTP 都这样用。**团队管理是企业增强**：需要按人、按团队隔离时，再设置 `LINKEE_AUTH_PUBLIC_KEY_FILE` 和 `LINKEE_ADMIN_TOKEN`。设置之后，云端 `/mcp` 只接受管理平台签发的令牌，`/admin` 只接受管理令牌，不要挂到公网主机名上。本地 stdio 不读取这两项。管理平台是单独的 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 仓库，团队、成员、令牌签发和待评测经验都在它上面操作；第一次配置可以照着它的[快速上手](https://github.com/TongmingLAIC/LinkeeMemAdmin/blob/master/docs/快速上手.md)一步步做，详见它的 README。
 
 `/admin` 下还有一组只读的汇总接口，两种模式都有，内置页面和管理平台都用它们：`overview`、`memories`、`memory`、`shortcuts`、`kb`、`db`、`graph`、`skills`、`evolution`、`libraries` 和 `dream`。它们直接读各个库的落盘文件，不经过 MCP 工具，也不写任何东西。
 

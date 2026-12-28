@@ -893,6 +893,9 @@ class SQLiteMemoryStore:
         team_cap: int | None = None,
         between: Sequence[float] | None = None,
         expansion_seeds: int = 0,
+        include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -921,6 +924,9 @@ class SQLiteMemoryStore:
             member_scopes=member_scopes,
             include_team=include_team,
             origins=origins,
+            include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         if not where:
             return []
@@ -983,6 +989,9 @@ class SQLiteMemoryStore:
         member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
         origins: Sequence[str] | None = None,
+        include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[MemoryItem]:
         """Return the most recent memories of the given kinds, newest event first.
 
@@ -1008,6 +1017,9 @@ class SQLiteMemoryStore:
             member_scopes=member_scopes,
             include_team=include_team,
             origins=origins,
+            include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         if not where:
             return []
@@ -1047,6 +1059,9 @@ class SQLiteMemoryStore:
         member_scopes: dict[str, Any] | None,
         include_team: bool,
         origins: Sequence[str] | None,
+        include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> tuple[str, list[Any]]:
         """The WHERE clause both reads share: which scopes count and which memories the reader may see.
 
@@ -1098,12 +1113,18 @@ class SQLiteMemoryStore:
             clauses.append("m.device_type=?")
             bind.append(device_type)
         self._visibility_filters(clauses, bind, projects=projects, member_scopes=member_scopes,
-                                 member_persons=member_persons, include_team=include_team)
+                                 member_persons=member_persons, include_team=include_team,
+                                 include_pending=include_pending,
+                                 team_person=team_person, team_groups=team_groups)
         return " AND ".join(clauses), bind
 
     @staticmethod
     def _visibility_filters(clauses: list[str], bind: list[Any], *, projects, member_scopes,
-                            member_persons, include_team: bool, kind_column: str = "kind") -> None:
+                            member_persons, include_team: bool, kind_column: str = "kind",
+                            include_pending: bool = False,
+                            team_person: str | None = None,
+                            team_groups: Sequence[str] | None = None,
+                            has_metadata: bool = True) -> None:
         if projects is not None:
             names = list(dict.fromkeys(["", *projects]))
             clauses.append(f"m.project IN ({','.join('?' for _ in names)})")
@@ -1131,6 +1152,56 @@ class SQLiteMemoryStore:
             bind.extend(people)
         if visible:
             clauses.append("(" + " OR ".join(visible) + ")")
+        if has_metadata:
+            # 团队记忆的受众范围：audience.persons / audience.groups 都为空的面向全团队；
+            # 收窄过的只给名单里的成员、所在小组的成员（team_person / team_groups）看。
+            if team_person is not None or team_groups:
+                person_match = "0"
+                if team_person:
+                    person_match = (
+                        "EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.audience.persons')) "
+                        "WHERE json_each.value = ?)"
+                    )
+                    bind.append(team_person)
+                names = [str(name).strip() for name in (team_groups or ()) if str(name).strip()]
+                group_match = "0"
+                if names:
+                    group_match = (
+                        "EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.audience.groups')) "
+                        f"WHERE json_each.value IN ({','.join('?' for _ in names)}))"
+                    )
+                    bind.extend(names)
+                clauses.append(
+                    "NOT (COALESCE(m.layer,'member')='team' AND "
+                    "(COALESCE(json_array_length(json_extract(m.metadata,'$.audience.persons')),0) + "
+                    "COALESCE(json_array_length(json_extract(m.metadata,'$.audience.groups')),0)) > 0 "
+                    f"AND NOT ({person_match} OR {group_match}))"
+                )
+            # 团队记忆的待审候选只有管理员（include_pending）看得到；已驳回的谁都不召回；没有 reviewStatus 的历史条目照常可读。
+            hidden = "('pending','rejected')" if not include_pending else "('rejected')"
+            clauses.append(
+                "NOT (COALESCE(m.layer,'member')='team' AND "
+                f"COALESCE(json_extract(m.metadata,'$.reviewStatus'),'') IN {hidden})"
+            )
+            if not include_pending:
+                # 被成员标记质疑的团队记忆，在管理员裁决前不进入默认召回。
+                clauses.append(
+                    "NOT (COALESCE(m.layer,'member')='team' AND "
+                    "COALESCE(json_array_length(json_extract(m.metadata,'$.flags')),0) > 0)"
+                )
+            # 有效期（UTC ISO 8601 字符串）：已过 validTo 或尚未到 validFrom 的记忆不召回，仍可用 memory_get 读。
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            clauses.append(
+                "NOT (COALESCE(json_extract(m.metadata,'$.validTo'),'') <> '' AND "
+                "json_extract(m.metadata,'$.validTo') <= ?)"
+            )
+            bind.append(now_iso)
+            clauses.append(
+                "NOT (COALESCE(json_extract(m.metadata,'$.validFrom'),'') <> '' AND "
+                "json_extract(m.metadata,'$.validFrom') > ?)"
+            )
+            bind.append(now_iso)
+        return " AND ".join(clauses), bind
 
     # ------------------------------------------------------------- get
 

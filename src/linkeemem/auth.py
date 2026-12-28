@@ -65,6 +65,9 @@ MEMBER_SCOPES = frozenset(
         "memory_get",
         "memory_forget",
         "memory_forget_topic", "conflict_list", "conflict_resolve",
+        "memory_flag",
+        "memory_perspective",
+        "memory_confirm",
         "device_list",
         "kb_search",
         "kb_count",
@@ -162,6 +165,8 @@ class AuthContext:
     scopes: frozenset[str]
     jti: str
     device: Any = None
+    # 令牌里的小组名单。团队记忆的 audience.groups 靠它判断这条记忆面向哪些小组。
+    groups: frozenset[str] = frozenset()
     proj: str = ""
     proj_any: bool = False
     workspaces: tuple[str, ...] = ()
@@ -489,7 +494,8 @@ class AccessGate:
         proj = claims.get("proj", "")
         if not isinstance(proj, str) or (proj and not PROJECT_RE.fullmatch(proj)):
             raise AuthError("令牌 proj 需要合法项目名")
-        return AuthContext(workspace, person, role, client, scopes, jti, device=device,
+        groups = _groups(claims.get("groups"))
+        return AuthContext(workspace, person, role, client, scopes, jti, device=device, groups=groups,
                            proj=proj, proj_any=claims.get("proj_any") is True,
                            workspaces=tuple(teams), roles=roles, scope_limit=limit,
                            device_layer_defaulted=isinstance(raw_device, dict) and not raw_device.get("layer"))
@@ -617,6 +623,25 @@ def project_filter(requested: Any, visible: list[str] | None) -> list[str] | Non
     return list(dict.fromkeys(["", *(x for x in names if visible is None or x in visible)]))
 
 
+def audience_allows(audience: Any, auth: AuthContext) -> bool:
+    """团队记忆的受众范围是否包含这个身份。
+
+    audience 为空、或 persons 和 groups 都是空数组，表示面向全团队。
+    管理员和团队机器人看全部团队记忆；成员只有本人列在 persons 里，或者令牌的 groups 与 audience.groups 有交集时才看得到。
+    """
+    if auth.role in {"admin", "team_bot"}:
+        return True
+    if not isinstance(audience, dict):
+        return True
+    persons = [str(name).strip() for name in (audience.get("persons") or []) if str(name).strip()] if isinstance(audience.get("persons"), list) else []
+    groups = [str(name).strip() for name in (audience.get("groups") or []) if str(name).strip()] if isinstance(audience.get("groups"), list) else []
+    if not persons and not groups:
+        return True
+    if auth.person in persons:
+        return True
+    return bool(auth.groups and set(groups) & set(auth.groups))
+
+
 def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     projects = visible_projects(auth, store)
     if projects is not None and str(hit.get("project") or "") not in projects:
@@ -630,7 +655,7 @@ def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     if auth.role != "member":
         return False
     if layer == "team":
-        return True
+        return audience_allows(hit.get("audience"), auth)
     if layer == "member" and person == auth.person:
         return True
     scope = store.grant_scope(auth.workspace, auth.person, person)
@@ -661,7 +686,10 @@ def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
         else:
             people.append(subject)
     return {**allowed, "include_team": True, "member_persons": people,
-            **({"member_scopes": scoped} if scoped else {})}
+            **({"member_scopes": scoped} if scoped else {}),
+            # 团队记忆按 audience 收窄：只面向本人或本人所在小组的才召回。
+            "team_person": auth.person,
+            "team_groups": sorted(auth.groups)}
 
 
 def can_forget(record: dict[str, Any] | None, auth: AuthContext) -> bool:
@@ -710,6 +738,14 @@ def _scopes(value: Any, role: str) -> frozenset[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
         raise AuthError("令牌 scopes 不正确")
     return frozenset(item.strip() for item in value)
+
+
+def _groups(value: Any) -> frozenset[str]:
+    """令牌里的 groups 声明：字符串数组，每项去空白后最多 80 个字符，最多 50 个；其他形状当没有小组。"""
+    if not isinstance(value, list):
+        return frozenset()
+    names = [item.strip()[:80] for item in value if isinstance(item, str) and item.strip()]
+    return frozenset(names[:50])
 
 
 def _profile_name(value: str) -> bool:

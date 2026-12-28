@@ -31,7 +31,7 @@ DIRECT = {"memory_save", "memory_save_batch", "memory_get", "memory_forget", "me
           "db_import_records", "db_list_tables", "db_query_sql",
           "graph_schema", "graph_search_entities", "graph_walk", "graph_upsert_triples"}
 WHEN = "2025-03-01T16:30:00+00:00"
-WINDOW = {"validFrom": "2025-03-01T00:00:00+00:00", "validTo": "2025-04-01T00:00:00+00:00"}
+WINDOW = {"validFrom": "2025-03-01T00:00:00+00:00", "validTo": "2099-04-01T00:00:00+00:00"}
 
 
 @contextmanager

@@ -115,6 +115,9 @@ def build_memory_tools(
         team_cap: int | None = None,
         between: list[float] | None = None,
         expand: int = 0,
+        include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: list[str] | None = None,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -147,6 +150,9 @@ def build_memory_tools(
             **({"team_cap": team_cap} if team_cap is not None else {}),
             **({"between": between} if between is not None else {}),
             **({"expansion_seeds": min(3, top_k)} if type(expand) is int and expand == 1 and not exact else {}),
+            include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
@@ -165,6 +171,9 @@ def build_memory_tools(
         member_scopes: dict[str, Any] | None = None,
         include_team: bool = False,
         origins: list[str] | None = None,
+        include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: list[str] | None = None,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         eff_profile = profile if profile is not None else ctx_profile
@@ -189,6 +198,9 @@ def build_memory_tools(
             **({"member_scopes": member_scopes} if member_scopes else {}),
             include_team=include_team,
             origins=origins or list(BRIEF_ORIGINS),
+            include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         return {"count": len(hits), "results": hits}
 
@@ -332,6 +344,12 @@ def build_memory_tools(
                                "description": "Search again locally using new entities in the first three hits."},
                     "exact": {"type": "boolean", "default": False,
                               "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
+                    "include_pending": {"type": "boolean", "default": False,
+                                        "description": "Also return team memories waiting for review (admin only)."},
+                    "team_person": {"type": "string",
+                                    "description": "Only team memories addressed to this person or to everyone."},
+                    "team_groups": {"type": "array", "items": {"type": "string"},
+                                    "description": "Also return team memories addressed to these groups."},
                 },
                 "required": ["query"],
             },
@@ -374,6 +392,10 @@ def build_memory_tools(
                     "member_scopes": {"type": "object"},
                     "member_persons": {"type": "array", "items": {"type": "string"}},
                     "include_team": {"type": "boolean", "default": False},
+                    "include_pending": {"type": "boolean", "default": False,
+                                        "description": "Also return team memories waiting for review (admin only)."},
+                    "team_person": {"type": "string"},
+                    "team_groups": {"type": "array", "items": {"type": "string"}},
                 },
             },
             handler=_brief,

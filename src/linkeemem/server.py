@@ -269,6 +269,14 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "可选。这件事发生的时间，ISO 8601，例如 2026-11-03 或 2026-11-03T14:00:00+08:00。不带时区按 UTC。不传等于写入时间。用户说的是过去的事（上周、去年五月）时填写。",
                 },
+                "validFrom": {
+                    "type": "string",
+                    "description": "可选。这条记忆开始生效的时间，ISO 8601（不带时区按 UTC）。到期前或生效前不会被召回，但可用 memory_get 读到。",
+                },
+                "validTo": {
+                    "type": "string",
+                    "description": "可选。这条记忆失效的时间，ISO 8601（不带时区按 UTC）。过了这个时间不再被召回，但可用 memory_get 读到；必须晚于 validFrom。适合“本季度有效”这类临时决定。",
+                },
             },
             "required": ["content"],
         },
@@ -468,6 +476,39 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["id"],
         },
     },
+    "memory_flag": {
+        "name": "memory_flag",
+        "description": "质疑一条已发布的团队记忆：标记后它不再出现在默认召回里，等管理员裁决（保留或归档）。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "id": {"type": "string"},
+                "reason": {"type": "string", "description": "为什么认为这条记忆不对，会展示给管理员。"},
+            },
+            "required": ["id"],
+        },
+    },
+    "memory_perspective": {
+        "name": "memory_perspective",
+        "description": "对一条已发布的团队记忆写下自己的理解：同一条内容对不同的人可以有不同但都成立的解读。只记录视角，不改正文、不隐藏这条记忆，管理员在管理端合并或忽略。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "id": {"type": "string"},
+                "content": {"type": "string", "description": "在你看来这条团队记忆应该怎么理解，写清适用范围或不同之处。"},
+            },
+            "required": ["id", "content"],
+        },
+    },
+    "memory_confirm": {
+        "name": "memory_confirm",
+        "description": "确认一条已发布的团队记忆符合自己的经历。多人确认会作为依据展示给审核人，避免团队记忆变成某个人一家之言。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
     "memory_rollup": {
         "name": "memory_rollup",
         "description": "要把多条已共享的内容汇总成团队共识时，按 query 收集团队记忆、已通过的经验和已批准的共享。用返回的 prompt 生成 JSON，再调用 memory_rollup_commit。",
@@ -487,7 +528,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup_commit": {
         "name": "memory_rollup_commit",
-        "description": "已有 memory_rollup 返回的 rollupId 和汇总结果时，用 output 提交团队记忆。每条结果的 sources 要引用这次的候选编号。",
+        "description": "已有 memory_rollup 返回的 rollupId 和汇总结果时，用 output 提交团队记忆。每条结果的 sources 要引用这次的候选编号；只适用于某些人或小组的结论可在条目里带 audience（persons / groups）。团队模式下先记为待审核候选，管理员审核通过后才会被召回；个人模式直接生效。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"output": {"type": "string"}, "rollupId": {"type": "string"}},
@@ -1124,7 +1165,7 @@ class Server:
 
     def brief(
         self, *, limit: int = 20, kinds: list[str] | None = None,
-        origins: list[str] | None = None, section: str = "",
+        origins: list[str] | None = None, section: str = "", include_pending: bool = False,
     ) -> RecallPage:
         """The newest memories the caller may see, and whether older ones exist.
 
@@ -1142,7 +1183,9 @@ class Server:
             allowed = {**allowed, "section": section}
             if current_project.get():
                 allowed["projects"] = project_filter(None, allowed.get("projects"))
-        page = self.memory.brief(limit=limit, kinds=kinds, origins=origins, **allowed)
+        page = self.memory.brief(
+            limit=limit, kinds=kinds, origins=origins, include_pending=include_pending, **allowed,
+        )
         hits = page.hits
         if auth is not None:
             # The store already dropped what this reader may not see; this only guards against a slip there.
@@ -1456,6 +1499,8 @@ class Server:
                 evidence=arguments.get("evidence"),
                 subject=arguments.get("subject", ""),
                 occurred_at=arguments.get("occurredAt") or "",
+                valid_from=arguments.get("validFrom") or "",
+                valid_to=arguments.get("validTo") or "",
             )
             if note and isinstance(result, dict):
                 existing = str(result.get("note") or "").strip()
@@ -1568,6 +1613,8 @@ class Server:
                     check = {**item, "kind": item["sourceType"]}
                 if not can_see(check, auth, store):
                     raise PermissionError("无权查看这条记忆")
+                if auth.role != "admin" and str(item.get("reviewStatus") or "") in {"pending", "rejected"}:
+                    raise PermissionError("这条团队记忆还在审核中，无权查看")
                 if auth.role == "admin":
                     from linkeemem.engine.capabilities.hooks.audit import audit_private
                     audit_private(auth.workspace, auth.person, name, [item])
@@ -1630,6 +1677,7 @@ class Server:
                 device_type=str(arguments.get("deviceType") or ""),
                 origins=origins,
                 **({"expand": 1} if expand else {}),
+                include_pending=auth is None or auth.role == "admin",
                 **allowed,
             )
             hits, has_more = page.hits, page.has_more
@@ -1654,7 +1702,11 @@ class Server:
             for extra in (kind_note, origin_note):
                 if extra:
                     note = f"{note}；{extra}" if note else extra
-            page = self.brief(limit=limit, kinds=kinds, origins=origins)
+            auth = current_auth.get()
+            page = self.brief(
+                limit=limit, kinds=kinds, origins=origins,
+                include_pending=auth is None or auth.role == "admin",
+            )
             answer = _brief_answer(self.memory.profile, page.hits, page.has_more, limit, kinds, note)
             if isinstance(self.plane, EnginePlane):
                 from .tidy import notices
@@ -1683,6 +1735,21 @@ class Server:
             if active_dev is not None:
                 answer["currentDevice"] = active_dev.to_public()
             return answer
+        if name == "memory_flag":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.flag(item_id, str(arguments.get("reason") or ""))
+        if name == "memory_perspective":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.perspective(item_id, str(arguments.get("content") or ""))
+        if name == "memory_confirm":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.confirm(item_id)
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:
