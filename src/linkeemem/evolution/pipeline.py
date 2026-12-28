@@ -206,6 +206,7 @@ class EvolutionService:
             "accumulateMaxChars": str(self.settings.accumulate_max_chars),
             "intervalSeconds": str(_env_int("LINKEE_DREAM_INTERVAL_SECONDS", 15)),
             "enabled": "1",
+            "consolidateEnabled": "1",
         }
 
     def _active_profile(self) -> str:
@@ -278,7 +279,9 @@ class EvolutionService:
                 "intervalSeconds": timing["intervalSeconds"],
                 "pendingSessions": counts["sessions"],
                 "pendingMaterials": counts["materials"],
+                "consolidateEnabled": bool(timing["enabled"] and timing["consolidateEnabled"]),
                 "lastRunAt": timing["lastRunAt"],
+                "lastConsolidate": timing["lastConsolidate"],
                 "running": self._dream_thread is not None and self._dream_thread.is_alive(),
             },
         }
@@ -303,6 +306,8 @@ class EvolutionService:
             stored[key] = str(value)
         if "enabled" in updates:
             stored["enabled"] = "1" if bool(updates["enabled"]) else "0"
+        if "consolidateEnabled" in updates:
+            stored["consolidateEnabled"] = "1" if bool(updates["consolidateEnabled"]) else "0"
         if not stored:
             raise ValueError("没有可修改的沉淀时机")
         timing = self._default_store.update_dream_timing(stored)
@@ -314,7 +319,10 @@ class EvolutionService:
         return self.store.enqueue_material(source=source, content=content, label=label)
 
     def start_dreaming(self) -> None:
-        if not self.llm.configured or (self._dream_thread is not None and self._dream_thread.is_alive()):
+        timing = self._default_store.dream_timing()
+        if not (self.llm.configured or timing["consolidateEnabled"]):
+            return
+        if self._dream_thread is not None and self._dream_thread.is_alive():
             return
         self._dream_stop.clear()
         self._dream_thread = threading.Thread(target=self._dream_loop, name="linkeemem-dream", daemon=True)
@@ -324,16 +332,20 @@ class EvolutionService:
         self._dream_stop.set()
 
     def dream_once(self) -> dict[str, Any]:
-        if not self.llm.configured:
-            return {"ran": False, "reason": "未配置模型"}
         timing = self._default_store.dream_timing()
         if not timing["enabled"]:
             return {"ran": False, "reason": "后台沉淀已关闭", "dream": self.status()["dream"]}
+        model_ready = self.llm.configured
+        consolidate = bool(timing.get("consolidateEnabled"))
+        if not model_ready and not consolidate:
+            return {"ran": False, "reason": "未配置模型"}
         now = _now()
+        from linkeemem.evolution.consolidate import consolidate_profile
         from linkeemem.memory_port import current_profile
 
         session_outcomes: list[dict[str, Any]] = []
         material_outcomes: list[dict[str, Any]] = []
+        consolidation_outcomes: list[dict[str, Any]] = []
         targets: list[tuple[str, EvolutionStore]] = [(self._default_profile, self._default_store)]
         with self._library_lock:
             targets.extend(self._libraries.items())
@@ -342,6 +354,19 @@ class EvolutionService:
             if id(store) in seen:
                 continue
             seen.add(id(store))
+            # 整理已有记忆只需要规则，不依赖模型；模型不可用时也照常跑。
+            if consolidate:
+                token = current_profile.set(fallback or None)
+                pinned = _dream_library.set(fallback or "")
+                try:
+                    consolidation_outcomes.append(consolidate_profile(fallback))
+                except Exception as exc:  # noqa: BLE001
+                    consolidation_outcomes.append({"profile": fallback, "error": str(exc)})
+                finally:
+                    _dream_library.reset(pinned)
+                    current_profile.reset(token)
+            if not model_ready:
+                continue
             token = current_profile.set(fallback or None)
             pinned = _dream_library.set(fallback or "")
             try:
@@ -381,11 +406,19 @@ class EvolutionService:
             finally:
                 _dream_library.reset(pinned)
                 current_profile.reset(token)
-        self._default_store.mark_dream_run(now)
+        if model_ready:
+            self._default_store.mark_dream_run(now)
+        if consolidate:
+            archived = sum(
+                int(item.get("expired", 0)) + int(item.get("duplicates", 0)) + int(item.get("merged", 0))
+                for item in consolidation_outcomes
+            )
+            self._default_store.mark_consolidate(f"archived={archived}", now=now)
         return {
             "ran": True,
             "sessions": session_outcomes,
             "materials": material_outcomes,
+            "consolidation": consolidation_outcomes,
             "dream": self.status()["dream"],
         }
 
@@ -496,20 +529,34 @@ class EvolutionService:
                     continue
                 # 资料来自团队公共库。抽出来的事实写成团队层，避免 person=shared 的个人记录谁也召不回。
                 # 带上素材编号：以后撤回这份资料抽出的东西，靠它找回，不需要资料正文。
+                metadata: dict[str, Any] = {
+                    "source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"]),
+                }
+                if workspace:
+                    # 团队模式下模型从素材抽出的内容先作为待审核候选，管理员通过后才进入团队召回。
+                    metadata["reviewStatus"] = "pending"
+                    metadata["submittedBy"] = "dream"
+                    conflicts = self.memory._detect_team_conflicts(content)
+                    if conflicts:
+                        metadata["conflicts"] = conflicts
+                        metadata["suggestedSupersedes"] = conflicts[0]
                 recorded: dict[str, Any] = {
                     "content": content[:4000],
                     "kind": kind,
                     "scope": "profile",
-                    "metadata": {"source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"])},
+                    "metadata": metadata,
                 }
                 if workspace:
                     recorded["person"] = "team"
                     recorded["layer"] = "team"
-                if kind == "preference":
+                    # 候选不能直接替换已发布的团队偏好，冲突留给审核人裁决。
+                    self.memory.save_record(**recorded, origin="model")
+                    saved += 1
+                elif kind == "preference":
                     saved += 1 if self._save_preference(
                         content,
                         person=str(recorded.get("person") or ""),
-                        layer=str(recorded.get("layer") or "member"),
+                        layer="member",
                         metadata=dict(recorded["metadata"]),
                     ) else 0
                 else:

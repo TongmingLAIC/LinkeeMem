@@ -347,6 +347,11 @@ class MaterialWithdrawTests(unittest.TestCase):
             material_id = listed(world)[0]["id"]
             world.server.evolution.dream_once()
             self.assertEqual(sorted(memories(world)), sorted(DRAWN))
+            # 团队模式下模型抽出的记忆先是待审核候选，管理员通过后才进入召回。
+            from linkeemem.admin_data import approve_team_proposal, list_team_proposals
+
+            for proposal in list_team_proposals("alpha"):
+                approve_team_proposal("alpha", proposal["id"])
             session = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             found = mcp_call(world.transport, world.member, session, "memory_recall", {"query": "数据库迁移"})
             self.assertEqual([hit["content"] for hit in found["results"]], ["发布前先跑数据库迁移"])

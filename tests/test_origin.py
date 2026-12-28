@@ -179,6 +179,11 @@ class TeamLibraryTests(unittest.TestCase):
 
             call("memory_save", {"content": "发布前先跑数据库迁移", "kind": "decision"})
             world.server.evolution.dream_once()
+            # 团队模式下模型从素材抽出的记忆先是待审核候选，管理员通过后才进入召回。
+            from linkeemem.admin_data import approve_team_proposal, list_team_proposals
+
+            for proposal in list_team_proposals("alpha"):
+                approve_team_proposal("alpha", proposal["id"])
 
             everything = call("memory_recall", {"query": "数据库迁移"})["results"]
             self.assertEqual(sorted((hit["origin"], hit["layer"]) for hit in everything), [("agent", "member"), ("model", "team")])

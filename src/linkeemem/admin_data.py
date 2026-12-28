@@ -205,6 +205,182 @@ def reject_experience(workspace: str, item_id: str) -> dict[str, Any]:
     return {"id": item_id, "status": "rejected", "recordStatus": "archived"}
 
 
+def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str, Any]]:
+    """团队记忆候选：模型汇总写入后等待管理员通过或驳回。state 传 all 时列出全部带审核状态的条目。"""
+    if state not in {"pending", "approved", "rejected", "flagged", "all"}:
+        raise ValueError("state 只能是 pending、approved、rejected、flagged 或 all")
+    database = memory_database(workspace)
+    if not database.exists():
+        return []
+    connection = sqlite3.connect(database)
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, content, metadata, kind, created_at
+            FROM memory_v2
+            WHERE status = 'active' AND kind <> 'experience'
+            ORDER BY created_at DESC
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+    items: list[dict[str, Any]] = []
+    for item_id, content, raw_meta, kind, created_at in rows:
+        metadata = _object(raw_meta)
+        if str(metadata.get("layer") or "") != "team":
+            continue
+        review = str(metadata.get("reviewStatus") or "")
+        flags = metadata.get("flags") if isinstance(metadata.get("flags"), list) else []
+        if state == "flagged":
+            if not flags:
+                continue
+        elif state == "all":
+            if not review and not flags:
+                continue
+        elif review != state:
+            continue
+        items.append(
+            {
+                "id": item_id,
+                "kind": str(kind or ""),
+                "content": str(content or ""),
+                "person": str(metadata.get("person") or metadata.get("agent") or ""),
+                "layer": "team",
+                "origin": str(metadata.get("origin") or ""),
+                "reviewStatus": review or "approved",
+                "people": metadata.get("people") if isinstance(metadata.get("people"), list) else [],
+                "sourceIds": metadata.get("sourceIds") if isinstance(metadata.get("sourceIds"), list) else [],
+                "conflicts": metadata.get("conflicts") if isinstance(metadata.get("conflicts"), list) else [],
+                "suggestedSupersedes": str(metadata.get("suggestedSupersedes") or ""),
+                "flags": metadata.get("flags") if isinstance(metadata.get("flags"), list) else [],
+                "submittedBy": str(metadata.get("submittedBy") or ""),
+                "approvedBy": str(metadata.get("approvedBy") or ""),
+                "approvedAt": str(metadata.get("approvedAt") or ""),
+                "rejectedReason": str(metadata.get("rejectedReason") or ""),
+                "occurredAt": str(metadata.get("occurredAt") or ""),
+                "createdAt": created_at,
+            }
+        )
+    return items
+
+
+def approve_team_proposal(
+    workspace: str,
+    item_id: str,
+    supersedes: str = "",
+    approved_by: str = "admin",
+    valid_from: str = "",
+    valid_to: str = "",
+) -> dict[str, Any]:
+    """审核通过一条团队记忆候选：进入全员可召回的团队层。
+
+    候选带有 conflicts 时必须显式给出 supersedes 裁决（替换其中一条旧记忆），否则拒绝通过。
+    supersedes 指向的旧团队记忆改为 archived，并记下 validTo；新条目记 supersedes 与 validFrom。
+    """
+    row = _load(workspace, item_id)
+    metadata = dict(row["metadata"])
+    if row["kind"] == "experience":
+        raise ValueError("经验请在经验审核里处理")
+    if str(metadata.get("layer") or "") != "team":
+        raise ValueError("只有团队记忆候选可以审核")
+    if str(metadata.get("reviewStatus") or "") != "pending":
+        raise ValueError("这条团队记忆不在待审核状态")
+    old_id = supersedes.strip()
+    conflicts = metadata.get("conflicts") if isinstance(metadata.get("conflicts"), list) else []
+    if conflicts and not old_id:
+        raise ValueError(f"候选与已有团队记忆冲突（{', '.join(str(c) for c in conflicts)}），请指定 supersedes 裁决后再通过")
+    now = time.time()
+    old_row: dict[str, Any] | None = None
+    if old_id:
+        if old_id == item_id:
+            raise ValueError("supersedes 不能指向候选自身")
+        old_row = _load(workspace, old_id)
+        old_meta = dict(old_row["metadata"])
+        if old_row["status"] != "active" or str(old_meta.get("layer") or "") != "team":
+            raise ValueError("supersedes 只能指向仍有效的团队记忆")
+        if str(old_meta.get("reviewStatus") or "approved") != "approved":
+            raise ValueError("supersedes 只能替换已通过的团队记忆")
+        old_meta["validTo"] = _iso_now(now)
+        old_meta["supersededBy"] = item_id
+        _set_status(workspace, old_id, "archived", old_meta)
+        metadata["supersedes"] = old_id
+    from linkeemem.memory_port import event_time
+
+    start = event_time(valid_from) if valid_from.strip() else ""
+    end = event_time(valid_to) if valid_to.strip() else ""
+    if start and end and end <= start:
+        raise ValueError("validTo 必须晚于 validFrom")
+    metadata["reviewStatus"] = "approved"
+    metadata["approvedBy"] = approved_by or "admin"
+    metadata["approvedAt"] = _iso_now(now)
+    if start:
+        metadata["validFrom"] = start
+    else:
+        metadata.setdefault("validFrom", _iso_now(now))
+    if end:
+        metadata["validTo"] = end
+    _write_metadata(workspace, item_id, metadata)
+    result: dict[str, Any] = {
+        "id": item_id,
+        "reviewStatus": "approved",
+        "layer": "team",
+        "approvedBy": metadata["approvedBy"],
+        "approvedAt": metadata["approvedAt"],
+    }
+    if metadata.get("validFrom"):
+        result["validFrom"] = metadata["validFrom"]
+    if metadata.get("validTo"):
+        result["validTo"] = metadata["validTo"]
+    if old_row:
+        result["superseded"] = old_row["id"]
+    return result
+
+
+def reject_team_proposal(workspace: str, item_id: str, reason: str = "") -> dict[str, Any]:
+    """驳回一条团队记忆候选：保留记录供查阅，但不再进入召回。"""
+    row = _load(workspace, item_id)
+    metadata = dict(row["metadata"])
+    if row["kind"] == "experience":
+        raise ValueError("经验请在经验审核里处理")
+    if str(metadata.get("layer") or "") != "team":
+        raise ValueError("只有团队记忆候选可以审核")
+    if str(metadata.get("reviewStatus") or "") != "pending":
+        raise ValueError("这条团队记忆不在待审核状态")
+    metadata["reviewStatus"] = "rejected"
+    metadata["rejectedReason"] = reason.strip()[:500]
+    metadata["rejectedAt"] = _iso_now(time.time())
+    _write_metadata(workspace, item_id, metadata)
+    return {"id": item_id, "reviewStatus": "rejected", "recordStatus": row["status"]}
+
+
+def resolve_flag(workspace: str, item_id: str, action: str) -> dict[str, Any]:
+    """管理员裁决成员对团队记忆的质疑：keep 保留并清掉标记，archive 归档这条记忆。"""
+    if action not in {"keep", "archive"}:
+        raise ValueError("action 只能是 keep 或 archive")
+    row = _load(workspace, item_id)
+    metadata = dict(row["metadata"])
+    if str(metadata.get("layer") or "") != "team":
+        raise ValueError("只有团队记忆可以裁决质疑")
+    flags = metadata.get("flags") if isinstance(metadata.get("flags"), list) else []
+    if not flags:
+        raise ValueError("这条团队记忆没有被标记")
+    metadata["flagsResolved"] = flags
+    metadata.pop("flags", None)
+    metadata["flagResolution"] = action
+    metadata["flagResolvedAt"] = _iso_now(time.time())
+    if action == "archive":
+        _set_status(workspace, item_id, "archived", metadata)
+        return {"id": item_id, "resolution": "archive", "recordStatus": "archived"}
+    _write_metadata(workspace, item_id, metadata)
+    return {"id": item_id, "resolution": "keep", "recordStatus": row["status"]}
+
+
+def _iso_now(seconds: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
+
+
 def evolution_database() -> Path:
     """后台沉淀的库，素材队列在里面。团队模式只用默认的那一份。"""
     from linkeemem.evolution.config import load_settings

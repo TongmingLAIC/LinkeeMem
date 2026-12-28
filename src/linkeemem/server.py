@@ -213,6 +213,14 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "可选。这件事发生的时间，ISO 8601，例如 2026-11-03 或 2026-11-03T14:00:00+08:00。不带时区按 UTC。不传等于写入时间。用户说的是过去的事（上周、去年五月）时填写。",
                 },
+                "validFrom": {
+                    "type": "string",
+                    "description": "可选。这条记忆开始生效的时间，ISO 8601（不带时区按 UTC）。到期前或生效前不会被召回，但可用 memory_get 读到。",
+                },
+                "validTo": {
+                    "type": "string",
+                    "description": "可选。这条记忆失效的时间，ISO 8601（不带时区按 UTC）。过了这个时间不再被召回，但可用 memory_get 读到；必须晚于 validFrom。适合“本季度有效”这类临时决定。",
+                },
             },
             "required": ["content"],
         },
@@ -396,6 +404,18 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["id"],
         },
     },
+    "memory_flag": {
+        "name": "memory_flag",
+        "description": "质疑一条已发布的团队记忆：标记后它不再出现在默认召回里，等管理员裁决（保留或归档）。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "id": {"type": "string"},
+                "reason": {"type": "string", "description": "为什么认为这条记忆不对，会展示给管理员。"},
+            },
+            "required": ["id"],
+        },
+    },
     "memory_rollup": {
         "name": "memory_rollup",
         "description": "按查询收集多人的个人记忆，返回提示词。由当前智能体的模型收成团队记忆。",
@@ -415,7 +435,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup_commit": {
         "name": "memory_rollup_commit",
-        "description": "把模型输出的团队记忆 JSON 写入 layer=team。output 来自 memory_rollup 的 prompt。",
+        "description": "把模型输出的团队记忆 JSON 写入 layer=team。团队模式下先记为待审核候选，管理员审核通过后才会被召回；个人模式直接生效。output 来自 memory_rollup 的 prompt。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"output": {"type": "string"}},
@@ -680,7 +700,10 @@ class Server:
             for variable, token in reversed(resets):
                 variable.reset(token)
 
-    def brief(self, *, limit: int = 20, kinds: list[str] | None = None, origins: list[str] | None = None) -> RecallPage:
+    def brief(
+        self, *, limit: int = 20, kinds: list[str] | None = None, origins: list[str] | None = None,
+        include_pending: bool = False,
+    ) -> RecallPage:
         """The newest memories the caller may see, and whether older ones exist.
 
         Read under the visibility rules of memory_recall: what the reader may not see is dropped in
@@ -693,7 +716,9 @@ class Server:
             allowed = visible_to(auth, store) if store is not None else None
             if allowed is None:
                 return RecallPage([], False)
-        page = self.memory.brief(limit=limit, kinds=kinds, origins=origins, **allowed)
+        page = self.memory.brief(
+            limit=limit, kinds=kinds, origins=origins, include_pending=include_pending, **allowed,
+        )
         hits = page.hits
         if auth is not None:
             # The store already dropped what this reader may not see; this only guards against a slip there.
@@ -844,6 +869,8 @@ class Server:
                 layer=layer,
                 supersedes=str(arguments.get("supersedes") or ""),
                 occurred_at=arguments.get("occurredAt") or "",
+                valid_from=arguments.get("validFrom") or "",
+                valid_to=arguments.get("validTo") or "",
             )
             if note and isinstance(result, dict):
                 existing = str(result.get("note") or "").strip()
@@ -936,6 +963,8 @@ class Server:
                 store = current_access.get()
                 if not isinstance(item, dict) or store is None or not can_see(item, auth, store):
                     raise PermissionError("无权查看这条记忆")
+                if auth.role != "admin" and str(item.get("reviewStatus") or "") in {"pending", "rejected"}:
+                    raise PermissionError("这条团队记忆还在审核中，无权查看")
             return found
         if name == "memory_recall":
             query = str(arguments.get("query") or "").strip()
@@ -963,6 +992,7 @@ class Server:
                 device=str(arguments.get("device") or ""),
                 device_type=str(arguments.get("deviceType") or ""),
                 origins=origins,
+                include_pending=auth is None or auth.role == "admin",
                 **allowed,
             )
             hits, has_more = page.hits, page.has_more
@@ -977,7 +1007,11 @@ class Server:
             for extra in (kind_note, origin_note):
                 if extra:
                     note = f"{note}；{extra}" if note else extra
-            page = self.brief(limit=limit, kinds=kinds, origins=origins)
+            auth = current_auth.get()
+            page = self.brief(
+                limit=limit, kinds=kinds, origins=origins,
+                include_pending=auth is None or auth.role == "admin",
+            )
             return _brief_answer(self.memory.profile, page.hits, page.has_more, limit, kinds, note)
         if name == "device_list":
             auth = current_auth.get()
@@ -996,6 +1030,11 @@ class Server:
             if active_dev is not None:
                 answer["currentDevice"] = active_dev.to_public()
             return answer
+        if name == "memory_flag":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.flag(item_id, str(arguments.get("reason") or ""))
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:

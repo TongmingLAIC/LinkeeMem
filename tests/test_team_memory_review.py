@@ -1,0 +1,290 @@
+"""团队记忆候选的审核闸门。
+
+模型汇总（memory_rollup_commit）在团队模式下先写成待审核候选，管理员通过前不会进入任何人的召回；
+管理员通过后才成为全员可见的团队记忆；驳回的候选保留记录但不再召回；通过时可指定 supersedes 替换旧团队记忆。
+"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from test_device_awareness import ADMIN_TOKEN, admin_get, mcp_call, mcp_init  # noqa: E402
+from test_materials import FACTS, add_document, listed, team  # noqa: E402
+
+from linkeemem import admin_data  # noqa: E402
+
+ROLLUP = json.dumps(
+    {"items": [{"content": "团队发布前先跑数据库迁移", "kind": "decision", "people": ["zhangsan"]}]},
+    ensure_ascii=False,
+)
+ROLLUP_2 = json.dumps(
+    {"items": [{"content": "团队发布改为周二进行", "kind": "decision", "people": ["zhangsan"]}]},
+    ensure_ascii=False,
+)
+
+
+def admin_post(transport, path: str, payload: dict):
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return transport.handle(
+        "POST",
+        path,
+        {"Authorization": f"Bearer {ADMIN_TOKEN}", "Content-Type": "application/json", "Content-Length": str(len(raw))},
+        raw,
+    )
+
+
+def admin_json(transport, path: str, payload: dict) -> dict:
+    res = admin_post(transport, path, payload)
+    assert res.status == 200, (res.status, res.body)
+    return json.loads(res.body.decode("utf-8"))
+
+
+def raw_call(transport, token: str, session: str, tool: str, arguments: dict) -> dict:
+    res = transport.handle(
+        "POST",
+        "/mcp",
+        {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Mcp-Session-Id": session,
+            "Content-Length": str(len(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                                                   "params": {"name": tool, "arguments": arguments}}, ensure_ascii=False).encode("utf-8"))),
+        },
+        json.dumps(
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+            ensure_ascii=False,
+        ).encode("utf-8"),
+    )
+    assert res.status == 200, (res.status, res.body)
+    return json.loads(res.body.decode("utf-8"))["result"]
+
+
+def recalled(transport, token: str, session: str, query: str, **extra) -> list[dict]:
+    body = mcp_call(transport, token, session, "memory_recall", {"query": query, "top_k": 20, **extra})
+    return body["results"]
+
+
+class TeamMemoryReviewTests(unittest.TestCase):
+    def test_rollup_candidate_waits_for_admin_approval(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            mcp_call(world.transport, world.member, member, "memory_save", {"content": "发布前先跑数据库迁移"})
+            asked = mcp_call(world.transport, world.admin, admin, "memory_rollup", {"query": "发布"})
+            self.assertTrue(asked["needsModel"])
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": ROLLUP})
+            self.assertEqual(committed["reviewStatus"], "pending")
+            candidate_id = committed["results"][0]["id"]
+
+            # 待审候选对普通成员不可见，也读不到；管理员带 include_pending 能看到。
+            self.assertEqual(recalled(world.transport, world.member, member, "发布", layer="team"), [])
+            admin_view = recalled(world.transport, world.admin, admin, "发布", layer="team", include_pending=True)
+            self.assertIn(candidate_id, [item["id"] for item in admin_view])
+            self.assertEqual(admin_view[0]["reviewStatus"], "pending")
+            denied = raw_call(world.transport, world.member, member, "memory_get", {"id": candidate_id})
+            self.assertTrue(denied.get("isError"))
+
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha")["items"]
+            self.assertEqual([item["id"] for item in listed], [candidate_id])
+
+            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate_id})
+            seen = recalled(world.transport, world.member, member, "发布", layer="team")
+            self.assertEqual([item["id"] for item in seen], [candidate_id])
+            self.assertEqual(seen[0]["reviewStatus"], "approved")
+
+    def test_rejected_candidate_stays_out_of_recall(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            mcp_call(world.transport, world.member, member, "memory_save", {"content": "发布前先跑数据库迁移"})
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": ROLLUP})
+            candidate_id = committed["results"][0]["id"]
+            admin_json(world.transport, "/admin/team-proposals/reject",
+                       {"workspace": "alpha", "id": candidate_id, "reason": "重复"})
+            self.assertEqual(recalled(world.transport, world.member, member, "发布", layer="team"), [])
+            self.assertEqual(recalled(world.transport, world.admin, admin, "发布", layer="team", include_pending=True), [])
+            rejected = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=rejected")["items"]
+            self.assertEqual([(item["id"], item["rejectedReason"]) for item in rejected], [(candidate_id, "重复")])
+
+    def test_approval_with_supersedes_retires_the_old_team_memory(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            old = mcp_call(world.transport, world.admin, admin, "memory_save",
+                           {"content": "团队发布在周一进行", "kind": "decision", "layer": "team"})
+            old_id = old["id"]
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": ROLLUP_2})
+            new_id = committed["results"][0]["id"]
+            approved = admin_json(world.transport, "/admin/team-proposals/approve",
+                                  {"workspace": "alpha", "id": new_id, "supersedes": old_id})
+            self.assertEqual(approved["superseded"], old_id)
+            contents = [item["content"] for item in recalled(world.transport, world.member, member, "发布", layer="team")]
+            self.assertIn("团队发布改为周二进行", contents)
+            self.assertNotIn("团队发布在周一进行", contents)
+            old_row = admin_data.get_memory("alpha", old_id)
+            self.assertEqual(old_row["recordStatus"], "archived")
+            self.assertEqual(old_row["supersedes"], "")
+            new_row = admin_data.get_memory("alpha", new_id)
+            self.assertEqual(new_row["supersedes"], old_id)
+
+    def test_personal_mode_keeps_rollup_live_and_hides_review_endpoints(self):
+        with team() as world:
+            # 个人模式（未启用团队令牌）走同一条 commit_team 路径，直接生效。
+            from linkeemem.auth import current_auth
+
+            token = current_auth.set(None)
+            try:
+                answer = world.server.memory.commit_team(ROLLUP)
+            finally:
+                current_auth.reset(token)
+            self.assertNotIn("reviewStatus", answer)
+            self.assertNotIn("note", answer)
+
+
+class TeamMemoryFlagAndConflictTests(unittest.TestCase):
+    def test_a_member_flag_hides_the_team_memory_until_admin_resolves_it(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            saved = mcp_call(world.transport, world.admin, admin, "memory_save",
+                             {"content": "团队发布在周一进行", "kind": "decision", "layer": "team"})
+            item_id = saved["id"]
+            self.assertEqual(len(recalled(world.transport, world.member, member, "发布", layer="team")), 1)
+
+            flagged = mcp_call(world.transport, world.member, member, "memory_flag",
+                               {"id": item_id, "reason": "上周已改成周二"})
+            self.assertTrue(flagged["flagged"])
+            self.assertEqual(recalled(world.transport, world.member, member, "发布", layer="team"), [])
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=flagged")["items"]
+            self.assertEqual([item["id"] for item in listed], [item_id])
+            self.assertEqual(listed[0]["flags"][0]["reason"], "上周已改成周二")
+
+            kept = admin_json(world.transport, "/admin/team-proposals/resolve-flag",
+                              {"workspace": "alpha", "id": item_id, "action": "keep"})
+            self.assertEqual(kept["resolution"], "keep")
+            self.assertEqual(len(recalled(world.transport, world.member, member, "发布", layer="team")), 1)
+
+            mcp_call(world.transport, world.member, member, "memory_flag", {"id": item_id, "reason": "仍然不对"})
+            archived = admin_json(world.transport, "/admin/team-proposals/resolve-flag",
+                                  {"workspace": "alpha", "id": item_id, "action": "archive"})
+            self.assertEqual(archived["recordStatus"], "archived")
+            self.assertEqual(recalled(world.transport, world.member, member, "发布", layer="team"), [])
+
+    def test_rollup_keeps_source_ids_and_flags_conflicting_candidates(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            source = mcp_call(world.transport, world.member, member, "memory_save",
+                              {"content": "团队发布在周一进行"})
+            mcp_call(world.transport, world.admin, admin, "memory_save",
+                     {"content": "团队发布在周一进行，地点在三楼", "kind": "decision", "layer": "team"})
+            output = json.dumps(
+                {"items": [{"content": "团队发布在周一进行，地点在四楼", "kind": "decision",
+                            "people": ["zhangsan"], "sourceIds": [source["id"]], "conflict": False}]},
+                ensure_ascii=False,
+            )
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": output})
+            candidate_id = committed["results"][0]["id"]
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha")["items"]
+            candidate = next(item for item in listed if item["id"] == candidate_id)
+            self.assertEqual(candidate["sourceIds"], [source["id"]])
+            # 与已发布的团队记忆高度相近：提示冲突并要求裁决，直接通过被拒绝。
+            self.assertEqual(len(candidate["conflicts"]), 1)
+            refused = admin_post(world.transport, "/admin/team-proposals/approve",
+                                 {"workspace": "alpha", "id": candidate_id})
+            self.assertEqual(refused.status, 400)
+            old_id = candidate["conflicts"][0]
+            admin_json(world.transport, "/admin/team-proposals/approve",
+                       {"workspace": "alpha", "id": candidate_id, "supersedes": old_id})
+            self.assertEqual(admin_data.get_memory("alpha", old_id)["recordStatus"], "archived")
+
+    def test_conflict_item_from_the_model_is_marked_for_review(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            mcp_call(world.transport, world.member, member, "memory_save", {"content": "周会定在周三"})
+            output = json.dumps(
+                {"items": [{"content": "周会时间有分歧：张三说周三，李四说周四", "kind": "summary",
+                            "people": ["zhangsan", "lisi"], "sourceIds": ["a", "b"], "conflict": True}]},
+                ensure_ascii=False,
+            )
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": output})
+            candidate_id = committed["results"][0]["id"]
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha")["items"]
+            candidate = next(item for item in listed if item["id"] == candidate_id)
+            self.assertEqual(candidate["sourceIds"], ["a", "b"])
+            self.assertEqual(recalled(world.transport, world.member, member, "周会", layer="team"), [])
+
+
+class TeamMemoryValidityTests(unittest.TestCase):
+    def test_expired_team_memory_leaves_recall_but_stays_readable(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            expired = mcp_call(world.transport, world.admin, admin, "memory_save",
+                               {"content": "本周发布改到周四", "kind": "decision", "layer": "team",
+                                "validFrom": "2026-01-01T00:00:00Z", "validTo": "2026-01-08T00:00:00Z"})
+            current = mcp_call(world.transport, world.admin, admin, "memory_save",
+                               {"content": "发布统一在周五", "kind": "decision", "layer": "team",
+                                "validTo": "2099-01-01T00:00:00Z"})
+            future = mcp_call(world.transport, world.admin, admin, "memory_save",
+                              {"content": "明年发布改到周一", "kind": "decision", "layer": "team",
+                               "validFrom": "2099-01-01T00:00:00Z"})
+            seen = {item["id"] for item in recalled(world.transport, world.member, member, "发布", layer="team")}
+            self.assertIn(current["id"], seen)
+            self.assertNotIn(expired["id"], seen)
+            self.assertNotIn(future["id"], seen)
+            got = mcp_call(world.transport, world.admin, admin, "memory_get", {"id": expired["id"]})
+            self.assertTrue(got["found"])
+            self.assertEqual(got["item"]["validTo"], "2026-01-08T00:00:00+00:00")
+
+    def test_validity_bounds_are_validated_and_approval_can_set_them(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            bad = raw_call(world.transport, world.admin, admin, "memory_save",
+                           {"content": "时间倒置", "layer": "team",
+                            "validFrom": "2026-02-01T00:00:00Z", "validTo": "2026-01-01T00:00:00Z"})
+            self.assertTrue(bad.get("isError"))
+            mcp_call(world.transport, world.member, member, "memory_save", {"content": "发布前先跑数据库迁移"})
+            committed = mcp_call(world.transport, world.admin, admin, "memory_rollup_commit", {"output": ROLLUP})
+            candidate_id = committed["results"][0]["id"]
+            refused = admin_post(world.transport, "/admin/team-proposals/approve",
+                                 {"workspace": "alpha", "id": candidate_id,
+                                  "validFrom": "2026-02-01T00:00:00Z", "validTo": "2026-01-01T00:00:00Z"})
+            self.assertEqual(refused.status, 400)
+            approved = admin_json(world.transport, "/admin/team-proposals/approve",
+                                  {"workspace": "alpha", "id": candidate_id, "validTo": "2026-01-01T00:00:00Z",
+                                   "validFrom": "2025-01-01T00:00:00Z"})
+            self.assertEqual(approved["validTo"], "2026-01-01T00:00:00+00:00")
+            self.assertEqual(recalled(world.transport, world.member, member, "发布", layer="team"), [])
+
+
+class DreamMaterialReviewTests(unittest.TestCase):
+    def test_facts_drawn_from_a_document_wait_for_review_in_team_mode(self):
+        with team([FACTS]) as world:
+            add_document(world)
+            world.server.evolution.dream_once()
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            self.assertEqual(recalled(world.transport, world.member, member, "数据库迁移", layer="team"), [])
+            proposals = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha")["items"]
+            self.assertEqual(sorted(item["content"] for item in proposals), ["上线后观察一小时", "发布前先跑数据库迁移"])
+            self.assertTrue(all(item["reviewStatus"] == "pending" for item in proposals))
+            self.assertTrue(all(item["submittedBy"] == "dream" for item in proposals))
+            # 管理端素材计数仍能找回这些候选。
+            self.assertEqual(listed(world)[0]["memoriesTotal"], 2)
+
+            first = proposals[0]["id"]
+            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": first})
+            seen = recalled(world.transport, world.member, member, "发布 上线", layer="team")
+            self.assertEqual([item["id"] for item in seen], [first])
+
+
+if __name__ == "__main__":
+    unittest.main()

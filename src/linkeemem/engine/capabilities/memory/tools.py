@@ -109,6 +109,7 @@ def build_memory_tools(
         include_team: bool = False,
         origins: list[str] | None = None,
         exact: bool = False,
+        include_pending: bool = False,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -136,6 +137,7 @@ def build_memory_tools(
             include_team=include_team,
             origins=origins,
             exact=exact,
+            include_pending=include_pending,
         )
         return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
@@ -152,6 +154,7 @@ def build_memory_tools(
         member_persons: list[str] | None = None,
         include_team: bool = False,
         origins: list[str] | None = None,
+        include_pending: bool = False,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         eff_profile = profile if profile is not None else ctx_profile
@@ -174,6 +177,7 @@ def build_memory_tools(
             member_persons=member_persons,
             include_team=include_team,
             origins=origins or list(BRIEF_ORIGINS),
+            include_pending=include_pending,
         )
         return {"count": len(hits), "results": hits}
 
@@ -311,6 +315,8 @@ def build_memory_tools(
                                               "Applies before top_k."},
                     "exact": {"type": "boolean", "default": False,
                               "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
+                    "include_pending": {"type": "boolean", "default": False,
+                                        "description": "Also return team memories waiting for review (admin only)."},
                 },
                 "required": ["query"],
             },
@@ -351,6 +357,8 @@ def build_memory_tools(
                     "device_type": {"type": "string"},
                     "member_persons": {"type": "array", "items": {"type": "string"}},
                     "include_team": {"type": "boolean", "default": False},
+                    "include_pending": {"type": "boolean", "default": False,
+                                        "description": "Also return team memories waiting for review (admin only)."},
                 },
             },
             handler=_brief,

@@ -818,6 +818,7 @@ class SQLiteMemoryStore:
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         exact: bool = False,
+        include_pending: bool = False,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -844,6 +845,7 @@ class SQLiteMemoryStore:
             member_persons=member_persons,
             include_team=include_team,
             origins=origins,
+            include_pending=include_pending,
         )
         if not where:
             return []
@@ -893,6 +895,7 @@ class SQLiteMemoryStore:
         member_persons: Sequence[str] | None = None,
         include_team: bool = False,
         origins: Sequence[str] | None = None,
+        include_pending: bool = False,
     ) -> list[MemoryItem]:
         """Return the most recent memories of the given kinds, newest event first.
 
@@ -916,6 +919,7 @@ class SQLiteMemoryStore:
             member_persons=member_persons,
             include_team=include_team,
             origins=origins,
+            include_pending=include_pending,
         )
         if not where:
             return []
@@ -946,6 +950,7 @@ class SQLiteMemoryStore:
         member_persons: Sequence[str] | None,
         include_team: bool,
         origins: Sequence[str] | None,
+        include_pending: bool = False,
     ) -> tuple[str, list[Any]]:
         """The WHERE clause both reads share: which scopes count and which memories the reader may see.
 
@@ -1010,6 +1015,30 @@ class SQLiteMemoryStore:
             bind.extend(people)
         if visible:
             clauses.append("(" + " OR ".join(visible) + ")")
+        # 团队记忆的待审候选只有管理员（include_pending）看得到；已驳回的谁都不召回；没有 reviewStatus 的历史条目照常可读。
+        hidden = "('pending','rejected')" if not include_pending else "('rejected')"
+        clauses.append(
+            "NOT (COALESCE(m.layer,'member')='team' AND "
+            f"COALESCE(json_extract(m.metadata,'$.reviewStatus'),'') IN {hidden})"
+        )
+        if not include_pending:
+            # 被成员标记质疑的团队记忆，在管理员裁决前不进入默认召回。
+            clauses.append(
+                "NOT (COALESCE(m.layer,'member')='team' AND "
+                "COALESCE(json_array_length(json_extract(m.metadata,'$.flags')),0) > 0)"
+            )
+        # 有效期（UTC ISO 8601 字符串）：已过 validTo 或尚未到 validFrom 的记忆不召回，仍可用 memory_get 读。
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        clauses.append(
+            "NOT (COALESCE(json_extract(m.metadata,'$.validTo'),'') <> '' AND "
+            "json_extract(m.metadata,'$.validTo') <= ?)"
+        )
+        bind.append(now_iso)
+        clauses.append(
+            "NOT (COALESCE(json_extract(m.metadata,'$.validFrom'),'') <> '' AND "
+            "json_extract(m.metadata,'$.validFrom') > ?)"
+        )
+        bind.append(now_iso)
         return " AND ".join(clauses), bind
 
     # ------------------------------------------------------------- get

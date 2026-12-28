@@ -92,7 +92,7 @@
 几个约定：
 
 - `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
-- 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。
+- 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。后台还会定期整理已有记忆（不需要模型）：过期的按 `validTo` 归档，同组完全重复的只留最新，个人层高度相近的合并成最新那条，归档记录保留正文并记下 `consolidatedInto`；团队层的近似条目、待审和被标记的团队记忆不自动合并。整理用 `dream_configure` 的 `consolidateEnabled` 开关。
 - 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理，单独存在 `data/evolution/evolution.sqlite`。
 - 模型出错时记忆的读写不受影响，只是经验和事实暂时生成不了。超时、限流和服务端错误会放回队列重试，最多 3 次；`evolution_status` 的 `lastModelError` 记录最近一次失败的时间和原因。
 
@@ -175,6 +175,8 @@ uv run --locked python scripts/run_http.py
 ### 内置页面
 
 两个入口都带一个不需要构建的页面，用来看一个库里都有什么：记忆按类型、层、成员和时间的分布，以及常用语、知识库、数据表、图谱和技能。图谱页有一张可以收起的全图，点一个实体看它连着什么，滚轮缩放、拖动平移。打开后粘贴一次令牌，令牌只留在当前标签页里。个人模式填共享令牌；团队模式填管理令牌，再选库。
+
+团队模式下还有一组 `/member/*` 只读接口（`me`、`overview`、`memories`、`memory`），给管理平台的成员登录视图用：只接受团队令牌，按令牌里的 `ws`、`sub`、`role` 过滤，成员只能看到团队共享的已通过记忆、自己的个人记忆和被授权可读的同事记忆；管理员角色令牌看全库有效记忆，`team_bot` 只看团队层，`ingestor` 返回 403，个人模式下返回 404。成员登录页和可视化在 [LinkeeMemAdmin](https://github.com/TongmingLAIC/LinkeeMemAdmin) 管理端里。
 
 | 入口 | 页面地址 |
 |---|---|

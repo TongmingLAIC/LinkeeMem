@@ -56,6 +56,7 @@ MEMBER_SCOPES = frozenset(
         "memory_brief",
         "memory_get",
         "memory_forget",
+        "memory_flag",
         "device_list",
         "kb_search",
         "kb_count",

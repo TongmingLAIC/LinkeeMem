@@ -437,7 +437,9 @@ class EvolutionStore:
             "accumulateMaxChars": int(raw.get("accumulateMaxChars", "16000")),
             "intervalSeconds": int(raw.get("intervalSeconds", "15")),
             "enabled": raw.get("enabled", "1") != "0",
+            "consolidateEnabled": raw.get("consolidateEnabled", "1") != "0",
             "lastRunAt": int(raw["lastRunAt"]) if raw.get("lastRunAt") else None,
+            "lastConsolidate": raw.get("lastConsolidate") or None,
         }
 
     @timed("evolution.config_write")
@@ -779,6 +781,10 @@ class EvolutionStore:
 
     def mark_dream_run(self, now: int | None = None) -> None:
         self.update_dream_timing({"lastRunAt": str(now if now is not None else _now())})
+
+    def mark_consolidate(self, summary: str = "", now: int | None = None) -> None:
+        stamp = str(now if now is not None else _now())
+        self.update_dream_timing({"lastConsolidate": stamp, "lastConsolidateSummary": summary})
 
     @timed("shortcut.delete")
     def delete_shortcut(self, shortcut_id: str) -> bool:

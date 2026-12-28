@@ -40,8 +40,11 @@ MAX_TOP_K = 100
 
 TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆。合并重复内容，去掉一次性密码、密钥和只属于个人的闲聊。团队决定、共同流程和共享事实要保留，并写上相关的人。
 
+每条原始记忆前面有 [id:...] 和说话人。每条汇总结果都要在 sourceIds 里列出它依据的原始记忆 id。
+成员说法矛盾时不要替他们选一个：单独输出一条 conflict 为 true 的条目，写清分歧是什么、各方是谁、依据哪些 id，由管理员审核裁决。
+
 只输出 JSON：
-{"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"]}]}
+{"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"],"sourceIds":["原始记忆id"],"conflict":false}]}
 
 kind 只能是 fact、preference、decision、workflow、summary、experience、skill。没有可保留的团队记忆时 items 用空数组。
 
@@ -141,6 +144,47 @@ class EnginePlane:
             "skillName": str(metadata.get("skillName") or ""),
         }
 
+    def read_memory_metadata(self, profile: str, item_id: str) -> dict[str, Any] | None:
+        """读一条有效记忆的完整 metadata；不存在返回 None。"""
+        import json
+        import sqlite3
+
+        from linkeemem.engine.mcp import load_settings
+
+        database = load_settings(profile).data.storage_dir / "memory.db"
+        if not database.exists():
+            return None
+        with sqlite3.connect(database) as connection:
+            row = connection.execute(
+                "SELECT metadata FROM memory_v2 WHERE id = ? AND status = 'active'", (item_id,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            metadata = json.loads(row[0] or "{}")
+        except json.JSONDecodeError:
+            metadata = {}
+        return metadata if isinstance(metadata, dict) else {}
+
+    def update_memory_metadata(self, profile: str, item_id: str, metadata: dict[str, Any]) -> bool:
+        """写回一条有效记忆的 metadata。只在记录仍有效时更新。"""
+        import json
+        import sqlite3
+        import time
+
+        from linkeemem.engine.mcp import load_settings
+
+        database = load_settings(profile).data.storage_dir / "memory.db"
+        if not database.exists():
+            return False
+        with sqlite3.connect(database) as connection:
+            cursor = connection.execute(
+                "UPDATE memory_v2 SET metadata = ?, updated_at = ? WHERE id = ? AND status = 'active'",
+                (json.dumps(metadata, ensure_ascii=False), time.time(), item_id),
+            )
+            connection.commit()
+            return cursor.rowcount > 0
+
     def tool_definitions(self) -> list[dict[str, Any]]:
         return list(self._mcp.definitions().values())
 
@@ -168,8 +212,14 @@ class SharedMemory:
         supersedes: str = "",
         occurred_at: Any = "",
         origin: str = "agent",
+        valid_from: Any = "",
+        valid_to: Any = "",
     ) -> dict[str, Any]:
-        """Write one memory. ``origin`` is which path wrote it (ORIGINS); no tool argument can set it."""
+        """Write one memory. ``origin`` is which path wrote it (ORIGINS); no tool argument can set it.
+
+        ``valid_from`` / ``valid_to`` bound when the memory is in effect (ISO 8601 UTC);
+        outside that window recall skips it while memory_get still reads it.
+        """
         if kind not in KINDS:
             raise ValueError(f"不支持的 kind：{kind}")
         if scope not in SCOPES:
@@ -185,6 +235,10 @@ class SharedMemory:
         old_id = supersedes.strip()
         extra = dict(metadata or {})
         occurred = event_time(occurred_at or extra.pop("occurredAt", ""))
+        valid_start = event_time(valid_from or extra.pop("validFrom", ""))
+        valid_end = event_time(valid_to or extra.pop("validTo", ""))
+        if valid_start and valid_end and valid_end <= valid_start:
+            raise ValueError("validTo 必须晚于 validFrom")
         compat_notes: list[str] = []
 
         def write(operation_id: str) -> dict[str, Any]:
@@ -218,6 +272,10 @@ class SharedMemory:
                 record["supersedes"] = old_id
             if occurred:
                 record["occurredAt"] = occurred
+            if valid_start:
+                record["validFrom"] = valid_start
+            if valid_end:
+                record["validTo"] = valid_end
             arguments: dict[str, Any] = {
                 "operation_id": operation_id,
                 "profile": self.profile,
@@ -255,6 +313,10 @@ class SharedMemory:
             body["superseded"] = old_id
         if occurred:
             body["occurredAt"] = occurred
+        if valid_start:
+            body["validFrom"] = valid_start
+        if valid_end:
+            body["validTo"] = valid_end
         if compat_notes:
             body["note"] = "；".join(compat_notes)
         return body
@@ -670,6 +732,7 @@ class SharedMemory:
         member_persons: list[str] | None = None,
         include_team: bool = False,
         origins: list[str] | None = None,
+        include_pending: bool = False,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -702,6 +765,8 @@ class SharedMemory:
             if origins:
                 # Also applied in the store, so top_k counts only memories of these origins.
                 arguments["origins"] = list(origins)
+            if include_pending:
+                arguments["include_pending"] = True
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
@@ -730,6 +795,7 @@ class SharedMemory:
         origins: Sequence[str] | None = None,
         member_persons: list[str] | None = None,
         include_team: bool = False,
+        include_pending: bool = False,
     ) -> RecallPage:
         """The newest memories of some kinds, newest event first, and whether older ones exist.
 
@@ -753,6 +819,8 @@ class SharedMemory:
                 arguments["member_persons"] = list(member_persons)
             if include_team:
                 arguments["include_team"] = True
+            if include_pending:
+                arguments["include_pending"] = True
             payload = self.plane.call("lk_memory_brief", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             hits = [_public_hit(item) for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
@@ -767,7 +835,7 @@ class SharedMemory:
         if not members:
             return {"needsModel": False, "count": 0, "reason": "没有可汇总的个人记忆"}
         lines = [
-            f"- [{hit.get('person') or hit.get('agent') or '未知'}] {hit.get('content') or ''}"
+            f"- [id:{hit.get('id') or ''}] [{hit.get('person') or hit.get('agent') or '未知'}] {hit.get('content') or ''}"
             for hit in members
         ]
         return {
@@ -787,6 +855,8 @@ class SharedMemory:
         raw_items = parsed.get("items")
         if not isinstance(raw_items, list):
             raise ValueError("团队记忆 JSON 缺少 items 数组")
+        # 团队模式下模型汇总先作为候选落库，管理员审核通过后才进入召回；个人模式没有审核人，保持直接生效。
+        pending = not _personal_mode()
         saved: list[dict[str, Any]] = []
         for item in raw_items:
             if not isinstance(item, dict):
@@ -795,18 +865,92 @@ class SharedMemory:
             if not content:
                 continue
             people = item.get("people") if isinstance(item.get("people"), list) else []
-            saved.append(
-                self.save_record(
-                    content=content[:4000],
-                    kind=str(item.get("kind") or "summary"),
-                    scope="profile",
-                    person="team",
-                    layer="team",
-                    metadata={"people": [str(name) for name in people if str(name).strip()]},
-                    origin="model",
-                )
+            source_ids = item.get("sourceIds") if isinstance(item.get("sourceIds"), list) else []
+            metadata: dict[str, Any] = {
+                "people": [str(name) for name in people if str(name).strip()],
+                "sourceIds": [str(sid).strip() for sid in source_ids if str(sid).strip()][:50],
+            }
+            if item.get("conflict") is True:
+                metadata["conflict"] = True
+            conflicts = self._detect_team_conflicts(content)
+            if conflicts:
+                metadata["conflicts"] = conflicts
+                metadata["suggestedSupersedes"] = conflicts[0]
+            if pending:
+                metadata["reviewStatus"] = "pending"
+                metadata["submittedBy"] = current_agent.get()
+            result = self.save_record(
+                content=content[:4000],
+                kind=str(item.get("kind") or "summary"),
+                scope="profile",
+                person="team",
+                layer="team",
+                metadata=metadata,
+                origin="model",
             )
-        return {"layer": "team", "count": len(saved), "results": saved}
+            if pending and isinstance(result, dict):
+                result["reviewStatus"] = "pending"
+            saved.append(result)
+        answer: dict[str, Any] = {"layer": "team", "count": len(saved), "results": saved}
+        if pending:
+            answer["reviewStatus"] = "pending"
+            answer["note"] = "团队记忆已作为候选写入，需管理员在管理端审核通过后才会被召回"
+        return answer
+
+    @timed("memory.team_conflicts")
+    def _detect_team_conflicts(self, content: str) -> list[str]:
+        """找出与这条候选内容相同或相近的已发布团队记忆，供审核人裁决。"""
+        target = normalize_content(content)
+        if not target:
+            return []
+        try:
+            page = self.recall_query(query=content, top_k=5, layer="team")
+        except Exception:  # noqa: BLE001 - 冲突提示是审核的辅助信息，查不到不拦写入
+            return []
+        found: list[tuple[float, str]] = []
+        for hit in page.hits:
+            other = normalize_content(str(hit.get("content") or ""))
+            if not other:
+                continue
+            # 完全相同但没被去重拦下（比如人不同），也作为重复冲突交给审核人裁决。
+            score = 1.0 if other == target else _bigram_similarity(target, other)
+            if score >= 0.5:
+                found.append((score, str(hit.get("id") or "")))
+        found.sort(key=lambda pair: -pair[0])
+        return [item_id for _, item_id in found if item_id]
+
+    @timed("memory.flag")
+    def flag(self, item_id: str, reason: str = "") -> dict[str, Any]:
+        """成员质疑一条已发布的团队记忆：打上标记后它默认不再被召回，等管理员裁决。"""
+        item = self.get(item_id)
+        if not item.get("found"):
+            raise ValueError(f"记忆不存在：{item_id}")
+        record = item.get("item") or {}
+        if str(record.get("layer") or "") != "team":
+            raise ValueError("只能标记团队记忆")
+        if str(record.get("reviewStatus") or "") in {"pending", "rejected"}:
+            raise ValueError("这条团队记忆不在可标记状态")
+        reader = getattr(self.plane, "read_memory_metadata", None)
+        writer = getattr(self.plane, "update_memory_metadata", None)
+        if not callable(reader) or not callable(writer):
+            raise RuntimeError("当前存储不支持标记记忆")
+        metadata = reader(self.profile, item_id)
+        if metadata is None:
+            raise ValueError(f"记忆不存在：{item_id}")
+        flags = metadata.get("flags") if isinstance(metadata.get("flags"), list) else []
+        by = current_person.get().strip() or current_agent.get()
+        entry = {"by": by, "reason": reason.strip()[:500], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        flags = [f for f in flags if not (isinstance(f, dict) and f.get("by") == by)]
+        flags.append(entry)
+        metadata["flags"] = flags
+        if not writer(self.profile, item_id, metadata):
+            raise RuntimeError("标记没有写入，这条记忆可能刚刚被归档")
+        return {
+            "id": item_id,
+            "flagged": True,
+            "flags": len(flags),
+            "note": "已标记。管理员裁决前，这条团队记忆不会出现在默认召回里。",
+        }
 
     @timed("memory.get")
     def get(self, item_id: str) -> dict[str, Any]:
@@ -887,6 +1031,12 @@ def _visible_memory(item: dict[str, Any], visibility: dict[str, Any] | None) -> 
     metadata = _meta(item)
     layer = str(metadata.get("layer") or item.get("layer") or "member")
     person = str(metadata.get("person") or metadata.get("agent") or item.get("person") or "")
+    if layer == "team" and str(metadata.get("reviewStatus") or "") == "rejected":
+        return False
+    if layer == "team" and str(metadata.get("reviewStatus") or "") == "pending":
+        return bool(visibility.get("include_pending"))
+    if layer == "team" and isinstance(metadata.get("flags"), list) and metadata["flags"]:
+        return bool(visibility.get("include_pending"))
     if visibility.get("include_team") and layer == "team":
         return True
     people = visibility.get("member_persons")
@@ -949,6 +1099,16 @@ def _require_saved_id(saved: Any) -> str:
             reason = str(result.get("error") or result.get("status"))
             break
     raise RuntimeError(f"存储没有写入这条记忆{f'（{reason}）' if reason else ''}")
+
+
+def _bigram_similarity(a: str, b: str) -> float:
+    """两段文本的相邻二字集合 Jaccard 相似度，用于提示可能的团队记忆冲突。"""
+    if len(a) < 2 or len(b) < 2:
+        return 1.0 if a == b else 0.0
+    ga = {a[i:i + 2] for i in range(len(a) - 1)}
+    gb = {b[i:i + 2] for i in range(len(b) - 1)}
+    union = ga | gb
+    return len(ga & gb) / len(union) if union else 0.0
 
 
 def _timestamp(raw: Any) -> float:
@@ -1042,6 +1202,15 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
         "recallCount": recall_count,
         "lastRecalledAt": _iso(_timestamp(item.get("last_recalled_at"))),
     }
+    if str(metadata.get("reviewStatus") or "").strip():
+        result["reviewStatus"] = str(metadata["reviewStatus"])
+    for key in ("validFrom", "validTo"):
+        if str(metadata.get(key) or "").strip():
+            result[key] = str(metadata[key])
+    flags = metadata.get("flags")
+    if isinstance(flags, list) and flags:
+        result["flagged"] = True
+        result["flagCount"] = len(flags)
     raw_device = metadata.get("device")
     if isinstance(raw_device, dict) and str(raw_device.get("id") or "").strip():
         dev = {
