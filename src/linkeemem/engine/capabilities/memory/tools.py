@@ -110,6 +110,8 @@ def build_memory_tools(
         origins: list[str] | None = None,
         exact: bool = False,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: list[str] | None = None,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         # `scope_filter` lets callers limit to e.g. ["global","profile"];
@@ -138,6 +140,8 @@ def build_memory_tools(
             origins=origins,
             exact=exact,
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         return {"query": query, "count": min(len(hits), top_k), "results": hits[:top_k], "hasMore": len(hits) > top_k}
 
@@ -155,6 +159,8 @@ def build_memory_tools(
         include_team: bool = False,
         origins: list[str] | None = None,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: list[str] | None = None,
     ) -> dict:
         ctx_profile, ctx_session = _ctx()
         eff_profile = profile if profile is not None else ctx_profile
@@ -178,6 +184,8 @@ def build_memory_tools(
             include_team=include_team,
             origins=origins or list(BRIEF_ORIGINS),
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         return {"count": len(hits), "results": hits}
 
@@ -317,6 +325,10 @@ def build_memory_tools(
                               "description": "Match the query as whole content (case, spacing and trailing punctuation ignored)."},
                     "include_pending": {"type": "boolean", "default": False,
                                         "description": "Also return team memories waiting for review (admin only)."},
+                    "team_person": {"type": "string",
+                                    "description": "Only team memories addressed to this person or to everyone."},
+                    "team_groups": {"type": "array", "items": {"type": "string"},
+                                    "description": "Also return team memories addressed to these groups."},
                 },
                 "required": ["query"],
             },
@@ -359,6 +371,8 @@ def build_memory_tools(
                     "include_team": {"type": "boolean", "default": False},
                     "include_pending": {"type": "boolean", "default": False,
                                         "description": "Also return team memories waiting for review (admin only)."},
+                    "team_person": {"type": "string"},
+                    "team_groups": {"type": "array", "items": {"type": "string"}},
                 },
             },
             handler=_brief,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol, Sequence
 
@@ -40,11 +41,12 @@ MAX_TOP_K = 100
 
 TEAM_ROLLUP_PROMPT = """把下面多人的原始记忆收成一份团队记忆。合并重复内容，去掉一次性密码、密钥和只属于个人的闲聊。团队决定、共同流程和共享事实要保留，并写上相关的人。
 
-每条原始记忆前面有 [id:...] 和说话人。每条汇总结果都要在 sourceIds 里列出它依据的原始记忆 id。
+每条原始记忆前面有 [id:...] 和说话人。每条汇总结果都要在 sourceIds 里列出它依据的原始记忆 id，people 里列出同意或共同参与的人；只有一个人说的内容不要写成全团队都认可的事实。
 成员说法矛盾时不要替他们选一个：单独输出一条 conflict 为 true 的条目，写清分歧是什么、各方是谁、依据哪些 id，由管理员审核裁决。
+只适用于某个人或某个小组的结论（比如只对客服组成立的流程、只对某个人成立的偏好），在 audience 里写清 persons 或 groups，不要放进全团队共用的条目；面向全团队就不写 audience。
 
 只输出 JSON：
-{"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"],"sourceIds":["原始记忆id"],"conflict":false}]}
+{"items":[{"content":"团队要记住的一句话","kind":"fact","people":["甲","乙"],"sourceIds":["原始记忆id"],"conflict":false,"audience":{"persons":[],"groups":[]}}]}
 
 kind 只能是 fact、preference、decision、workflow、summary、experience、skill。没有可保留的团队记忆时 items 用空数组。
 
@@ -706,6 +708,9 @@ class SharedMemory:
                     arguments["member_persons"] = list(visibility["member_persons"])
                 if visibility.get("include_team"):
                     arguments["include_team"] = True
+                if visibility.get("team_person"):
+                    arguments["team_person"] = visibility["team_person"]
+                    arguments["team_groups"] = list(visibility.get("team_groups") or [])
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
@@ -733,6 +738,8 @@ class SharedMemory:
         include_team: bool = False,
         origins: list[str] | None = None,
         include_pending: bool = False,
+        team_person: str = "",
+        team_groups: list[str] | None = None,
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -767,6 +774,9 @@ class SharedMemory:
                 arguments["origins"] = list(origins)
             if include_pending:
                 arguments["include_pending"] = True
+            if team_person:
+                arguments["team_person"] = team_person
+                arguments["team_groups"] = list(team_groups or [])
             payload = self.plane.call("lk_memory_recall", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             if not isinstance(results, list):
@@ -796,6 +806,8 @@ class SharedMemory:
         member_persons: list[str] | None = None,
         include_team: bool = False,
         include_pending: bool = False,
+        team_person: str = "",
+        team_groups: list[str] | None = None,
     ) -> RecallPage:
         """The newest memories of some kinds, newest event first, and whether older ones exist.
 
@@ -821,6 +833,9 @@ class SharedMemory:
                 arguments["include_team"] = True
             if include_pending:
                 arguments["include_pending"] = True
+            if team_person:
+                arguments["team_person"] = team_person
+                arguments["team_groups"] = list(team_groups or [])
             payload = self.plane.call("lk_memory_brief", arguments)
             results = payload.get("results") if isinstance(payload, dict) else None
             hits = [_public_hit(item) for item in (results if isinstance(results, list) else []) if isinstance(item, dict)]
@@ -872,6 +887,12 @@ class SharedMemory:
             }
             if item.get("conflict") is True:
                 metadata["conflict"] = True
+            raw_audience = item.get("audience")
+            if isinstance(raw_audience, dict):
+                persons = [str(name).strip()[:80] for name in raw_audience.get("persons") or [] if isinstance(name, str) and name.strip()] if isinstance(raw_audience.get("persons"), list) else []
+                groups = [str(name).strip()[:80] for name in raw_audience.get("groups") or [] if isinstance(name, str) and name.strip()] if isinstance(raw_audience.get("groups"), list) else []
+                if persons or groups:
+                    metadata["audience"] = {"persons": persons[:100], "groups": groups[:100]}
             conflicts = self._detect_team_conflicts(content)
             if conflicts:
                 metadata["conflicts"] = conflicts
@@ -951,6 +972,78 @@ class SharedMemory:
             "flags": len(flags),
             "note": "已标记。管理员裁决前，这条团队记忆不会出现在默认召回里。",
         }
+
+    @timed("memory.perspective")
+    def perspective(self, item_id: str, content: str) -> dict[str, Any]:
+        """成员对一条已发布的团队记忆写下自己的理解：不动正文、不藏这条记忆，只是并列记录另一个同样成立的视角。
+
+        同一个人再次提交会更新自己还没处理的视角；管理员在管理端合并或忽略它。
+        """
+        text = content.strip()
+        if not text:
+            raise ValueError("缺少 content：写清在你看来这条记忆应该怎么理解")
+        if len(text) > 2000:
+            text = text[:2000]
+        record = self._team_record(item_id, "只能对团队记忆补充视角")
+        reader, writer = self._metadata_rw()
+        metadata = reader(self.profile, item_id)
+        if metadata is None:
+            raise ValueError(f"记忆不存在：{item_id}")
+        perspectives = [p for p in (metadata.get("perspectives") if isinstance(metadata.get("perspectives"), list) else []) if isinstance(p, dict)]
+        by = current_person.get().strip() or current_agent.get()
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        existing = next((p for p in perspectives if p.get("person") == by and str(p.get("status") or "open") == "open"), None)
+        if existing is not None:
+            existing["content"] = text
+            existing["updatedAt"] = now
+            entry = existing
+        else:
+            entry = {"id": f"p-{uuid.uuid4().hex[:10]}", "person": by, "content": text, "status": "open", "createdAt": now}
+            perspectives.append(entry)
+        metadata["perspectives"] = perspectives[-30:]
+        if not writer(self.profile, item_id, metadata):
+            raise RuntimeError("视角没有写入，这条记忆可能刚刚被归档")
+        return {
+            "id": item_id,
+            "perspective": entry,
+            "note": "已记下你的理解。这条团队记忆的正文不变，管理员会在管理端合并或忽略不同视角。",
+        }
+
+    @timed("memory.confirm")
+    def confirm(self, item_id: str) -> dict[str, Any]:
+        """成员确认一条已发布的团队记忆符合自己的经历：多人确认的记录会展示给审核人，作为不是某个人一家之言的依据。"""
+        self._team_record(item_id, "只能确认团队记忆")
+        reader, writer = self._metadata_rw()
+        metadata = reader(self.profile, item_id)
+        if metadata is None:
+            raise ValueError(f"记忆不存在：{item_id}")
+        confirmations = [c for c in (metadata.get("confirmations") if isinstance(metadata.get("confirmations"), list) else []) if isinstance(c, dict)]
+        by = current_person.get().strip() or current_agent.get()
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        confirmations = [c for c in confirmations if c.get("person") != by]
+        confirmations.append({"person": by, "at": now})
+        metadata["confirmations"] = confirmations[-200:]
+        if not writer(self.profile, item_id, metadata):
+            raise RuntimeError("确认没有写入，这条记忆可能刚刚被归档")
+        return {"id": item_id, "confirmed": True, "confirmCount": len(confirmations)}
+
+    def _team_record(self, item_id: str, wrong_layer: str) -> dict[str, Any]:
+        item = self.get(item_id)
+        if not item.get("found"):
+            raise ValueError(f"记忆不存在：{item_id}")
+        record = item.get("item") or {}
+        if str(record.get("layer") or "") != "team":
+            raise ValueError(wrong_layer)
+        if str(record.get("reviewStatus") or "") in {"pending", "rejected"}:
+            raise ValueError("这条团队记忆不在可操作状态")
+        return record
+
+    def _metadata_rw(self):
+        reader = getattr(self.plane, "read_memory_metadata", None)
+        writer = getattr(self.plane, "update_memory_metadata", None)
+        if not callable(reader) or not callable(writer):
+            raise RuntimeError("当前存储不支持修改记忆的附加信息")
+        return reader, writer
 
     @timed("memory.get")
     def get(self, item_id: str) -> dict[str, Any]:
@@ -1038,9 +1131,40 @@ def _visible_memory(item: dict[str, Any], visibility: dict[str, Any] | None) -> 
     if layer == "team" and isinstance(metadata.get("flags"), list) and metadata["flags"]:
         return bool(visibility.get("include_pending"))
     if visibility.get("include_team") and layer == "team":
-        return True
+        if not visibility.get("team_person"):
+            return True
+        return _audience_visible(metadata.get("audience"), str(visibility["team_person"]), visibility.get("team_groups") or [])
     people = visibility.get("member_persons")
     return isinstance(people, list) and layer != "team" and person in people
+
+
+def _open_perspectives(metadata: dict[str, Any]) -> list[dict[str, str]]:
+    """还没被管理员合并或忽略的视角，给召回结果和成员视图用。"""
+    raw = metadata.get("perspectives")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for entry in raw[:20]:
+        if not isinstance(entry, dict) or str(entry.get("status") or "open") != "open":
+            continue
+        person = str(entry.get("person") or "").strip()
+        content = str(entry.get("content") or "").strip()
+        if person and content:
+            out.append({"person": person, "content": content[:600]})
+    return out
+
+
+def _audience_visible(audience: Any, person: str, groups: Sequence[str]) -> bool:
+    """团队记忆的受众范围是否包含这个成员：没有范围，或本人在 persons 里、所在小组与 groups 有交集。"""
+    if not isinstance(audience, dict):
+        return True
+    persons = [str(name).strip() for name in audience.get("persons") or [] if str(name).strip()] if isinstance(audience.get("persons"), list) else []
+    wanted = [str(name).strip() for name in audience.get("groups") or [] if str(name).strip()] if isinstance(audience.get("groups"), list) else []
+    if not persons and not wanted:
+        return True
+    if person and person in persons:
+        return True
+    return bool(set(groups) & set(wanted))
 
 
 def dedup_enabled() -> bool:
@@ -1211,6 +1335,21 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
     if isinstance(flags, list) and flags:
         result["flagged"] = True
         result["flagCount"] = len(flags)
+    audience = metadata.get("audience")
+    if isinstance(audience, dict):
+        persons = [str(name).strip() for name in audience.get("persons") or [] if str(name).strip()] if isinstance(audience.get("persons"), list) else []
+        groups = [str(name).strip() for name in audience.get("groups") or [] if str(name).strip()] if isinstance(audience.get("groups"), list) else []
+        if persons or groups:
+            result["audience"] = {"persons": persons, "groups": groups}
+    open_views = _open_perspectives(metadata)
+    if open_views:
+        # 别人对同一条团队记忆的不同理解：召回时一并给出，让智能体知道还有别的视角。
+        result["perspectives"] = open_views
+    confirmations = metadata.get("confirmations")
+    if isinstance(confirmations, list) and confirmations:
+        people = {str(item.get("person") or "").strip() for item in confirmations if isinstance(item, dict) and str(item.get("person") or "").strip()}
+        if people:
+            result["confirmCount"] = len(people)
     raw_device = metadata.get("device")
     if isinstance(raw_device, dict) and str(raw_device.get("id") or "").strip():
         dev = {

@@ -121,9 +121,11 @@ def team(replies=()):
         transport = HttpTransport(server, "", gate=gate)
         now = int(time.time())
 
-        def token(person: str, role: str = "member") -> str:
+        def token(person: str, role: str = "member", groups: list[str] | None = None) -> str:
             claims = {"sub": person, "ws": "alpha", "role": role, "client": "test", "jti": uuid.uuid4().hex,
                       "iat": now, "exp": now + 3600}
+            if groups:
+                claims["groups"] = list(groups)
             return sign_rs256(private_key, claims)
 
         try:

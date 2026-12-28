@@ -57,6 +57,8 @@ MEMBER_SCOPES = frozenset(
         "memory_get",
         "memory_forget",
         "memory_flag",
+        "memory_perspective",
+        "memory_confirm",
         "device_list",
         "kb_search",
         "kb_count",
@@ -147,6 +149,8 @@ class AuthContext:
     scopes: frozenset[str]
     jti: str
     device: Any = None
+    # 令牌里的小组名单。团队记忆的 audience.groups 靠它判断这条记忆面向哪些小组。
+    groups: frozenset[str] = frozenset()
 
     def allows(self, tool: str) -> bool:
         # 进程级的设置只属于平台：团队令牌的角色再高、scopes 里写了名字也不给。
@@ -320,7 +324,8 @@ class AccessGate:
             if role == "team_bot" and not defaulted.get("layer"):
                 defaulted["layer"] = "team"
             device = DeviceContext.from_mapping(defaulted, verified=True, source="jwt")
-        return AuthContext(workspace, person, role, client, scopes, jti, device=device)
+        groups = _groups(claims.get("groups"))
+        return AuthContext(workspace, person, role, client, scopes, jti, device=device, groups=groups)
 
     def admin_ok(self, header: str) -> bool:
         scheme, _, rest = header.strip().partition(" ")
@@ -407,6 +412,25 @@ def generate_keypair() -> tuple[RSAPrivateKey, str, str]:
     return private_key, private_pem, public_pem
 
 
+def audience_allows(audience: Any, auth: AuthContext) -> bool:
+    """团队记忆的受众范围是否包含这个身份。
+
+    audience 为空、或 persons 和 groups 都是空数组，表示面向全团队。
+    管理员和团队机器人看全部团队记忆；成员只有本人列在 persons 里，或者令牌的 groups 与 audience.groups 有交集时才看得到。
+    """
+    if auth.role in {"admin", "team_bot"}:
+        return True
+    if not isinstance(audience, dict):
+        return True
+    persons = [str(name).strip() for name in (audience.get("persons") or []) if str(name).strip()] if isinstance(audience.get("persons"), list) else []
+    groups = [str(name).strip() for name in (audience.get("groups") or []) if str(name).strip()] if isinstance(audience.get("groups"), list) else []
+    if not persons and not groups:
+        return True
+    if auth.person in persons:
+        return True
+    return bool(auth.groups and set(groups) & set(auth.groups))
+
+
 def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     layer = str(hit.get("layer") or "member")
     person = str(hit.get("person") or hit.get("agent") or "")
@@ -417,7 +441,7 @@ def can_see(hit: dict[str, Any], auth: AuthContext, store: AccessStore) -> bool:
     if auth.role != "member":
         return False
     if layer == "team":
-        return True
+        return audience_allows(hit.get("audience"), auth)
     if layer == "member" and person == auth.person:
         return True
     return layer == "member" and bool(person) and store.can_read(auth.workspace, auth.person, person)
@@ -439,6 +463,9 @@ def visible_to(auth: AuthContext, store: AccessStore) -> dict[str, Any] | None:
     return {
         "include_team": True,
         "member_persons": [auth.person, *store.readable(auth.workspace, auth.person)],
+        # 团队记忆按 audience 收窄：只面向本人或本人所在小组的才召回。
+        "team_person": auth.person,
+        "team_groups": sorted(auth.groups),
     }
 
 
@@ -488,6 +515,14 @@ def _scopes(value: Any, role: str) -> frozenset[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
         raise AuthError("令牌 scopes 不正确")
     return frozenset(item.strip() for item in value)
+
+
+def _groups(value: Any) -> frozenset[str]:
+    """令牌里的 groups 声明：字符串数组，每项去空白后最多 80 个字符，最多 50 个；其他形状当没有小组。"""
+    if not isinstance(value, list):
+        return frozenset()
+    names = [item.strip()[:80] for item in value if isinstance(item, str) and item.strip()]
+    return frozenset(names[:50])
 
 
 def _profile_name(value: str) -> bool:

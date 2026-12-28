@@ -239,6 +239,11 @@ def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str
                 continue
         elif review != state:
             continue
+        people = [str(name).strip() for name in (metadata.get("people") if isinstance(metadata.get("people"), list) else []) if str(name).strip()]
+        source_ids = metadata.get("sourceIds") if isinstance(metadata.get("sourceIds"), list) else []
+        perspectives = [entry for entry in (metadata.get("perspectives") if isinstance(metadata.get("perspectives"), list) else []) if isinstance(entry, dict)]
+        confirmations = [entry for entry in (metadata.get("confirmations") if isinstance(metadata.get("confirmations"), list) else []) if isinstance(entry, dict)]
+        audience = _audience_of(metadata)
         items.append(
             {
                 "id": item_id,
@@ -248,8 +253,14 @@ def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str
                 "layer": "team",
                 "origin": str(metadata.get("origin") or ""),
                 "reviewStatus": review or "approved",
-                "people": metadata.get("people") if isinstance(metadata.get("people"), list) else [],
-                "sourceIds": metadata.get("sourceIds") if isinstance(metadata.get("sourceIds"), list) else [],
+                "people": people,
+                "sourceIds": source_ids,
+                # 只有一个人的依据：审核时提醒管理员，避免一条个人结论直接变成全团队记忆。
+                "singleSource": len(set(people)) < 2,
+                "audience": audience,
+                "perspectives": perspectives,
+                "confirmations": confirmations,
+                "confirmCount": len({str(c.get("person") or "") for c in confirmations if str(c.get("person") or "")}),
                 "conflicts": metadata.get("conflicts") if isinstance(metadata.get("conflicts"), list) else [],
                 "suggestedSupersedes": str(metadata.get("suggestedSupersedes") or ""),
                 "flags": metadata.get("flags") if isinstance(metadata.get("flags"), list) else [],
@@ -264,6 +275,27 @@ def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str
     return items
 
 
+def _audience_of(metadata: dict[str, Any]) -> dict[str, list[str]]:
+    """团队记忆的受众范围，统一成 {persons, groups} 两个字符串数组；面向全团队时两个数组都为空。"""
+    raw = metadata.get("audience")
+    if not isinstance(raw, dict):
+        return {"persons": [], "groups": []}
+    out: dict[str, list[str]] = {}
+    for key in ("persons", "groups"):
+        values = raw.get(key)
+        out[key] = [str(name).strip()[:80] for name in values if isinstance(name, str) and name.strip()][:100] if isinstance(values, list) else []
+    return out
+
+
+def _clean_audience(audience: Any) -> dict[str, list[str]]:
+    if audience is None:
+        return {"persons": [], "groups": []}
+    if not isinstance(audience, dict):
+        raise ValueError("audience 要是 {persons: [...], groups: [...]} 的对象")
+    out = _audience_of({"audience": audience})
+    return out
+
+
 def approve_team_proposal(
     workspace: str,
     item_id: str,
@@ -271,9 +303,11 @@ def approve_team_proposal(
     approved_by: str = "admin",
     valid_from: str = "",
     valid_to: str = "",
+    audience: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """审核通过一条团队记忆候选：进入全员可召回的团队层。
+    """审核通过一条团队记忆候选：进入团队层。
 
+    audience 给出这条记忆面向哪些人（persons）或哪些小组（groups）；不传或两组都为空表示面向全团队。
     候选带有 conflicts 时必须显式给出 supersedes 裁决（替换其中一条旧记忆），否则拒绝通过。
     supersedes 指向的旧团队记忆改为 archived，并记下 validTo；新条目记 supersedes 与 validFrom。
     """
@@ -313,6 +347,11 @@ def approve_team_proposal(
     metadata["reviewStatus"] = "approved"
     metadata["approvedBy"] = approved_by or "admin"
     metadata["approvedAt"] = _iso_now(now)
+    cleaned = _clean_audience(audience) if audience is not None else _audience_of(metadata)
+    if cleaned["persons"] or cleaned["groups"]:
+        metadata["audience"] = cleaned
+    else:
+        metadata.pop("audience", None)
     if start:
         metadata["validFrom"] = start
     else:
@@ -331,6 +370,8 @@ def approve_team_proposal(
         result["validFrom"] = metadata["validFrom"]
     if metadata.get("validTo"):
         result["validTo"] = metadata["validTo"]
+    if metadata.get("audience"):
+        result["audience"] = metadata["audience"]
     if old_row:
         result["superseded"] = old_row["id"]
     return result
@@ -373,6 +414,60 @@ def resolve_flag(workspace: str, item_id: str, action: str) -> dict[str, Any]:
         return {"id": item_id, "resolution": "archive", "recordStatus": "archived"}
     _write_metadata(workspace, item_id, metadata)
     return {"id": item_id, "resolution": "keep", "recordStatus": row["status"]}
+
+
+def resolve_perspective(
+    workspace: str,
+    item_id: str,
+    perspective_id: str,
+    action: str,
+    content: str = "",
+    resolved_by: str = "admin",
+) -> dict[str, Any]:
+    """管理员处理成员对团队记忆写下的不同视角：merge 合并进正文，dismiss 忽略。
+
+    merge 时如果给了 content，就用它改写这条团队记忆的正文；不给就保留原正文，只把视角记为已合并。
+    无论哪种，视角都标成 resolved，之后不再出现在召回结果的 perspectives 里。
+    """
+    if action not in {"merge", "dismiss"}:
+        raise ValueError("action 只能是 merge 或 dismiss")
+    row = _load(workspace, item_id)
+    metadata = dict(row["metadata"])
+    if str(metadata.get("layer") or "") != "team":
+        raise ValueError("只有团队记忆可以处理视角")
+    if row["status"] != "active" or str(metadata.get("reviewStatus") or "approved") in {"pending", "rejected"}:
+        raise ValueError("这条团队记忆不在可处理状态")
+    perspectives = [p for p in (metadata.get("perspectives") if isinstance(metadata.get("perspectives"), list) else []) if isinstance(p, dict)]
+    target = next((p for p in perspectives if str(p.get("id") or "") == perspective_id), None)
+    if target is None:
+        raise ValueError(f"没有这个视角：{perspective_id}")
+    if str(target.get("status") or "open") != "open":
+        raise ValueError("这个视角已经处理过了")
+    now = _iso_now(time.time())
+    target["status"] = "merged" if action == "merge" else "dismissed"
+    target["resolvedBy"] = resolved_by or "admin"
+    target["resolvedAt"] = now
+    new_content = content.strip()
+    if action == "merge" and new_content:
+        new_content = new_content[:4000]
+        metadata["contentMergedAt"] = now
+        metadata["contentMergedFrom"] = perspective_id
+    metadata["perspectives"] = perspectives
+    _write_metadata(workspace, item_id, metadata)
+    if action == "merge" and new_content:
+        database = memory_database(workspace)
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute("UPDATE memory_v2 SET content = ?, updated_at = ? WHERE id = ?", (new_content, time.time(), item_id))
+            connection.commit()
+        finally:
+            connection.close()
+    return {
+        "id": item_id,
+        "perspectiveId": perspective_id,
+        "status": target["status"],
+        "contentUpdated": bool(action == "merge" and new_content),
+    }
 
 
 def _iso_now(seconds: float) -> str:

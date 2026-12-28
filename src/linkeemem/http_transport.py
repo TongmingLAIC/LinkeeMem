@@ -233,6 +233,7 @@ class HttpTransport:
             "/admin/team-proposals/approve",
             "/admin/team-proposals/reject",
             "/admin/team-proposals/resolve-flag",
+            "/admin/team-proposals/resolve-perspective",
             "/admin/materials",
             "/admin/materials/withdraw",
         }:
@@ -341,6 +342,7 @@ class HttpTransport:
             approved_body = _json_object(body)
             if approved_body is None:
                 return self._json(400, {"error": "invalid json"}, origin)
+            audience = approved_body.get("audience")
             try:
                 approved = approve_team_proposal(
                     str(approved_body.get("workspace") or ""),
@@ -348,10 +350,29 @@ class HttpTransport:
                     str(approved_body.get("supersedes") or ""),
                     valid_from=str(approved_body.get("validFrom") or ""),
                     valid_to=str(approved_body.get("validTo") or ""),
+                    audience=audience if isinstance(audience, dict) else None,
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
             return self._json(200, approved, origin)
+        if route == "/admin/team-proposals/resolve-perspective" and method == "POST":
+            from linkeemem.admin_data import resolve_perspective
+
+            view_body = _json_object(body)
+            if view_body is None:
+                return self._json(400, {"error": "invalid json"}, origin)
+            try:
+                resolved_view = resolve_perspective(
+                    str(view_body.get("workspace") or ""),
+                    str(view_body.get("id") or ""),
+                    str(view_body.get("perspectiveId") or ""),
+                    str(view_body.get("action") or ""),
+                    content=str(view_body.get("content") or ""),
+                    resolved_by=str(view_body.get("resolvedBy") or "admin"),
+                )
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, resolved_view, origin)
         if route == "/admin/team-proposals/reject" and method == "POST":
             from linkeemem.admin_data import reject_team_proposal
 

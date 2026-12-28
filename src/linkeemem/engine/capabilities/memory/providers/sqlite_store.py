@@ -819,6 +819,8 @@ class SQLiteMemoryStore:
         origins: Sequence[str] | None = None,
         exact: bool = False,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[MemoryItem]:
         """Return up to ``top_k`` memories relevant to ``query``.
 
@@ -846,6 +848,8 @@ class SQLiteMemoryStore:
             include_team=include_team,
             origins=origins,
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         if not where:
             return []
@@ -896,6 +900,8 @@ class SQLiteMemoryStore:
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[MemoryItem]:
         """Return the most recent memories of the given kinds, newest event first.
 
@@ -920,6 +926,8 @@ class SQLiteMemoryStore:
             include_team=include_team,
             origins=origins,
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
         )
         if not where:
             return []
@@ -951,6 +959,8 @@ class SQLiteMemoryStore:
         include_team: bool,
         origins: Sequence[str] | None,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> tuple[str, list[Any]]:
         """The WHERE clause both reads share: which scopes count and which memories the reader may see.
 
@@ -1015,6 +1025,30 @@ class SQLiteMemoryStore:
             bind.extend(people)
         if visible:
             clauses.append("(" + " OR ".join(visible) + ")")
+        # 团队记忆的受众范围：audience.persons / audience.groups 都为空的面向全团队；
+        # 收窄过的只给名单里的成员、所在小组的成员（team_person / team_groups）看。
+        if team_person is not None or team_groups:
+            person_match = "0"
+            if team_person:
+                person_match = (
+                    "EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.audience.persons')) "
+                    "WHERE json_each.value = ?)"
+                )
+                bind.append(team_person)
+            names = [str(name).strip() for name in (team_groups or ()) if str(name).strip()]
+            group_match = "0"
+            if names:
+                group_match = (
+                    "EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.audience.groups')) "
+                    f"WHERE json_each.value IN ({','.join('?' for _ in names)}))"
+                )
+                bind.extend(names)
+            clauses.append(
+                "NOT (COALESCE(m.layer,'member')='team' AND "
+                "(COALESCE(json_array_length(json_extract(m.metadata,'$.audience.persons')),0) + "
+                "COALESCE(json_array_length(json_extract(m.metadata,'$.audience.groups')),0)) > 0 "
+                f"AND NOT ({person_match} OR {group_match}))"
+            )
         # 团队记忆的待审候选只有管理员（include_pending）看得到；已驳回的谁都不召回；没有 reviewStatus 的历史条目照常可读。
         hidden = "('pending','rejected')" if not include_pending else "('rejected')"
         clauses.append(

@@ -97,6 +97,7 @@
 几个约定：
 
 - `memory_save` 的 `kind` 可以是 `fact`、`preference`、`decision`、`workflow`、`summary`、`experience`、`skill`。多人记录收成团队记忆时，先 `memory_rollup`，再 `memory_rollup_commit`，结果写入 `layer=team`。
+- 团队记忆可以只面向某些人或某些小组：元数据 `audience` 写 `{"persons": [...], "groups": [...]}`，两组都为空表示全团队；成员令牌里的 `groups` 声明（由管理平台按小组成员写入）决定能看到哪些小组的记忆，管理员和 `team_bot` 看全部。一条已通过的团队记忆对不同的人有不同但都成立的解读时，成员用 `memory_perspective` 并列写下自己的视角（不改正文、不隐藏这条记忆，召回结果的 `perspectives` 会带上），管理员在管理端合并进正文或忽略；成员用 `memory_confirm` 确认符合自己的经历，多人确认数（`confirmCount`）展示给审核人；`memory_flag` 仍用于内容确实不对或过时的情况。
 - 经验默认在同一段任务（同一个 `sessionKey`）调用一次 `evolution_ingest`、并且空闲满 60 秒后生成；每次调用算一轮，要攒几轮再生成可以用 `dream_configure` 调高，改动重启后仍有效。后台沉淀关闭时，`evolution_ingest` 只保存原始记录并在返回里说明。服务没配模型时，`evolution_ingest` 返回 `needsModel` 和 `prompt`，由智能体用自己的模型作答，再调用 `evolution_continue` 交回。要立刻生成就调用 `evolution_run`，之前排队的轮次会和这次提交的一起处理。评测通过前，经验还不能当作可直接使用的技能。通过后它进入团队层，并写进团队的技能库，`skill_search` 能找到；管理平台上可以取消这一步。原作者修订一条已通过的经验时，旧版归档、它的技能撤下，新版重新评测。后台还会定期整理已有记忆（不需要模型）：过期的按 `validTo` 归档，同组完全重复的只留最新，个人层高度相近的合并成最新那条，归档记录保留正文并记下 `consolidatedInto`；团队层的近似条目、待审和被标记的团队记忆不自动合并。整理用 `dream_configure` 的 `consolidateEnabled` 开关。
 - 常用语用 `shortcut_list`、`shortcut_create`、`shortcut_update`、`shortcut_delete` 管理，单独存在 `data/evolution/evolution.sqlite`。
 - 模型出错时记忆的读写不受影响，只是经验和事实暂时生成不了。超时、限流和服务端错误会放回队列重试，最多 3 次；`evolution_status` 的 `lastModelError` 记录最近一次失败的时间和原因。

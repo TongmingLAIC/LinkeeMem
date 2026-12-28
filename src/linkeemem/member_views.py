@@ -12,7 +12,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from linkeemem.admin_data import _columns, _device_info, _layer_expr, _object, _person_expr, memory_database
+from linkeemem.admin_data import _audience_of, _columns, _device_info, _layer_expr, _object, _person_expr, memory_database
+from linkeemem.memory_port import _open_perspectives
 
 ROUTES = ("/member/me", "/member/overview", "/member/memories", "/member/memory")
 MAX_ROWS = 5000
@@ -122,6 +123,17 @@ def visible_memories(auth: Any, store: Any, now: float) -> list[dict[str, Any]]:
     items = []
     for item_id, kind, content, raw_meta, created_at, updated_at, occurred_at, recalls, last_recall, person, layer in rows:
         metadata = _object(raw_meta)
+        audience = _audience_of(metadata)
+        if (
+            str(layer or "member") == "team"
+            and auth.role == "member"
+            and (audience["persons"] or audience["groups"])
+            and auth.person not in audience["persons"]
+            and not (set(auth.groups) & set(audience["groups"]))
+        ):
+            # 这条团队记忆只面向某些人或某些小组，当前成员不在范围内。
+            continue
+        confirmations = metadata.get("confirmations") if isinstance(metadata.get("confirmations"), list) else []
         item: dict[str, Any] = {
             "id": str(item_id),
             "kind": str(kind or "fact"),
@@ -140,7 +152,11 @@ def visible_memories(auth: Any, store: Any, now: float) -> list[dict[str, Any]]:
             "recallCount": int(recalls or 0),
             "lastRecalledAt": last_recall,
             "sourceCount": len(metadata.get("sourceIds") or []) if isinstance(metadata.get("sourceIds"), list) else 0,
+            "confirmCount": len({str(c.get("person") or "") for c in confirmations if isinstance(c, dict) and str(c.get("person") or "")}),
+            "perspectives": _open_perspectives(metadata),
         }
+        if audience["persons"] or audience["groups"]:
+            item["audience"] = audience
         dev = _device_info(metadata)
         if dev is not None:
             item["device"] = dev
@@ -223,6 +239,8 @@ def _summary(item: dict[str, Any]) -> dict[str, Any]:
         "lastRecalledAt": item["lastRecalledAt"],
         "createdAt": item["createdAt"],
         "validTo": item["validTo"],
+        "audience": item.get("audience"),
+        "perspectiveCount": len(item.get("perspectives") or []),
     }
 
 
@@ -259,7 +277,8 @@ def list_memories(auth: Any, items: list[dict[str, Any]], query: dict[str, list[
         "limit": limit,
         "items": [
             {**_summary(item), "validFrom": item["validFrom"], "origin": item["origin"],
-             "sourceCount": item["sourceCount"], "reviewStatus": item["reviewStatus"]}
+             "sourceCount": item["sourceCount"], "reviewStatus": item["reviewStatus"],
+             "confirmCount": item["confirmCount"]}
             for item in page
         ],
     }

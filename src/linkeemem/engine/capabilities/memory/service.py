@@ -129,6 +129,8 @@ class MemoryService:
         origins: Sequence[str] | None = None,
         exact: bool = False,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         allowed = None if scope_filter is None else set(scope_filter)
         effective_profile = (
@@ -159,6 +161,8 @@ class MemoryService:
             origins=origins,
             exact=exact,
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
             **extra_filters,
         )
         return [h.model_dump() for h in hits]
@@ -179,6 +183,8 @@ class MemoryService:
         include_team: bool = False,
         origins: Sequence[str] | None = None,
         include_pending: bool = False,
+        team_person: str | None = None,
+        team_groups: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """The newest memories of some kinds, read under the same scopes and visibility rules as ``recall``."""
         allowed = None if scope_filter is None else set(scope_filter)
@@ -207,6 +213,8 @@ class MemoryService:
             include_team=include_team,
             origins=origins,
             include_pending=include_pending,
+            team_person=team_person,
+            team_groups=team_groups,
             **extra_filters,
         )
         return [h.model_dump() for h in hits]

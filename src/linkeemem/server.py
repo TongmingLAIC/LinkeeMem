@@ -416,6 +416,27 @@ TOOLS: dict[str, dict[str, Any]] = {
             "required": ["id"],
         },
     },
+    "memory_perspective": {
+        "name": "memory_perspective",
+        "description": "对一条已发布的团队记忆写下自己的理解：同一条内容对不同的人可以有不同但都成立的解读。只记录视角，不改正文、不隐藏这条记忆，管理员在管理端合并或忽略。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "id": {"type": "string"},
+                "content": {"type": "string", "description": "在你看来这条团队记忆应该怎么理解，写清适用范围或不同之处。"},
+            },
+            "required": ["id", "content"],
+        },
+    },
+    "memory_confirm": {
+        "name": "memory_confirm",
+        "description": "确认一条已发布的团队记忆符合自己的经历。多人确认会作为依据展示给审核人，避免团队记忆变成某个人一家之言。只对 layer=team 的已通过记忆有效。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
     "memory_rollup": {
         "name": "memory_rollup",
         "description": "按查询收集多人的个人记忆，返回提示词。由当前智能体的模型收成团队记忆。",
@@ -1035,6 +1056,16 @@ class Server:
             if not item_id:
                 raise ValueError("缺少 id")
             return self.memory.flag(item_id, str(arguments.get("reason") or ""))
+        if name == "memory_perspective":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.perspective(item_id, str(arguments.get("content") or ""))
+        if name == "memory_confirm":
+            item_id = str(arguments.get("id") or "").strip()
+            if not item_id:
+                raise ValueError("缺少 id")
+            return self.memory.confirm(item_id)
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:
