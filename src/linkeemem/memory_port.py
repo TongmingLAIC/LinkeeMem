@@ -1677,8 +1677,10 @@ class SharedMemory:
             return owners
 
         owners = self._session("read", "linkee-rollup-check", read) if cited else {}
-        # 团队模式下模型汇总先作为候选落库，管理员审核通过后才进入召回；个人模式没有审核人，保持直接生效。
-        pending = not _personal_mode()
+        # 团队模式下按库设置 team.review 决定是否进审核：默认 risk 只在冲突等风险条目上等待审核，
+        # 其余直接生效；all 全部待审；off 全部直接生效。个人模式没有审核人，保持直接生效。
+        personal = _personal_mode()
+        policy = _team_review_policy(self.profile) if not personal else "off"
         saved: list[dict[str, Any]] = []
         dropped: list[dict[str, Any]] = []
         for index, item in enumerate(raw_items):
@@ -1713,21 +1715,29 @@ class SharedMemory:
             if conflicts:
                 metadata["conflicts"] = conflicts
                 metadata["suggestedSupersedes"] = conflicts[0]
+            risky = bool(conflicts) or item.get("conflict") is True
+            pending = not personal and (policy == "all" or (policy == "risk" and risky))
             if pending:
                 metadata["reviewStatus"] = "pending"
                 metadata["submittedBy"] = current_agent.get()
+            elif not personal:
+                metadata["reviewStatus"] = "approved"
+                metadata["approvedBy"] = "auto"
+                metadata["approvedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             result = self.save_record(
                 content=content, kind=kind, scope="profile",
                 person="team", layer="team", metadata=metadata, origin="model",
             )
-            if pending and isinstance(result, dict):
-                result["reviewStatus"] = "pending"
+            if not personal and isinstance(result, dict):
+                result["reviewStatus"] = "pending" if pending else "approved"
             saved.append(result)
         store.delete_pending(rollup_id)
         answer: dict[str, Any] = {"layer": "team", "count": len(saved), "results": saved, "dropped": dropped}
-        if pending:
-            answer["reviewStatus"] = "pending"
-            answer["note"] = "团队记忆已作为候选写入，需管理员在管理端审核通过后才会被召回"
+        if not personal:
+            any_pending = any(isinstance(item, dict) and item.get("reviewStatus") == "pending" for item in saved)
+            answer["reviewStatus"] = "pending" if any_pending else "approved"
+            if any_pending:
+                answer["note"] = "有冲突或标记为待审的团队记忆已作为候选写入，需管理员通过 memory_review 或管理端审核通过后才会被召回；其余已直接生效"
         return answer
 
     @timed("memory.team_conflicts")
@@ -2227,6 +2237,14 @@ def _personal_mode() -> bool:
     from linkeemem.auth import current_auth
 
     return current_auth.get() is None
+
+
+def _team_review_policy(profile: str) -> str:
+    """团队记忆的审核策略：risk（默认，仅冲突待审）、all（全部待审）、off（全部直接生效）。"""
+    from .settings_store import library_setting
+
+    value = library_setting(profile, "team.review", "risk")
+    return value if value in ("risk", "all", "off") else "risk"
 
 
 def _resolve_owner(person: str, device: DeviceContext | None, agent: str) -> tuple[str, bool]:

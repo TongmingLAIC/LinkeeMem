@@ -89,6 +89,11 @@ def admin_json(transport, path: str, payload: dict) -> dict:
     return json.loads(res.body.decode("utf-8"))
 
 
+def require_review(world, mode: str = "all") -> None:
+    """把库设置 team.review 调到需要人工审核的模式，再验证审核闸门。"""
+    admin_json(world.transport, "/admin/settings", {"workspace": "alpha", "settings": {"team.review": mode}})
+
+
 def raw_call(transport, token: str, session: str, tool: str, arguments: dict) -> dict:
     res = transport.handle(
         "POST",
@@ -118,6 +123,7 @@ def recalled(transport, token: str, session: str, query: str, **extra) -> list[d
 class TeamMemoryReviewTests(unittest.TestCase):
     def test_rollup_candidate_waits_for_admin_approval(self):
         with team() as world:
+            require_review(world)
             member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             committed = commit_rollup(world, admin, "团队发布前先跑数据库迁移", people=("zhangsan",))
@@ -142,6 +148,7 @@ class TeamMemoryReviewTests(unittest.TestCase):
 
     def test_rejected_candidate_stays_out_of_recall(self):
         with team() as world:
+            require_review(world)
             member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             committed = commit_rollup(world, admin, "团队发布前先跑数据库迁移", people=("zhangsan",))
@@ -155,6 +162,7 @@ class TeamMemoryReviewTests(unittest.TestCase):
 
     def test_approval_with_supersedes_retires_the_old_team_memory(self):
         with team() as world:
+            require_review(world)
             member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             old = mcp_call(world.transport, world.admin, admin, "memory_save",
@@ -295,6 +303,7 @@ class TeamMemoryValidityTests(unittest.TestCase):
 
     def test_validity_bounds_are_validated_and_approval_can_set_them(self):
         with team() as world:
+            require_review(world)
             member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             bad = raw_call(world.transport, world.admin, admin, "memory_save",
@@ -317,6 +326,7 @@ class TeamMemoryValidityTests(unittest.TestCase):
 class DreamMaterialReviewTests(unittest.TestCase):
     def test_facts_drawn_from_a_document_wait_for_review_in_team_mode(self):
         with team([FACTS]) as world:
+            require_review(world)
             add_document(world)
             world.server.evolution.dream_once()
             member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
@@ -332,6 +342,126 @@ class DreamMaterialReviewTests(unittest.TestCase):
             admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": first})
             seen = recalled(world.transport, world.member, member, "发布 上线", layer="team")
             self.assertEqual([item["id"] for item in seen], [first])
+
+
+class TeamReviewPolicyTests(unittest.TestCase):
+    def test_default_policy_publishes_rollup_directly_and_keeps_conflicts_for_review(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            committed = commit_rollup(world, admin, "团队发布前先跑数据库迁移", people=("zhangsan",))
+            self.assertEqual(committed["reviewStatus"], "approved")
+            self.assertEqual(committed["results"][0]["reviewStatus"], "approved")
+            seen = recalled(world.transport, world.member, member, "发布", layer="team")
+            self.assertEqual([item["id"] for item in seen], [committed["results"][0]["id"]])
+            self.assertEqual(seen[0]["reviewStatus"], "approved")
+            # 管理员在 MCP 列表里不用带状态过滤也能看到已通过的条目。
+            listed = mcp_call(world.transport, world.admin, admin, "memory_review_list",
+                              {"state": "approved"})["memories"]
+            self.assertEqual([item["id"] for item in listed], [committed["results"][0]["id"]])
+
+            tricky = commit_rollup(world, admin, "周会时间有分歧：张三说周三，李四说周四",
+                                   people=("zhangsan", "lisi"), kind="summary", conflict=True)
+            self.assertEqual(tricky["reviewStatus"], "pending")
+            self.assertEqual(recalled(world.transport, world.member, member, "周会", layer="team"), [])
+
+    def test_off_policy_publishes_even_conflicts_and_all_policy_gates_everything(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            require_review(world, "off")
+            committed = commit_rollup(world, admin, "周会时间有分歧：张三说周三，李四说周四",
+                                      people=("zhangsan", "lisi"), kind="summary", conflict=True)
+            self.assertEqual(committed["reviewStatus"], "approved")
+            self.assertEqual(len(recalled(world.transport, world.member, member, "周会", layer="team")), 1)
+            require_review(world, "all")
+            gated = commit_rollup(world, admin, "发布前先跑数据库迁移", people=("zhangsan",))
+            self.assertEqual(gated["reviewStatus"], "pending")
+            self.assertEqual(recalled(world.transport, world.member, member, "迁移", layer="team"), [])
+
+
+class McpReviewToolTests(unittest.TestCase):
+    def test_admin_can_approve_reject_and_list_in_mcp_without_the_admin_page(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            require_review(world)
+            first = commit_rollup(world, admin, "发布前先跑数据库迁移", people=("zhangsan",))
+            first_id = first["results"][0]["id"]
+            second = commit_rollup(world, admin, "发布改为周二进行", people=("wangwu",))
+            second_id = second["results"][0]["id"]
+
+            denied = raw_call(world.transport, world.member, member, "memory_review_list", {})
+            self.assertTrue(denied.get("isError"))
+            denied = raw_call(world.transport, world.member, member, "memory_review",
+                              {"action": "approve", "id": first_id})
+            self.assertTrue(denied.get("isError"))
+
+            listed = mcp_call(world.transport, world.admin, admin, "memory_review_list", {})
+            self.assertEqual({item["id"] for item in listed["memories"]}, {first_id, second_id})
+            self.assertEqual(listed["shares"], [])
+
+            approved = mcp_call(world.transport, world.admin, admin, "memory_review", {
+                "action": "approve", "id": first_id, "audience": {"persons": ["lisi"]},
+                "validFrom": "2025-01-01T00:00:00Z", "validTo": "2099-01-01T00:00:00Z",
+            })
+            self.assertEqual(approved["reviewStatus"], "approved")
+            self.assertEqual(approved["audience"], {"persons": ["lisi"], "groups": []})
+            rejected = mcp_call(world.transport, world.admin, admin, "memory_review",
+                                {"action": "reject", "id": second_id, "reason": "重复"})
+            self.assertEqual(rejected["reviewStatus"], "rejected")
+
+            # 通过后受众里的成员立刻能召回，不在受众里的和已驳回的读不到。
+            lisi = world.issue("lisi")
+            lisi_session = mcp_init(world.transport, lisi, {"name": "KeeCo", "version": "1.0"})
+            hits = recalled(world.transport, lisi, lisi_session, "迁移", layer="team")
+            self.assertEqual([item["id"] for item in hits], [first_id])
+            self.assertEqual(recalled(world.transport, world.member, member, "迁移", layer="team"), [])
+            self.assertEqual(recalled(world.transport, world.member, member, "周二", layer="team"), [])
+
+    def test_admin_resolves_flags_and_perspectives_through_mcp(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            saved = mcp_call(world.transport, world.admin, admin, "memory_save",
+                             {"content": "团队发布在周一进行", "kind": "decision", "layer": "team"})
+            item_id = saved["id"]
+            mcp_call(world.transport, world.member, member, "memory_flag",
+                     {"id": item_id, "reason": "上周已改成周二"})
+            flagged = mcp_call(world.transport, world.admin, admin, "memory_review_list", {"state": "flagged"})
+            self.assertEqual([item["id"] for item in flagged["memories"]], [item_id])
+            kept = mcp_call(world.transport, world.admin, admin, "memory_review",
+                            {"action": "keep", "id": item_id})
+            self.assertEqual(kept["resolution"], "keep")
+            self.assertEqual(len(recalled(world.transport, world.member, member, "发布", layer="team")), 1)
+
+            added = mcp_call(world.transport, world.member, member, "memory_perspective",
+                             {"id": item_id, "content": "只适用于主库"})
+            merged = mcp_call(world.transport, world.admin, admin, "memory_review", {
+                "action": "merge", "id": item_id, "perspectiveId": added["perspective"]["id"],
+                "content": "主库发布在周一进行",
+            })
+            self.assertEqual((merged["status"], merged["contentUpdated"]), ("merged", True))
+            hits = recalled(world.transport, world.member, member, "发布", layer="team")
+            self.assertEqual(hits[0]["content"], "主库发布在周一进行")
+            self.assertNotIn("perspectives", hits[0])
+
+    def test_admin_approves_a_member_share_through_mcp(self):
+        with team() as world:
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            own = mcp_call(world.transport, world.member, member, "memory_save",
+                           {"content": "客户回访统一先发短信", "kind": "workflow"})
+            shared = mcp_call(world.transport, world.member, member, "memory_share",
+                              {"id": own["id"], "note": "全组通用"})
+            self.assertEqual(shared["status"], "pending")
+            listed = mcp_call(world.transport, world.admin, admin, "memory_review_list", {})
+            self.assertEqual([item["id"] for item in listed["shares"]], [shared["proposal"]])
+            approved = mcp_call(world.transport, world.admin, admin, "memory_review",
+                                {"action": "approve", "kind": "share", "id": shared["proposal"]})
+            self.assertEqual(approved["status"], "shared")
+            hits = recalled(world.transport, world.member, member, "回访", layer="team")
+            self.assertEqual([item["id"] for item in hits], [approved["teamId"]])
 
 
 if __name__ == "__main__":

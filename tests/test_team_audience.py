@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_device_awareness import ADMIN_TOKEN, admin_get, mcp_call, mcp_init  # noqa: E402
 from test_materials import team  # noqa: E402
-from test_team_memory_review import admin_json, commit_rollup, raw_call, recalled  # noqa: E402
+from test_team_memory_review import admin_json, commit_rollup, raw_call, recalled, require_review  # noqa: E402
 
 
 def commit(world, admin, content: str, **extra) -> str:
@@ -41,7 +41,6 @@ class TeamAudienceTests(unittest.TestCase):
 
             candidate = commit(world, admin, "客服组工单先电话回访再关单",
                                people=["wangwu", "lisi"], audience={"groups": ["cs"]})
-            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate})
 
             # 不在受众里的成员召回不到，也读不到。
             self.assertEqual(recalled(world.transport, world.member, zhang, "工单", layer="team"), [])
@@ -58,6 +57,7 @@ class TeamAudienceTests(unittest.TestCase):
 
     def test_approval_can_narrow_a_proposal_to_named_people(self):
         with team() as world:
+            require_review(world)
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             lisi = world.issue("lisi")
             lisi_sid = mcp_init(world.transport, lisi, {"name": "KeeCo", "version": "1.0"})
@@ -77,7 +77,6 @@ class TeamAudienceTests(unittest.TestCase):
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "客服组工单先电话回访再关单", people=["zhangsan", "lisi"],
                                audience={"groups": ["cs"]})
-            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate})
 
             # 成员视图（/member/*）按令牌里的 groups 过滤。
             from linkeemem.auth import AccessGate, AuthContext
@@ -113,7 +112,6 @@ class TeamPerspectiveTests(unittest.TestCase):
             lisi = mcp_init(world.transport, lisi_jwt, {"name": "KeeCo", "version": "1.0"})
             zhang = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "发布前先跑数据库迁移", people=["zhangsan", "lisi"])
-            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate})
 
             added = mcp_call(world.transport, lisi_jwt, lisi, "memory_perspective",
                              {"id": candidate, "content": "只针对主库；报表库只做只读迁移"})
@@ -155,7 +153,6 @@ class TeamPerspectiveTests(unittest.TestCase):
         with team() as world:
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "发布前先跑数据库迁移", people=["zhangsan", "lisi"])
-            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate})
             added = mcp_call(world.transport, world.member, admin, "memory_perspective",
                              {"id": candidate, "content": "仅限生产环境"})
             admin_json(world.transport, "/admin/team-proposals/resolve-perspective",
@@ -179,7 +176,6 @@ class TeamConfirmationTests(unittest.TestCase):
             lisi_jwt = world.issue("lisi")
             lisi = mcp_init(world.transport, lisi_jwt, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "发布前先跑数据库迁移", people=["zhangsan"])
-            admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": candidate})
 
             first = mcp_call(world.transport, world.member, admin, "memory_confirm", {"id": candidate})
             second = mcp_call(world.transport, lisi_jwt, lisi, "memory_confirm", {"id": candidate})
@@ -202,7 +198,7 @@ class SingleSourceTests(unittest.TestCase):
             solo = commit(world, admin, "发布前先跑数据库迁移", people=["zhangsan"])
             shared = commit(world, admin, "周会改到周四", people=["zhangsan", "lisi"])
             listed = {item["id"]: item for item in
-                      admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=pending")["items"]}
+                      admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=approved")["items"]}
             self.assertTrue(listed[solo]["singleSource"])
             self.assertFalse(listed[shared]["singleSource"])
             self.assertEqual(listed[solo]["audience"], {"persons": [], "groups": []})
@@ -213,7 +209,7 @@ class SingleSourceTests(unittest.TestCase):
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "客服组工单先电话回访再关单", people=["wangwu", "lisi"],
                                audience={"persons": [], "groups": ["cs"]})
-            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=pending")["items"]
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=approved")["items"]
             self.assertEqual(listed[0]["id"], candidate)
             self.assertEqual(listed[0]["audience"], {"persons": [], "groups": ["cs"]})
 

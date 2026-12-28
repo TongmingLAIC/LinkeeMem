@@ -668,13 +668,24 @@ class EvolutionService:
                     "source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"]),
                 }
                 if workspace:
-                    # 团队模式下模型从素材抽出的内容先作为待审核候选，管理员通过后才进入团队召回。
-                    metadata["reviewStatus"] = "pending"
-                    metadata["submittedBy"] = "dream"
+                    # 团队模式下按库设置 team.review 决定是否待审：默认 risk 只在有冲突时等待审核，
+                    # 其余直接进入团队召回；all 全部待审，off 全部直接生效。
+                    from linkeemem.memory_port import _team_review_policy
+
+                    policy = _team_review_policy(profile)
                     conflicts = self.memory._detect_team_conflicts(content)
                     if conflicts:
                         metadata["conflicts"] = conflicts
                         metadata["suggestedSupersedes"] = conflicts[0]
+                    if policy == "all" or (policy == "risk" and conflicts):
+                        metadata["reviewStatus"] = "pending"
+                        metadata["submittedBy"] = "dream"
+                    else:
+                        from datetime import datetime, timezone
+
+                        metadata["reviewStatus"] = "approved"
+                        metadata["approvedBy"] = "dream"
+                        metadata["approvedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 recorded: dict[str, Any] = {
                     "content": content[:4000],
                     "kind": kind,

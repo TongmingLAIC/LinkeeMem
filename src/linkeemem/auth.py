@@ -29,7 +29,7 @@ PROJECT_RE = re.compile(r"[A-Za-z0-9_.\-一-鿿]{1,40}")
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = {"member", "admin", "team_bot", "ingestor"}
 # 只有团队管理员能调的工具：别的角色即使 scopes 里写了也不给。
-ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit"}
+ADMIN_TOOLS = {"memory_rollup", "memory_rollup_commit", "memory_review_list", "memory_review"}
 # 团队自己的工作区版本、构建冻结和技能库。管理员默认可用；要给别的角色，
 # 签发令牌时把名字写进 scopes。这些工具只动调用者自己团队的数据。
 ADMIN_MANAGEMENT_TOOLS = frozenset(

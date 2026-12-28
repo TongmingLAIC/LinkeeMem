@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from test_device_awareness import PERSONAL_TOKEN, isolated_env, make_server, mcp_call, mcp_init  # noqa: E402
 from test_materials import team  # noqa: E402
-from test_team_memory_review import admin_json, admin_post, commit_rollup  # noqa: E402
+from test_team_memory_review import admin_json, admin_post, commit_rollup, require_review  # noqa: E402
 
 from linkeemem.http_transport import HttpTransport  # noqa: E402
 
@@ -69,6 +69,7 @@ class MemberViewTests(unittest.TestCase):
             lisi_session = mcp_init(world.transport, lisi, {"name": "KeeCo", "version": "1.0"})
             other = mcp_call(world.transport, lisi, lisi_session, "memory_save", {"content": "李四喜欢喝咖啡"})["id"]
             boss = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            require_review(world)
             committed = commit_rollup(world, boss, "团队发布前先跑数据库迁移", people=("wangwu",))
             team_id = committed["results"][0]["id"]
             admin_json(world.transport, "/admin/team-proposals/approve", {"workspace": "alpha", "id": team_id})
