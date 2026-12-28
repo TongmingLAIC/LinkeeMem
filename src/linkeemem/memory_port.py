@@ -8,7 +8,7 @@ import os
 import stat
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, Sequence
 
@@ -1618,7 +1618,9 @@ class SharedMemory:
         # 团队层独立召回，数量不受私有记忆挤占。审批标记只在内部结果中读取，不放进对外的召回字段。
         scopes = ["global", "profile"]
         team, _ = self.recall_query(query=query, top_k=top_k, scope_filter=scopes, layer="team")
-        candidates = {hit["id"]: hit for hit in team if hit["id"]}
+        # 待验证的单来源团队记忆不作为汇总来源，避免一条个人结论被其他智能体反复引用放大。
+        candidates = {hit["id"]: hit for hit in team
+                      if hit["id"] and hit.get("reviewStatus") != "provisional"}
 
         def read(operation_id: str) -> None:
             for filters in ({"kinds": ["experience"]}, {"layer": "member"}):
@@ -1655,6 +1657,7 @@ class SharedMemory:
 
     @timed("memory.commit_team")
     def commit_team(self, output: str, *, rollup_id: str, store: EvolutionStore) -> dict[str, Any]:
+        from linkeemem.auth import current_auth
         from linkeemem.evolution.pipeline import extract_json
 
         sources = store.rollup_sources(self.profile, rollup_id)
@@ -1677,10 +1680,16 @@ class SharedMemory:
             return owners
 
         owners = self._session("read", "linkee-rollup-check", read) if cited else {}
-        # 团队模式下按库设置 team.review 决定是否进审核：默认 risk 只在冲突等风险条目上等待审核，
-        # 其余直接生效；all 全部待审；off 全部直接生效。个人模式没有审核人，保持直接生效。
+        # 个人模式直接生效。团队模式按库设置 team.publish 管控：
+        # auto 按来源人数分级（多人佐证直接生效，单来源待验证，冲突待审）；review 全部待审；off 仅管理员可写。
         personal = _personal_mode()
-        policy = _team_review_policy(self.profile) if not personal else "off"
+        auth = current_auth.get() if not personal else None
+        policy = _team_publish_policy(self.profile) if not personal else "auto"
+        trusted = personal or (auth is not None and auth.role == "admin")
+        if not personal and not trusted and policy == "off":
+            raise ValueError("当前库设置 team.publish=off，成员不能提交团队记忆，请联系管理员")
+        submitter = current_person.get().strip() or (auth.person if auth is not None else "") or current_agent.get()
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         saved: list[dict[str, Any]] = []
         dropped: list[dict[str, Any]] = []
         for index, item in enumerate(raw_items):
@@ -1712,32 +1721,98 @@ class SharedMemory:
                 if persons or groups:
                     metadata["audience"] = {"persons": persons[:100], "groups": groups[:100]}
             conflicts = self._detect_team_conflicts(content)
+            # 完全相同的团队记忆不算冲突：已确认的直接复用；待验证的由另一位成员提交时自动转正。
+            if conflicts and not personal:
+                target = normalize_content(content)
+                exact_id = ""
+                for cid in conflicts:
+                    found = self.get(cid)
+                    if found.get("found") and normalize_content(str(found["item"].get("content") or "")) == target:
+                        exact_id = cid
+                        existing = found["item"]
+                        break
+                if exact_id:
+                    conflicts = [cid for cid in conflicts if cid != exact_id]
+                    existing_status = str(existing.get("reviewStatus") or "approved")
+                    existing_people = [str(name) for name in (existing.get("people") or []) if str(name)]
+                    if existing_status == "provisional" and any(name not in existing_people for name in people):
+                        reader, writer = self._metadata_rw()
+                        meta = reader(self.profile, exact_id)
+                        if isinstance(meta, dict):
+                            merged_people = sorted(set(existing_people) | set(people))
+                            meta["people"] = merged_people
+                            meta["support"] = len(merged_people)
+                            merged_sources = list(dict.fromkeys([*(meta.get("sourceIds") or []), *source_ids]))
+                            meta["sources"] = merged_sources
+                            meta["sourceIds"] = merged_sources
+                            meta["reviewStatus"] = "approved"
+                            meta["approvedBy"] = "consensus"
+                            meta["approvedAt"] = now_iso
+                            meta.pop("provisional", None)
+                            meta.pop("validTo", None)
+                            if writer(self.profile, exact_id, meta):
+                                saved.append({"id": exact_id, "deduplicated": True, "promoted": True,
+                                              "reviewStatus": "approved", "people": merged_people})
+                                continue
+                    saved.append({"id": exact_id, "deduplicated": True,
+                                  "reviewStatus": existing_status if existing_status in {"approved", "provisional", "pending"} else "approved"})
+                    continue
             if conflicts:
                 metadata["conflicts"] = conflicts
                 metadata["suggestedSupersedes"] = conflicts[0]
+            state: str | None = None
             risky = bool(conflicts) or item.get("conflict") is True
-            pending = not personal and (policy == "all" or (policy == "risk" and risky))
-            if pending:
+            if personal:
+                pass
+            elif policy == "review":
                 metadata["reviewStatus"] = "pending"
-                metadata["submittedBy"] = current_agent.get()
-            elif not personal:
+                metadata["submittedBy"] = submitter
+                state = "pending"
+            elif risky and not (trusted and policy == "off"):
+                metadata["reviewStatus"] = "pending"
+                metadata["submittedBy"] = submitter
+                state = "pending"
+            elif trusted:
                 metadata["reviewStatus"] = "approved"
-                metadata["approvedBy"] = "auto"
-                metadata["approvedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                metadata["approvedBy"] = "admin" if auth is not None else "auto"
+                metadata["approvedAt"] = now_iso
+                state = "approved"
+            elif len(set(people)) >= 2:
+                metadata["reviewStatus"] = "approved"
+                metadata["approvedBy"] = "consensus"
+                metadata["approvedAt"] = now_iso
+                state = "approved"
+            else:
+                metadata["reviewStatus"] = "provisional"
+                metadata["submittedBy"] = submitter
+                metadata["provisional"] = True
+                state = "provisional"
+                if "audience" not in metadata:
+                    audience = _provisional_audience(self.profile, submitter)
+                    if audience:
+                        metadata["audience"] = audience
+                expiry = _provisional_expiry(self.profile)
+                if expiry:
+                    metadata["validTo"] = expiry
             result = self.save_record(
                 content=content, kind=kind, scope="profile",
                 person="team", layer="team", metadata=metadata, origin="model",
             )
-            if not personal and isinstance(result, dict):
-                result["reviewStatus"] = "pending" if pending else "approved"
+            if state and isinstance(result, dict):
+                result["reviewStatus"] = state
             saved.append(result)
         store.delete_pending(rollup_id)
         answer: dict[str, Any] = {"layer": "team", "count": len(saved), "results": saved, "dropped": dropped}
         if not personal:
-            any_pending = any(isinstance(item, dict) and item.get("reviewStatus") == "pending" for item in saved)
-            answer["reviewStatus"] = "pending" if any_pending else "approved"
-            if any_pending:
-                answer["note"] = "有冲突或标记为待审的团队记忆已作为候选写入，需管理员通过 memory_review 或管理端审核通过后才会被召回；其余已直接生效"
+            states = {str(item.get("reviewStatus") or "") for item in saved if isinstance(item, dict)}
+            if "pending" in states:
+                answer["reviewStatus"] = "pending"
+                answer["note"] = "有冲突或按当前策略需要审核的团队记忆已作为候选写入，需管理员在管理端审核通过后才会被召回；其余已直接生效"
+            elif "provisional" in states:
+                answer["reviewStatus"] = "provisional"
+                answer["note"] = "单来源的团队记忆已记为待验证（unverified），其他成员确认或多人佐证后会自动转为正式团队记忆"
+            else:
+                answer["reviewStatus"] = "approved"
         return answer
 
     @timed("memory.team_conflicts")
@@ -1783,8 +1858,29 @@ class SharedMemory:
         flags = [f for f in flags if not (isinstance(f, dict) and f.get("by") == by)]
         flags.append(entry)
         metadata["flags"] = flags
+        from .settings_store import library_setting
+
+        threshold = library_setting(self.profile, "team.flag_archive", 2)
+        if type(threshold) is not int or threshold < 2:
+            threshold = 2
+        distinct = {str(f.get("by") or "").strip() for f in flags if isinstance(f, dict) and str(f.get("by") or "").strip()}
+        archived = len(distinct) >= threshold
+        if archived:
+            metadata["flagsResolved"] = flags
+            metadata.pop("flags", None)
+            metadata["flagResolution"] = "archive"
+            metadata["flagResolvedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if not writer(self.profile, item_id, metadata):
             raise RuntimeError("标记没有写入，这条记忆可能刚刚被归档")
+        if archived:
+            self.forget(item_id, hard=False)
+            return {
+                "id": item_id,
+                "flagged": True,
+                "archived": True,
+                "flags": len(flags),
+                "note": "已有足够多的成员质疑这条团队记忆，已自动归档，不再进入召回。",
+            }
         return {
             "id": item_id,
             "flagged": True,
@@ -1842,9 +1938,24 @@ class SharedMemory:
         confirmations = [c for c in confirmations if c.get("person") != by]
         confirmations.append({"person": by, "at": now})
         metadata["confirmations"] = confirmations[-200:]
+        promoted = False
+        if str(metadata.get("reviewStatus") or "") == "provisional":
+            owners = {str(name).strip() for name in (metadata.get("people") if isinstance(metadata.get("people"), list) else []) if str(name).strip()}
+            owners.add(str(metadata.get("submittedBy") or "").strip())
+            if by and by not in owners:
+                metadata["reviewStatus"] = "approved"
+                metadata["approvedBy"] = "confirmed"
+                metadata["approvedAt"] = now
+                metadata.pop("provisional", None)
+                metadata.pop("validTo", None)
+                promoted = True
         if not writer(self.profile, item_id, metadata):
             raise RuntimeError("确认没有写入，这条记忆可能刚刚被归档")
-        return {"id": item_id, "confirmed": True, "confirmCount": len(confirmations)}
+        result: dict[str, Any] = {"id": item_id, "confirmed": True, "confirmCount": len(confirmations)}
+        if promoted:
+            result["reviewStatus"] = "approved"
+            result["promoted"] = True
+        return result
 
     def _team_record(self, item_id: str, wrong_layer: str) -> dict[str, Any]:
         item = self.get(item_id)
@@ -2198,6 +2309,10 @@ def _public_hit(item: dict[str, Any]) -> dict[str, Any]:
             result[key] = item[key]
     if str(metadata.get("reviewStatus") or item.get("reviewStatus") or "").strip():
         result["reviewStatus"] = str(metadata.get("reviewStatus") or item.get("reviewStatus"))
+    if result.get("reviewStatus") == "provisional":
+        result["unverified"] = True
+        if str(metadata.get("submittedBy") or "").strip():
+            result["submittedBy"] = str(metadata["submittedBy"])
     for key in ("validFrom", "validTo"):
         if str(metadata.get(key) or "").strip():
             result[key] = str(metadata[key])
@@ -2239,12 +2354,40 @@ def _personal_mode() -> bool:
     return current_auth.get() is None
 
 
-def _team_review_policy(profile: str) -> str:
-    """团队记忆的审核策略：risk（默认，仅冲突待审）、all（全部待审）、off（全部直接生效）。"""
+def _team_publish_policy(profile: str) -> str:
+    """团队记忆的发布策略：auto（默认，按来源人数自动分级）、review（全部待审）、off（仅管理员可写）。"""
     from .settings_store import library_setting
 
-    value = library_setting(profile, "team.review", "risk")
-    return value if value in ("risk", "all", "off") else "risk"
+    value = library_setting(profile, "team.publish", "auto")
+    return value if value in ("auto", "review", "off") else "auto"
+
+
+def _provisional_expiry(profile: str) -> str:
+    """待验证团队记忆的默认失效时间；team.provisional_days 为 0 时不设期限。"""
+    from .settings_store import library_setting
+
+    days = library_setting(profile, "team.provisional_days", 30)
+    if type(days) is not int or days <= 0:
+        return ""
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def _provisional_audience(profile: str, submitter: str) -> dict[str, list[str]] | None:
+    """待验证团队记忆的默认受众：team 全团队、group 提交人所在小组（无小组时仅本人）、self 仅本人。"""
+    from linkeemem.auth import current_auth
+
+    from .settings_store import library_setting
+
+    mode = library_setting(profile, "team.provisional_audience", "team")
+    if mode == "self":
+        return {"persons": [submitter], "groups": []} if submitter else None
+    if mode == "group":
+        auth = current_auth.get()
+        groups = sorted(auth.groups) if auth is not None and auth.groups else []
+        if groups:
+            return {"persons": [], "groups": groups}
+        return {"persons": [submitter], "groups": []} if submitter else None
+    return None
 
 
 def _resolve_owner(person: str, device: DeviceContext | None, agent: str) -> tuple[str, bool]:

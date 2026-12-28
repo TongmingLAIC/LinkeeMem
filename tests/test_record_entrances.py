@@ -46,6 +46,7 @@ class RecordEntranceTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in hits], [rid])
             memory = call(member, "memory_save", content="项目交付周三", evidence=[
                 {"source_kind": "record", "source_ref": rid}])
+            post("/admin/settings", settings={"team.publish": "review"})
             share = call(member, "memory_share", id=memory["id"])
             self.assertEqual(share["status"], "pending")
             url = "/admin/shares?workspace=alpha"

@@ -16,7 +16,8 @@ DEFAULT_QUOTA = 0.5
 RETENTION = {"retention.conversation_days": 90, "retention.system_days": 180, "retention.trajectory_days": 30}
 DEFAULTS = {
     QUOTA: DEFAULT_QUOTA, "terms.protect": True, "recall.project_default": "current", **RETENTION,
-    "share.require_approval": True, "team.review": "risk",
+    "share.require_approval": False, "team.publish": "auto",
+    "team.provisional_days": 30, "team.provisional_audience": "team", "team.flag_archive": 2,
     "conflict.check_on_write": True, "conflict.low": 0.6, "conflict.high": 0.92,
     "recall.include": ["memory"],
     "tidy.interval_hours": 6, "tidy.auto_member": True, "tidy.auto_fold": False,
@@ -75,8 +76,14 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
                 value = list(dict.fromkeys(value))
         elif key == "recall.project_default":
             valid = value in ("current", "all")
-        elif key == "team.review":
-            valid = value in ("risk", "all", "off")
+        elif key == "team.publish":
+            valid = value in ("auto", "review", "off")
+        elif key == "team.provisional_audience":
+            valid = value in ("team", "group", "self")
+        elif key == "team.provisional_days":
+            valid = type(value) is int and 0 <= value <= 3650
+        elif key == "team.flag_archive":
+            valid = type(value) is int and 2 <= value <= 100
         elif key == "tidy.interval_hours":
             valid = type(value) is int and 1 <= value <= 168
         elif key in RETENTION or key == "departure.purge_days":

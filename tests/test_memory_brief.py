@@ -237,7 +237,10 @@ class ToolProfileTests(unittest.TestCase):
         self.assertTrue({"records_search", "event_read", "records_ingest"}.isdisjoint(full))
         for name in ("memory_brief", "memory_recall", "kb_search", "skill_search", "operation_begin"):
             self.assertIn(name, full)
-        for name in ("memory_rollup", "workspace_gc", "dream_configure"):
+        # 成员智能体可以通过 MCP 发起团队汇总并把总结沉淀回团队记忆
+        for name in ("memory_rollup", "memory_rollup_commit"):
+            self.assertIn(name, full)
+        for name in ("workspace_gc", "dream_configure"):
             self.assertNotIn(name, full)
         self.assertEqual(sorted(set(server_module.LEGACY_COMPACT_TOOLS) - set(full)), [])
         admin = self.names(self.world.admin)

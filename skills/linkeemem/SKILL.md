@@ -153,9 +153,9 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 1. 用当前智能体的模型只输出 JSON。
 2. 每个条目的 `sources` 必须是本次候选编号的非空数组，例如 ["c1"]。调用 `memory_rollup_commit` 时一并传入本次的 `rollupId` 与模型输出 `output`，查看 `dropped` 里的拒绝原因。没有候选时跳过提交。
-3. 提交后的内容写入 `layer=team`，供当前库或工作空间内有团队召回权限的身份检索。个人原始记录仍保留。企业版默认（库设置 `team.review=risk`）直接生效，只有带冲突的条目记为待审核候选；`team.review=all` 时全部待审，`team.review=off` 时全部直接生效；个人模式直接生效。成员说法矛盾时，模型应输出 `conflict: true` 的条目而不是替人选择，由管理员裁决。待审候选由管理员通过 `memory_review_list` 查看、用 `memory_review`（`action=approve/reject`）在 MCP 层直接通过或驳回，管理页面只是可视化和人工审查的入口。
-4. 发现一条已发布的团队记忆不对时，调用 `memory_flag` 并写明理由。标记后它在管理员裁决前不会进入默认召回；管理员用 `memory_review`（`action=keep/archive`）或管理端裁决保留或归档。
-5. 一条已发布的团队记忆对你来说理解不同、但你的理解在你的范围里同样成立时，不要改正文也不要标记它，调用 `memory_perspective`（`id` + `content`）写下你的视角：正文不变、这条记忆照常召回，召回结果里的 `perspectives` 会带上别人的视角；管理员用 `memory_review`（`action=merge/dismiss`）或管理端合并进正文或忽略。
+3. 提交后的内容写入 `layer=team`，供当前库或工作空间内有团队召回权限的身份检索。个人原始记录仍保留。个人模式直接生效；团队模式按库设置 `team.publish` 发布：默认 `auto` 按来源人数自动分级，≥2 个不同来源人的结论直接生效，单来源记为待验证（`reviewStatus=provisional`、`unverified: true`，有默认有效期，且不作为其他人的汇总来源），其他成员确认或独立汇总出同一结论后自动转正；有冲突的条目进入待审。`team.publish=review` 时全部待审，`team.publish=off` 时成员不能写团队层、仅管理员可写。成员说法矛盾时，模型应输出 `conflict: true` 的条目而不是替人选择，由管理员裁决。待审和待验证条目可在管理端查看和人工处理。
+4. 发现一条已发布的团队记忆不对时，调用 `memory_flag` 并写明理由。标记后它在管理员裁决前不会进入默认召回；多个不同成员标记后会自动归档，管理员也可在管理端裁决保留或归档。
+5. 一条已发布的团队记忆对你来说理解不同、但你的理解在你的范围里同样成立时，不要改正文也不要标记它，调用 `memory_perspective`（`id` + `content`）写下你的视角：正文不变、这条记忆照常召回，召回结果里的 `perspectives` 会带上别人的视角；管理员在管理端合并进正文或忽略。
 6. 一条已发布的团队记忆符合你的经历时，调用 `memory_confirm`（`id`）。多人确认会展示给审核人，说明它不是某个人一家之言。团队记忆的 `audience`（`persons` / `groups`）表示它只面向名单里的人或小组，令牌里的 `groups` 声明决定你能看到哪些小组的记忆。
 
 沉淀经验时，向目标连接提交与该域有关的对话。`evolution_ingest` 在同一个连接下用同一个 `sessionKey` 连续提交，每次调用算一轮，默认提交一次就开始生成；服务把要攒的轮次调大了的话，没攒够时返回里的 `note` 会说明还差几轮。企业版里 `sessionKey` 按成员各算各的，两位成员用同一个值互不影响；个人版里多个智能体共用一个库，各用自己的 `sessionKey`，不要撞名。生成的待评测经验写入同一工作空间或个人库，`kind` 为 `experience`，正文仍是 SKILL.md。评测通过后再考虑复用：
@@ -203,7 +203,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 ## 系统记录、交接和共享
 
-用 `records_ingest` 批量接入带时间戳的原始日志、对话或操作轨迹。要将本人的有效记忆提交给团队共享时，调用 `memory_share`；`share.require_approval=true` 时需要审批，管理员可用 `memory_review_list` 看到待审共享并用 `memory_review`（`kind=share`, `action=approve/reject`）处理；设为 false 时立即生效。
+用 `records_ingest` 批量接入带时间戳的原始日志、对话或操作轨迹。要将本人的有效记忆提交给团队共享时，调用 `memory_share`：默认直接生效为待验证团队记忆，其他成员确认后转正；团队设置 `team.publish=review` 或 `share.require_approval=true` 时进入管理端待审。
 
 按具名单号查经过时用 `event_read`，可传 `key`、`id` 或 `between`。`records_search` 与 `memory_recall` 均可传 `include=["events", "records"]` 一起取回命中记录和时间线。成员超过一页时把 `cursor` 传给下一次 `event_read`。
 

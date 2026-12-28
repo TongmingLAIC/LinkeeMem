@@ -198,9 +198,11 @@ class SingleSourceTests(unittest.TestCase):
             solo = commit(world, admin, "发布前先跑数据库迁移", people=["zhangsan"])
             shared = commit(world, admin, "周会改到周四", people=["zhangsan", "lisi"])
             listed = {item["id"]: item for item in
-                      admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=approved")["items"]}
+                      admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=all")["items"]}
             self.assertTrue(listed[solo]["singleSource"])
+            self.assertEqual(listed[solo]["reviewStatus"], "approved")
             self.assertFalse(listed[shared]["singleSource"])
+            self.assertEqual(listed[shared]["reviewStatus"], "approved")
             self.assertEqual(listed[solo]["audience"], {"persons": [], "groups": []})
             self.assertEqual(listed[solo]["perspectives"], [])
 
@@ -209,7 +211,7 @@ class SingleSourceTests(unittest.TestCase):
             admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
             candidate = commit(world, admin, "客服组工单先电话回访再关单", people=["wangwu", "lisi"],
                                audience={"persons": [], "groups": ["cs"]})
-            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=approved")["items"]
+            listed = admin_get(world.transport, ADMIN_TOKEN, "/admin/team-proposals?workspace=alpha&state=all")["items"]
             self.assertEqual(listed[0]["id"], candidate)
             self.assertEqual(listed[0]["audience"], {"persons": [], "groups": ["cs"]})
 

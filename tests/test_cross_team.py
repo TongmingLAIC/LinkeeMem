@@ -128,14 +128,13 @@ class CrossTeamTests(unittest.TestCase):
             self.server.call_tool("memory_save", {"content": "同名项目", "project": "apollo"})
         with self.assertRaises(PermissionError):
             self.server.call_tool("memory_recall", {"query": "演练", "team": ["beta", "ghost"]})
-        with self.assertRaises(PermissionError):
-            self.server.call_tool("memory_rollup", {"query": "演练", "team": "beta"})
+        self.assertTrue(self.server.call_tool("memory_rollup", {"query": "演练", "team": "beta"})["needsModel"] is False)
         self.assertEqual(current_auth.get().workspace, "alpha")
 
     def test_legacy_token_and_schema_isolation(self) -> None:
         self.bind(self.cross)
         schemas = {tool["name"]: tool["inputSchema"]["properties"] for tool in self.server.tool_definitions()}
-        self.assertEqual(schemas["memory_rollup"]["team"]["enum"], ["ops"])
+        self.assertEqual(schemas["memory_rollup"]["team"]["enum"], ["alpha", "beta", "ops"])
         self.assertEqual(schemas["memory_save"]["team"]["enum"], ["alpha", "beta", "ops"])
         self.assertIn("oneOf", schemas["memory_recall"]["team"])
         self.assertIn("team", schemas["kb_search"])
@@ -144,7 +143,7 @@ class CrossTeamTests(unittest.TestCase):
         self.assertEqual(current_auth.get().workspaces, ("alpha",))
         schemas = {tool["name"]: tool["inputSchema"]["properties"] for tool in self.server.tool_definitions()}
         self.assertNotIn("team", schemas["memory_recall"])
-        self.assertNotIn("memory_rollup", schemas)
+        self.assertIn("memory_rollup", schemas)
         self.call(legacy, "memory_save", content="旧版结果")
         row, = self.call(legacy, "memory_recall", query="旧版结果")["results"]
         self.assertNotIn("team", row)

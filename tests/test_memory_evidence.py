@@ -11,6 +11,7 @@ from linkeemem.admin_data import memory_database
 from linkeemem.evidence import enrich_hits, migrate_evidence, quote_locator
 from linkeemem.memory_port import current_recall_scope
 from linkeemem.proposals import decide_share, share
+from linkeemem.settings_store import set_library_settings
 
 
 class EvidenceTests(unittest.TestCase):
@@ -50,6 +51,7 @@ class EvidenceTests(unittest.TestCase):
         with isolated_env() as root:
             app = make_server(root)
             try:
+                set_library_settings("shared", {"team.publish": "review"})
                 original = app.call_tool("memory_save", {"content": "项目负责人负责验收", "person": "alice"})["id"]
                 self.assertRaises(ValueError, share, "shared", "bob", original)
                 request = share("shared", "alice", original)

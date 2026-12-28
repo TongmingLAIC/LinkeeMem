@@ -43,8 +43,11 @@ class RollupPrivacyTests(unittest.TestCase):
             self.assertNotIn(text, str(ask))
         for text in ("周三公开", "审核经验", "主动共享", "[c1]", "[c2]", "[c3]"):
             self.assertIn(text, ask["prompt"])
-        with self.assertRaises(PermissionError):
-            self.call("memory_rollup", person="alice", query="千帆试点")
+        # 成员智能体也可以发起汇总，但只看到自己可见的来源
+        member_ask = self.call("memory_rollup", person="alice", query="千帆试点")
+        self.assertEqual(member_ask["count"], 3)
+        for text in ("alice", "bob", "尚未通过", "待审经验", "自标经验", "自标共享"):
+            self.assertNotIn(text, str(member_ask))
 
     def test_mixed_submission_persists_original_ids_and_distinct_people(self) -> None:
         ids = {

@@ -148,7 +148,7 @@ CORE_COMPACT_TOOLS = {
     "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
     "conflict_list": "查看待处理的冲突单和说法分歧。",
     "conflict_resolve": "按冲突单 id 裁决：pick、merge、scope、dismiss、undo。",
-    "memory_share": "把本人的有效记忆提交给团队共享，等待管理员审批。",
+    "memory_share": "把本人的有效记忆提交给团队共享：默认直接生效为待验证团队记忆（或按库设置进入审核），可用 note 说明原因。",
     "records_ingest": "导入系统记录、消息等原始数据为原文片段，返回片段 id。",
     "records_search": "当时的原文怎么写？按关键词搜原始记录，可限定时间和来源。",
     "event_read": "一张单经历了哪些步骤？按单号 key、事件 id 或时间段 between 查经过。",
@@ -490,7 +490,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_perspective": {
         "name": "memory_perspective",
-        "description": "对一条已发布的团队记忆写下自己的理解：同一条内容对不同的人可以有不同但都成立的解读。只记录视角，不改正文、不隐藏这条记忆，管理员用 memory_review 或管理端合并或忽略。只对 layer=team 的已通过记忆有效。",
+        "description": "对一条已发布的团队记忆写下自己的理解：同一条内容对不同的人可以有不同但都成立的解读。只记录视角，不改正文、不隐藏这条记忆，管理员在管理端合并或忽略。只对 layer=team 的已通过记忆有效。",
         "inputSchema": {
             **_OBJECT,
             "properties": {
@@ -507,51 +507,6 @@ TOOLS: dict[str, dict[str, Any]] = {
             **_OBJECT,
             "properties": {"id": {"type": "string"}},
             "required": ["id"],
-        },
-    },
-    "memory_review_list": {
-        "name": "memory_review_list",
-        "description": "管理员查看团队记忆审核队列：按 state（pending 默认、approved、rejected、flagged、all）列出团队记忆，同时返回等待审批的成员共享申请。可视化界面之外也能在 MCP 里完成审核。",
-        "inputSchema": {
-            **_OBJECT,
-            "properties": {
-                "state": {
-                    "type": "string",
-                    "enum": ["pending", "approved", "rejected", "flagged", "all"],
-                    "description": "要查看的状态，默认 pending。",
-                },
-            },
-        },
-    },
-    "memory_review": {
-        "name": "memory_review",
-        "description": "管理员在 MCP 层直接审核团队记忆和共享申请。action：approve（通过候选，可带 supersedes 裁决冲突、audience 限定受众、validFrom/validTo 设有效期）、reject（驳回，可带 reason）、keep/archive（裁决成员对团队记忆的质疑标记）、merge/dismiss（处理成员视角，merge 可带 content 改写正文）。kind=memory（默认）作用于团队记忆 id，kind=share 作用于共享申请 id。",
-        "inputSchema": {
-            **_OBJECT,
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["approve", "reject", "keep", "archive", "merge", "dismiss"],
-                    "description": "审核动作。",
-                },
-                "id": {"type": "string", "description": "团队记忆 id；kind=share 时为共享申请 id。"},
-                "kind": {"type": "string", "enum": ["memory", "share"], "description": "审核对象，默认 memory。"},
-                "supersedes": {"type": "string", "description": "通过时替换的旧团队记忆 id，候选有冲突时必须给出。"},
-                "audience": {
-                    "type": "object",
-                    "description": "通过时的受众范围，{persons: [...], groups: [...]}，为空表示面向全团队。",
-                    "properties": {
-                        "persons": {"type": "array", "items": {"type": "string"}},
-                        "groups": {"type": "array", "items": {"type": "string"}},
-                    },
-                },
-                "validFrom": {"type": "string", "description": "通过时的生效时间。"},
-                "validTo": {"type": "string", "description": "通过时的失效时间。"},
-                "reason": {"type": "string", "description": "驳回原因。"},
-                "perspectiveId": {"type": "string", "description": "action=merge/dismiss 时要处理的视角 id。"},
-                "content": {"type": "string", "description": "action=merge 时可选，改写后的正文。"},
-            },
-            "required": ["action", "id"],
         },
     },
     "memory_rollup": {
@@ -573,7 +528,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     },
     "memory_rollup_commit": {
         "name": "memory_rollup_commit",
-        "description": "已有 memory_rollup 返回的 rollupId 和汇总结果时，用 output 提交团队记忆。每条结果的 sources 要引用这次的候选编号；只适用于某些人或小组的结论可在条目里带 audience（persons / groups）。团队模式下默认直接生效（库设置 team.review=risk 时只有冲突条目记为待审核候选，all 全部待审，off 全部直接生效），待审候选由管理员用 memory_review 通过后才会被召回；个人模式直接生效。",
+        "description": "已有 memory_rollup 返回的 rollupId 和汇总结果时，用 output 提交团队记忆。每条结果的 sources 要引用这次的候选编号；只适用于某些人或小组的结论可在条目里带 audience（persons / groups）。个人模式直接生效；团队模式下按库设置 team.publish 发布：auto（默认）按来源人数自动分级，多人佐证直接生效，单来源记为待验证（unverified），冲突条目待审；review 全部待审；off 仅管理员可写。",
         "inputSchema": {
             **_OBJECT,
             "properties": {"output": {"type": "string"}, "rollupId": {"type": "string"}},
@@ -755,7 +710,7 @@ _CORE_DESCRIPTIONS = {
     "conflict_list": "查看待处理的冲突单。默认 status=open，成员只看本人的。",
     "conflict_resolve": "按冲突单 id 提交裁决：pick 保留一方，merge 合并，scope 区分范围，dismiss 忽略，undo 撤回。",
     "memory_forget_topic": "按主题遗忘先预览，等用户选定后带原 query、ids、confirm_token 和 dry_run=false 归档。",
-    "memory_share": "把本人的有效记忆申请共享到团队，等待审批。可用 note 说明原因。",
+    "memory_share": "把本人的有效记忆提交给团队共享。默认直接生效为待验证团队记忆，团队设置要求审核时进入待审；可用 note 说明原因。",
 }
 
 
@@ -1795,58 +1750,6 @@ class Server:
             if not item_id:
                 raise ValueError("缺少 id")
             return self.memory.confirm(item_id)
-        if name == "memory_review_list":
-            if self.core_mode:
-                raise ValueError("核心模式不支持团队记忆审核")
-            from linkeemem import proposals
-            from linkeemem.admin_data import list_team_proposals
-
-            state = str(arguments.get("state") or "pending").strip() or "pending"
-            profile = self.memory.profile
-            memories = list_team_proposals(profile, state)
-            shares = proposals.shares(profile, "open") if state in {"pending", "all"} else []
-            return {"workspace": profile, "state": state, "memories": memories, "shares": shares}
-        if name == "memory_review":
-            if self.core_mode:
-                raise ValueError("核心模式不支持团队记忆审核")
-            from linkeemem import admin_data, proposals
-
-            action = str(arguments.get("action") or "").strip()
-            if action not in {"approve", "reject", "keep", "archive", "merge", "dismiss"}:
-                raise ValueError("action 只能是 approve、reject、keep、archive、merge 或 dismiss")
-            item_id = str(arguments.get("id") or "").strip()
-            if not item_id:
-                raise ValueError("缺少 id")
-            kind = str(arguments.get("kind") or "memory").strip() or "memory"
-            profile = self.memory.profile
-            actor = current_agent.get() or "admin"
-            if kind == "share":
-                if action not in {"approve", "reject"}:
-                    raise ValueError("共享申请只支持 approve 或 reject")
-                return proposals.decide_share(profile, item_id, action == "approve", actor=actor)
-            if kind != "memory":
-                raise ValueError("kind 只能是 memory 或 share")
-            if action == "approve":
-                audience = arguments.get("audience")
-                return admin_data.approve_team_proposal(
-                    profile, item_id,
-                    str(arguments.get("supersedes") or ""),
-                    approved_by=actor,
-                    valid_from=str(arguments.get("validFrom") or ""),
-                    valid_to=str(arguments.get("validTo") or ""),
-                    audience=audience if isinstance(audience, dict) else None,
-                )
-            if action == "reject":
-                return admin_data.reject_team_proposal(profile, item_id, str(arguments.get("reason") or ""))
-            if action in {"keep", "archive"}:
-                return admin_data.resolve_flag(profile, item_id, action)
-            perspective_id = str(arguments.get("perspectiveId") or "").strip()
-            if not perspective_id:
-                raise ValueError("处理视角需要 perspectiveId")
-            return admin_data.resolve_perspective(
-                profile, item_id, perspective_id, action,
-                content=str(arguments.get("content") or ""), resolved_by=actor,
-            )
         if name == "memory_rollup":
             query = str(arguments.get("query") or "").strip()
             if not query:

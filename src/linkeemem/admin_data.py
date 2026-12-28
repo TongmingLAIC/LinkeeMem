@@ -338,9 +338,9 @@ def reject_experience(workspace: str, item_id: str) -> dict[str, Any]:
 
 
 def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str, Any]]:
-    """团队记忆候选：模型汇总写入后等待管理员通过或驳回。state 传 all 时列出全部带审核状态的条目。"""
-    if state not in {"pending", "approved", "rejected", "flagged", "all"}:
-        raise ValueError("state 只能是 pending、approved、rejected、flagged 或 all")
+    """团队记忆：待审候选、待验证（provisional）或已通过条目。state 传 all 时列出全部带审核状态的条目。"""
+    if state not in {"pending", "provisional", "approved", "rejected", "flagged", "all"}:
+        raise ValueError("state 只能是 pending、provisional、approved、rejected、flagged 或 all")
     database = memory_database(workspace)
     if not database.exists():
         return []
@@ -385,6 +385,8 @@ def list_team_proposals(workspace: str, state: str = "pending") -> list[dict[str
                 "layer": "team",
                 "origin": str(metadata.get("origin") or ""),
                 "reviewStatus": review or "approved",
+                "unverified": review == "provisional",
+                "provisional": review == "provisional",
                 "people": people,
                 "sourceIds": source_ids,
                 # 只有一个人的依据：审核时提醒管理员，避免一条个人结论直接变成全团队记忆。
@@ -449,8 +451,8 @@ def approve_team_proposal(
         raise ValueError("经验请在经验审核里处理")
     if str(metadata.get("layer") or "") != "team":
         raise ValueError("只有团队记忆候选可以审核")
-    if str(metadata.get("reviewStatus") or "") != "pending":
-        raise ValueError("这条团队记忆不在待审核状态")
+    if str(metadata.get("reviewStatus") or "") not in {"pending", "provisional"}:
+        raise ValueError("这条团队记忆不在待审核或待验证状态")
     old_id = supersedes.strip()
     conflicts = metadata.get("conflicts") if isinstance(metadata.get("conflicts"), list) else []
     if conflicts and not old_id:
@@ -476,9 +478,13 @@ def approve_team_proposal(
     end = event_time(valid_to) if valid_to.strip() else ""
     if start and end and end <= start:
         raise ValueError("validTo 必须晚于 validFrom")
+    was_provisional = metadata.pop("provisional", False) or metadata.get("reviewStatus") == "provisional"
     metadata["reviewStatus"] = "approved"
     metadata["approvedBy"] = approved_by or "admin"
     metadata["approvedAt"] = _iso_now(now)
+    if was_provisional and not end and not valid_to.strip():
+        # 待验证条目的默认有效期在人工通过后解除，除非明确给了 validTo。
+        metadata.pop("validTo", None)
     cleaned = _clean_audience(audience) if audience is not None else _audience_of(metadata)
     if cleaned["persons"] or cleaned["groups"]:
         metadata["audience"] = cleaned
@@ -517,8 +523,9 @@ def reject_team_proposal(workspace: str, item_id: str, reason: str = "") -> dict
         raise ValueError("经验请在经验审核里处理")
     if str(metadata.get("layer") or "") != "team":
         raise ValueError("只有团队记忆候选可以审核")
-    if str(metadata.get("reviewStatus") or "") != "pending":
-        raise ValueError("这条团队记忆不在待审核状态")
+    if str(metadata.get("reviewStatus") or "") not in {"pending", "provisional"}:
+        raise ValueError("这条团队记忆不在待审核或待验证状态")
+    metadata.pop("provisional", None)
     metadata["reviewStatus"] = "rejected"
     metadata["rejectedReason"] = reason.strip()[:500]
     metadata["rejectedAt"] = _iso_now(time.time())

@@ -88,11 +88,8 @@ class CoreAccessTests(unittest.TestCase):
         self.assertEqual(self.call(self.owner, "conflict_list")["items"], [])
 
         shared = self.call(self.owner, "memory_share", id=first["id"], note="团队共用")
-        self.assertEqual(shared["status"], "pending")
-        pending = data("GET", "/admin/shares?workspace=alpha")["shares"]
-        self.assertEqual([s["id"] for s in pending], [shared["proposal"]])
-        approved = data("POST", "/admin/shares/approve", {"workspace": "alpha", "id": shared["proposal"]})
-        self.assertEqual(approved["status"], "shared")
+        self.assertEqual(shared["status"], "shared")
+        self.assertEqual(data("GET", "/admin/shares?workspace=alpha")["shares"], [])
 
         topic = self.call(self.owner, "memory_save", content="报销单需要发票", subject="报销单据",
                           occurredAt="2026-12-17T08:00:00+08:00")

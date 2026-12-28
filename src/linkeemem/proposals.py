@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime, timezone
 
 from .admin_data import memory_database
 from .engine.capabilities.memory.providers.migrations import ensure_library
@@ -38,9 +39,11 @@ def propose(conn, kind, source, targets, *, payload, reason, score=None, detecto
     return proposal
 
 
-def _publish(conn, profile, row):
+def _publish(conn, profile, row, extra=None):
     team_id = uuid.uuid4().hex
     meta = {"layer": "team", "person": "team", "origin": "agent", "project": row["project"], "source": "share"}
+    if extra:
+        meta.update(extra)
     now = time.time()
     conn.execute("""INSERT INTO memory_v2
         (id,scope,profile,kind,status,content,metadata,created_at,updated_at,person,layer,
@@ -63,9 +66,15 @@ def _mark_share(conn, row, status):
 
 
 def share(profile: str, person: str, item_id: str, note: str = "") -> dict:
-    from .memory_port import _DENY, _recall_visibility, _visible_memory
+    from .memory_port import (
+        _DENY, _provisional_audience, _provisional_expiry, _recall_visibility, _team_publish_policy, _visible_memory,
+    )
     visibility = _recall_visibility()
-    approval = library_setting(profile, "share.require_approval", True)
+    policy = _team_publish_policy(profile)
+    if policy == "off":
+        raise ValueError("当前库设置 team.publish=off，成员不能共享到团队层")
+    # share.require_approval=true 或团队策略为 review 时进入管理端待审；默认直接发布为待验证团队记忆。
+    approval = library_setting(profile, "share.require_approval", False) is True or policy == "review"
     with closing(sqlite3.connect(ensure_library(profile), timeout=30)) as conn, conn:
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN IMMEDIATE")
@@ -86,9 +95,23 @@ def share(profile: str, person: str, item_id: str, note: str = "") -> dict:
             proposal = propose(conn, "share", row, [item_id], payload={}, reason=note[:2000])
             _mark_share(conn, row, "pending")
             return {"status": "pending", "proposal": proposal}
-        team_id = _publish(conn, profile, row)
+        extra = {
+            "people": [person], "support": 1, "sources": [item_id], "sourceIds": [item_id],
+            "reviewStatus": "provisional", "submittedBy": person, "provisional": True,
+        }
+        audience = _provisional_audience(profile, person)
+        if audience:
+            extra["audience"] = audience
+        expiry = _provisional_expiry(profile)
+        if expiry:
+            extra["validTo"] = expiry
+        team_id = _publish(conn, profile, row, extra)
         _mark_share(conn, row, "approved")
-    return {"status": "shared", "teamId": team_id, "conflicts": detect_write(profile, team_id)}
+    result = {"status": "shared", "teamId": team_id, "reviewStatus": "provisional",
+              "conflicts": detect_write(profile, team_id)}
+    if expiry := extra.get("validTo"):
+        result["validTo"] = expiry
+    return result
 
 
 def shares(profile: str, status: str = "open") -> list[dict]:
@@ -114,7 +137,16 @@ def decide_share(profile: str, proposal: str, approve: bool, actor: str = "admin
                            (json.loads(p["targets"])[0], p["person"])).fetchone()
         if approve and not row:
             raise ValueError("原条目已不可用，请驳回申请。")
-        result = {"status": "shared", "teamId": _publish(conn, profile, row)} if approve else {"status": "rejected"}
+        if approve:
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            extra = {
+                "people": [p["person"]], "support": 1,
+                "sources": [json.loads(p["targets"])[0]], "sourceIds": [json.loads(p["targets"])[0]],
+                "reviewStatus": "approved", "approvedBy": actor, "approvedAt": now_iso,
+            }
+            result = {"status": "shared", "teamId": _publish(conn, profile, row, extra)}
+        else:
+            result = {"status": "rejected"}
         if row:
             _mark_share(conn, row, "approved" if approve else "rejected")
         conn.execute("UPDATE tidy_proposals SET status=?,decision=?,decided_by=?,decided_at=? WHERE id=?",

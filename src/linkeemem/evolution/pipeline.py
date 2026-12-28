@@ -668,24 +668,30 @@ class EvolutionService:
                     "source": "dream", "dreamSource": source, "dreamMaterialId": str(item["id"]),
                 }
                 if workspace:
-                    # 团队模式下按库设置 team.review 决定是否待审：默认 risk 只在有冲突时等待审核，
-                    # 其余直接进入团队召回；all 全部待审，off 全部直接生效。
-                    from linkeemem.memory_port import _team_review_policy
+                    # 团队模式下按库设置 team.publish 发布：review 全部待审；off 仅管理员可写，跳过；
+                    # auto 有冲突待审，否则单来源记为待验证（unverified），带默认有效期。
+                    from datetime import datetime, timezone
 
-                    policy = _team_review_policy(profile)
+                    from linkeemem.memory_port import _provisional_expiry, _team_publish_policy
+
+                    policy = _team_publish_policy(profile)
+                    if policy == "off":
+                        continue
                     conflicts = self.memory._detect_team_conflicts(content)
                     if conflicts:
                         metadata["conflicts"] = conflicts
                         metadata["suggestedSupersedes"] = conflicts[0]
-                    if policy == "all" or (policy == "risk" and conflicts):
+                    if policy == "review" or conflicts:
                         metadata["reviewStatus"] = "pending"
                         metadata["submittedBy"] = "dream"
                     else:
-                        from datetime import datetime, timezone
-
-                        metadata["reviewStatus"] = "approved"
-                        metadata["approvedBy"] = "dream"
-                        metadata["approvedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                        metadata["reviewStatus"] = "provisional"
+                        metadata["submittedBy"] = "dream"
+                        metadata["provisional"] = True
+                        metadata["people"] = []
+                        expiry = _provisional_expiry(profile)
+                        if expiry:
+                            metadata["validTo"] = expiry
                 recorded: dict[str, Any] = {
                     "content": content[:4000],
                     "kind": kind,
