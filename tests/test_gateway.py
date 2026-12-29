@@ -340,6 +340,8 @@ class GatewayServiceIntegrationTests(unittest.TestCase):
                 self.calls = []
 
             _public_tool = LinkeeServer._public_tool
+            _all_tools = LinkeeServer._all_tools
+            _compact_descriptions = LinkeeServer._compact_descriptions
             tool_definitions = LinkeeServer.tool_definitions
             handle = LinkeeServer.handle
             call_tool = LinkeeServer.call_tool

@@ -424,15 +424,16 @@ def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False
                 if entity not in (source, target):
                     continue
                 other = target if source == entity else source
-                linked.append(
-                    {
-                        "source": source,
-                        "target": target,
-                        "relation": str(item.get("rel") or "related"),
-                        "weight": item.get("w", 1),
-                        "direction": "out" if source == entity else "in",
-                    }
-                )
+                edge = {
+                    "source": source,
+                    "target": target,
+                    "relation": str(item.get("rel") or "related"),
+                    "weight": item.get("w", 1),
+                    "direction": "out" if source == entity else "in",
+                }
+                if item.get("memoryId"):
+                    edge["memoryId"] = str(item["memoryId"])
+                linked.append(edge)
                 if other not in others:
                     others[other] = _node(by_id.get(other) or {"id": other, "label": other})
                 if len(linked) >= MAX_NEIGHBORS:

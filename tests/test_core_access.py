@@ -170,9 +170,9 @@ class CoreAccessTests(unittest.TestCase):
     def test_team_catalogue_and_handshake_are_limited_to_available_operations(self) -> None:
         self.assertIn("核心库", handshake(self.transport, self.owner)["instructions"])
         tools = listed(self.transport, self.owner, self.session(self.owner))
-        # 精简档只列日常闭环的 17 个工具；资料和治理类工具仍可按名字调用。
+        # 精简档只列日常闭环的工具，另加 tool_search 按需发现其余工具；资料和治理类工具仍可按名字调用。
         self.assertEqual({t["name"] for t in tools},
-                         {"memory_save", "memory_save_batch", "memory_get", "memory_forget",
+                         {"tool_search", "memory_save", "memory_save_batch", "memory_get", "memory_forget",
                           "memory_forget_topic", "conflict_list", "conflict_resolve", "memory_share",
                           "records_ingest", "evolution_ingest", "evolution_continue",
                           "memory_recall", "memory_brief", "session_checkpoint", "records_search",

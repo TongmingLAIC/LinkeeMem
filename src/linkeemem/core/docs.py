@@ -168,6 +168,51 @@ def add_text(core, text: str, source: str = "", *, person: str, layer: str = "te
             "ids": [*kept, *result["ids"]], "note": note}
 
 
+def extract_text(filename: str, raw: bytes) -> str:
+    """按文件后缀把上传的字节解析成文本。支持文本、Markdown、PDF、Word 和 Excel。"""
+    suffix = Path(str(filename or "")).suffix.lower()
+    if suffix in {".md", ".markdown", ".txt", ".csv", ".tsv", ".json", ".log"}:
+        return raw.decode("utf-8-sig", errors="replace")
+    if suffix == ".pdf":
+        import io
+
+        from pypdf import PdfReader
+        return "\n\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(raw)).pages)
+    if suffix == ".docx":
+        import io
+
+        from docx import Document
+        return "\n\n".join(paragraph.text for paragraph in Document(io.BytesIO(raw)).paragraphs)
+    if suffix in {".xlsx", ".xlsm"}:
+        import io
+
+        from openpyxl import load_workbook
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        parts = []
+        for sheet in workbook.worksheets:
+            for row in sheet.iter_rows(values_only=True):
+                cells = [str(cell) for cell in row if cell is not None]
+                if cells:
+                    parts.append(" | ".join(cells))
+        return "\n".join(parts)
+    raise ValueError("不支持的文件类型，请使用文本、Markdown、PDF、Word 或 Excel 文件")
+
+
+def add_upload(core, filename: str, raw: bytes, *, person: str, layer: str = "team", project: str = "",
+               provider: Any = None) -> dict[str, Any]:
+    """导入一份上传的文件内容。来源名用上传时的文件名，后续按文件名更新或删除。"""
+    name = Path(str(filename or "")).name.strip()
+    if not name:
+        raise ValueError("请提供文件名")
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        raise ValueError("文件内容为空")
+    text = extract_text(name, bytes(raw))
+    if not text.strip():
+        raise ValueError("文件没有可导入的文字")
+    return add_text(core, text, name, person=person, layer=layer, project=project, provider=provider,
+                    keep_suffix=True)
+
+
 def add_file(core, path: str, *, person: str, layer: str = "team", project: str = "",
              provider: Any = None, allowed_roots: list[Path] | None = None) -> dict[str, Any]:
     """导入一个本地文件。路径必须在允许的目录内：默认是数据目录，本机使用时还有工作目录和临时目录。"""
@@ -177,27 +222,7 @@ def add_file(core, path: str, *, person: str, layer: str = "team", project: str 
     file = resolve_allowed_path(str(path or ""), roots)
     if not file.is_file():
         raise ValueError("找不到要导入的文件，请确认路径")
-    suffix = file.suffix.lower()
-    if suffix in {".md", ".markdown", ".txt", ".csv", ".json", ".log"}:
-        text = file.read_text(encoding="utf-8", errors="replace")
-    elif suffix == ".pdf":
-        from pypdf import PdfReader
-        text = "\n\n".join(page.extract_text() or "" for page in PdfReader(str(file)).pages)
-    elif suffix == ".docx":
-        from docx import Document
-        text = "\n\n".join(paragraph.text for paragraph in Document(str(file)).paragraphs)
-    elif suffix in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook
-        workbook = load_workbook(str(file), read_only=True, data_only=True)
-        parts = []
-        for sheet in workbook.worksheets:
-            for row in sheet.iter_rows(values_only=True):
-                cells = [str(cell) for cell in row if cell is not None]
-                if cells:
-                    parts.append(" | ".join(cells))
-        text = "\n".join(parts)
-    else:
-        raise ValueError("不支持的文件类型，请使用文本、Markdown、PDF、Word 或 Excel 文件")
+    text = extract_text(file.name, file.read_bytes())
     if not text.strip():
         raise ValueError("文件没有可导入的文字")
     # 来源名用原文件名，kb_delete_file 按文件名删除时找得到。
@@ -351,6 +376,207 @@ def import_records(core, table: str, records: Any, *, person: str, layer: str = 
                          "data": {"table": table, "row": rowid, "text": text}})
     result = core.ingest(segments, person=person, layer=layer, project=project, retention={}, provider=provider)
     return {"table": table, "imported": len(rows), "columns": list(columns.values()), "ids": result["ids"]}
+
+
+def _safe_table(name: str) -> str:
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff]+", "_", str(name or "")).strip("_")[:60] or "table"
+    if cleaned[0].isdigit():
+        cleaned = "t_" + cleaned
+    try:
+        return check_table(cleaned)
+    except ValueError:
+        return check_table("table")
+
+
+def parse_table_upload(filename: str, raw: bytes) -> list[tuple[str, list[dict[str, Any]]]]:
+    """把上传的 CSV、TSV 或 Excel 解析成按表分组的记录数组。Excel 每个工作表一张表。"""
+    import csv
+    import io
+
+    name = Path(str(filename or "")).name.strip()
+    if not name:
+        raise ValueError("请提供文件名")
+    suffix = Path(name).suffix.lower()
+    stem = _safe_table(Path(name).stem)
+    if suffix in {".csv", ".tsv"}:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("gbk", errors="replace")
+        reader = csv.DictReader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",")
+        records = []
+        for row in reader:
+            item = {str(k).strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items()
+                    if k is not None and str(k).strip()}
+            if any(v not in (None, "") for v in item.values()):
+                records.append(item)
+        if not records:
+            raise ValueError("表格里没有数据行")
+        return [(stem, records)]
+    if suffix in {".xlsx", ".xlsm"}:
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        sheets = workbook.worksheets
+        tables: list[tuple[str, list[dict[str, Any]]]] = []
+        for index, sheet in enumerate(sheets):
+            rows = list(sheet.iter_rows(values_only=True))
+            if len(rows) < 2:
+                continue
+            header = [str(cell).strip() if cell is not None and str(cell).strip() else f"col{i + 1}"
+                      for i, cell in enumerate(rows[0])]
+            records = []
+            for row in rows[1:]:
+                if not any(cell is not None and str(cell).strip() for cell in row):
+                    continue
+                records.append({header[i] if i < len(header) else f"col{i + 1}": cell
+                                for i, cell in enumerate(row)})
+            if not records:
+                continue
+            table = stem if len(sheets) == 1 or index == 0 else _safe_table(f"{stem}_{sheet.title}")
+            tables.append((table, records))
+        if not tables:
+            raise ValueError("表格里没有数据行")
+        return tables
+    raise ValueError("表格上传支持 CSV、TSV 或 Excel（.xlsx）文件")
+
+
+def _quote(identifier: str) -> str:
+    return '"' + str(identifier).replace('"', '""') + '"'
+
+
+def _table_columns(db: sqlite3.Connection, table: str) -> list[str]:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        raise ValueError("表不存在，请先用 db_list_tables 查看可用表名")
+    return [str(row[1]) for row in db.execute(f"PRAGMA table_info({_quote(table)})") if str(row[1]) != "_rowid"]
+
+
+def _row_text(columns: list[str], values: list[Any]) -> str:
+    return "; ".join(f"{column}={'' if value is None else value}" for column, value in zip(columns, values))
+
+
+def list_rows(core, table: str, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """分页读取表里的行，带 _rowid 供管理端编辑或删除。"""
+    table = check_table(table)
+    with core._store.read() as db:
+        if db is None:
+            raise ValueError("表不存在，请先用 db_list_tables 查看可用表名")
+        columns = _table_columns(db, table)
+        select = ", ".join(_quote(column) for column in columns)
+        rows = db.execute(
+            f"SELECT _rowid, {select} FROM {_quote(table)} ORDER BY _rowid LIMIT ? OFFSET ?",
+            (limit + 1, offset)).fetchall()
+    truncated = len(rows) > limit
+    items = []
+    for row in rows[:limit]:
+        item: dict[str, Any] = {"_rowid": row[0]}
+        for index, column in enumerate(columns):
+            item[column] = row[index + 1]
+        items.append(item)
+    return {"table": table, "columns": columns, "rows": items, "truncated": truncated}
+
+
+def _archive_row_segments(db: sqlite3.Connection, table: str, rowid: int | None = None) -> list[sqlite3.Row]:
+    from .lifecycle import archive_segment
+
+    condition = "s.kind='db_row' AND s.status='active' AND json_extract(s.locator,'$.table')=?"
+    bind: list[Any] = [table]
+    if rowid is not None:
+        condition += " AND json_extract(s.locator,'$.row')=?"
+        bind.append(rowid)
+    found = db.execute(
+        f"""SELECT s.id, src.person, src.layer, src.project FROM segments s
+            JOIN sources src ON src.id=s.source_id WHERE {condition}""", bind).fetchall()
+    now = time.time()
+    for row in found:
+        archive_segment(db, row["id"], "source_withdrawn", now)
+    return found
+
+
+def update_row(core, table: str, rowid: int, values: dict[str, Any], *, provider: Any = None) -> dict[str, Any]:
+    """改一行表格数据，并把对应的检索片段换成新内容。"""
+    table = check_table(table)
+    if type(rowid) is not int:
+        raise ValueError("rowid 需要整数")
+    if not isinstance(values, dict) or not values:
+        raise ValueError("请提供要修改的列和值")
+    with core.write() as db:
+        columns = _table_columns(db, table)
+        unknown = [key for key in values if key not in columns]
+        if unknown:
+            raise ValueError("表里没有这些列：" + "、".join(str(key) for key in unknown))
+        if not db.execute(f"SELECT 1 FROM {_quote(table)} WHERE _rowid=?", (rowid,)).fetchone():
+            raise ValueError("这一行不存在")
+        assignments = ", ".join(f"{_quote(key)}=?" for key in values)
+        db.execute(f"UPDATE {_quote(table)} SET {assignments} WHERE _rowid=?",
+                   [*[_cell(value) for value in values.values()], rowid])
+        row = db.execute(
+            f"SELECT {', '.join(_quote(column) for column in columns)} FROM {_quote(table)} WHERE _rowid=?",
+            (rowid,)).fetchone()
+        old = _archive_row_segments(db, table, rowid)
+    owner = {"person": "team", "layer": "team", "project": ""}
+    if old:
+        owner = {"person": old[0]["person"], "layer": old[0]["layer"], "project": old[0]["project"]}
+    text = _row_text(columns, list(row))
+    result = core.ingest([{"type": "db_row", "timestamp": _now(),
+                           "data": {"table": table, "row": rowid, "text": text}}],
+                         person=owner["person"], layer=owner["layer"], project=owner["project"],
+                         retention={}, provider=provider)
+    return {"table": table, "_rowid": rowid, "row": {column: row[i] for i, column in enumerate(columns)},
+            "segment": result["ids"][0] if result.get("ids") else ""}
+
+
+def delete_row(core, table: str, rowid: int) -> dict[str, Any]:
+    table = check_table(table)
+    if type(rowid) is not int:
+        raise ValueError("rowid 需要整数")
+    with core.write() as db:
+        _table_columns(db, table)
+        deleted = db.execute(f"DELETE FROM {_quote(table)} WHERE _rowid=?", (rowid,)).rowcount
+        if not deleted:
+            raise ValueError("这一行不存在")
+        old = _archive_row_segments(db, table, rowid)
+    return {"table": table, "_rowid": rowid, "deleted": 1, "segmentsArchived": len(old)}
+
+
+def drop_table(core, table: str) -> dict[str, Any]:
+    table = check_table(table)
+    with core.write() as db:
+        _table_columns(db, table)
+        db.execute(f"DROP TABLE {_quote(table)}")
+        old = _archive_row_segments(db, table)
+    return {"table": table, "dropped": True, "segmentsArchived": len(old)}
+
+
+def delete_triple(core, memory_id: str) -> dict[str, Any]:
+    """删除一条图谱关系（归档对应的关系记忆）。"""
+    memory_id = str(memory_id or "").strip()
+    if not memory_id:
+        raise ValueError("缺少 memoryId")
+    found = core.get(memory_id)
+    if found is None or not isinstance(found.metadata, dict) or "relation" not in found.metadata:
+        raise ValueError("这条图谱关系不存在")
+    changed = core.archive_memory(memory_id, "admin_edit")
+    return {"id": memory_id, "deleted": bool(changed)}
+
+
+def delete_entity(core, entity: str) -> dict[str, Any]:
+    """删除一个实体以及和它相连的关系。"""
+    entity = str(entity or "").strip()
+    if not entity:
+        raise ValueError("缺少实体名称")
+    with core._store.read() as db:
+        if db is None:
+            return {"entity": entity, "deleted": 0}
+        rows = db.execute(
+            """SELECT id FROM memories WHERE status='active'
+               AND json_extract(metadata,'$.relation') IS NOT NULL
+               AND (subject=? OR json_extract(metadata,'$.object')=?)""", (entity, entity)).fetchall()
+    deleted = 0
+    for row in rows:
+        if core.archive_memory(row[0], "admin_edit"):
+            deleted += 1
+    return {"entity": entity, "deleted": deleted}
 
 
 def list_tables(core) -> dict[str, Any]:

@@ -259,10 +259,10 @@ class CorePlane:
                        "evolution_continue", "evolution_status", "dream_configure",
                        "memory_recall", "memory_brief", "records_search", "session_checkpoint", "event_read",
                        "term_lookup",
-                       "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_delete_file",
-                       "db_import_records", "db_list_tables", "db_query_sql",
+                       "kb_add_text", "kb_add_file", "kb_add_upload", "kb_search", "kb_list_documents", "kb_delete_file",
+                       "db_import_records", "db_import_upload", "db_list_tables", "db_query_sql",
                        "graph_schema", "graph_search_entities", "graph_walk",
-                       "graph_upsert_triples"})
+                       "graph_upsert_triples", "tool_search"})
 
     # 核心模式不再支持的旧工具，调用时返回说明而不是报未知工具。
     retired = {
@@ -408,7 +408,8 @@ class CorePlane:
         if allowed.get("projects") is not None:
             filters["projects"] = allowed["projects"]
         core = self.library(profile)
-        write = name in {"kb_add_text", "kb_add_file", "db_import_records", "graph_upsert_triples"}
+        write = name in {"kb_add_text", "kb_add_file", "kb_add_upload", "db_import_records",
+                         "db_import_upload", "graph_upsert_triples"}
         # 核心片段必须带作者：团队层也记在写入者名下，读取时按 layer=team 共享。
         layer, person, project = "team", owner, current_project.get()
         if write:
@@ -431,6 +432,11 @@ class CorePlane:
             if name == "kb_add_file":
                 return docs.add_file(core, str(arguments.get("path") or ""), person=person, layer=layer,
                                      project=project, provider=provider)
+            if name == "kb_add_upload":
+                from .uploads import decode_upload
+
+                return docs.add_upload(core, str(arguments.get("filename") or ""), decode_upload(arguments),
+                                       person=person, layer=layer, project=project, provider=provider)
             if name == "kb_search":
                 return docs.search(core, str(arguments.get("query") or ""), filters,
                                    top_k=count("top_k", 5, 1, 50), provider=provider)
@@ -443,6 +449,9 @@ class CorePlane:
                 return docs.import_records(core, str(arguments.get("table") or ""), arguments.get("records"),
                                            person=person, layer=layer, project=project, provider=provider,
                                            if_exists=if_exists if if_exists in ("append", "replace", "fail") else "append")
+            if name == "db_import_upload":
+                return _import_table_upload(core, arguments, docs, person=person, layer=layer,
+                                            project=project, provider=provider)
             if name == "db_list_tables":
                 table = str(arguments.get("table") or "").strip()
                 if table:
@@ -2352,6 +2361,50 @@ def _personal_mode() -> bool:
     from linkeemem.auth import current_auth
 
     return current_auth.get() is None
+
+
+def _import_table_upload(core, arguments: dict[str, Any], docs, *, person: str, layer: str,
+                         project: str, provider: Any) -> dict[str, Any]:
+    """把上传的 CSV/TSV/Excel 解析成记录并导入表格，每批最多 500 行。"""
+    from .uploads import decode_upload
+
+    filename = str(arguments.get("filename") or "")
+    raw = decode_upload(arguments)
+    requested = arguments.get("if_exists")
+    if_exists = requested if requested in ("append", "replace", "fail") else "append"
+    explicit = str(arguments.get("table") or "").strip()
+    parsed = docs.parse_table_upload(filename, raw)
+    tables = []
+    total = 0
+    remaining = 5000
+    truncated = False
+    for index, (table, records) in enumerate(parsed):
+        target = explicit if explicit and len(parsed) == 1 else table
+        if explicit and len(parsed) > 1 and index > 0:
+            target = docs._safe_table(f"{explicit}_{index + 1}")
+        if len(records) > remaining:
+            records = records[:remaining]
+            truncated = True
+        remaining -= len(records)
+        imported = 0
+        columns: list[str] = []
+        first = True
+        for start in range(0, len(records), 500):
+            batch = records[start:start + 500]
+            result = docs.import_records(core, target, batch, person=person, layer=layer, project=project,
+                                         provider=provider, if_exists=if_exists if first else "append")
+            first = False
+            imported += int(result.get("imported") or 0)
+            columns = list(result.get("columns") or columns)
+        total += imported
+        tables.append({"table": target, "imported": imported, "columns": columns})
+        if remaining <= 0:
+            truncated = True
+            break
+    answer: dict[str, Any] = {"filename": filename, "imported": total, "tables": tables, "truncated": truncated}
+    if truncated:
+        answer["note"] = "表格超过 5000 行，只导入了前 5000 行，请拆分文件后再导入"
+    return answer
 
 
 def _team_publish_policy(profile: str) -> str:

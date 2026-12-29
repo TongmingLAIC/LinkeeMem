@@ -57,6 +57,7 @@ MEMBER_SCOPES = frozenset(
     {
         "records_ingest", "records_search", "event_read", "session_checkpoint", "memory_share",
         "memory_rollup", "memory_rollup_commit",
+        "tool_search",
         "grants_list",
         "memory_save",
         "memory_save_batch",
@@ -76,11 +77,13 @@ MEMBER_SCOPES = frozenset(
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
+        "kb_add_upload",
         "db_list_tables",
         "db_describe_table",
         "db_query_sql",
         "db_import_records",
         "db_import_path",
+        "db_import_upload",
         "graph_schema",
         "graph_search_entities",
         "graph_neighbors",
@@ -105,6 +108,7 @@ MEMBER_SCOPES = frozenset(
 )
 TEAM_BOT_SCOPES = frozenset(
     {
+        "tool_search",
         "records_search", "event_read",
         "memory_recall",
         "memory_brief",
@@ -128,6 +132,7 @@ TEAM_BOT_SCOPES = frozenset(
 )
 INGESTOR_SCOPES = frozenset(
     {
+        "tool_search",
         "records_ingest",
         "memory_save",
         "memory_save_batch",
@@ -135,9 +140,11 @@ INGESTOR_SCOPES = frozenset(
         "evolution_ingest",
         "db_import_records",
         "db_import_path",
+        "db_import_upload",
         "kb_add_text",
         "kb_add_file",
         "kb_add_path",
+        "kb_add_upload",
         "graph_upsert_triples",
     }
 )

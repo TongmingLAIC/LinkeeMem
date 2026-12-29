@@ -643,6 +643,77 @@ class HttpTransport:
                 return self._json(200, result, origin)
             except (ValueError, TypeError, PermissionError) as exc:
                 return self._json(400, {"error": str(exc)}, origin)
+        material_routes = {
+            "/admin/kb/document", "/admin/kb/upload", "/admin/kb/document/update", "/admin/kb/document/delete",
+            "/admin/db/upload", "/admin/db/rows", "/admin/db/table/delete",
+            "/admin/graph/triples", "/admin/graph/triples/delete", "/admin/graph/entity/delete", "/admin/audit",
+        }
+        if route in material_routes:
+            from linkeemem import admin_materials
+            from linkeemem.uploads import decode_upload
+
+            operator = str(headers.get("x-operator") or "")
+            try:
+                if method == "GET":
+                    workspace = self.server.profile if personal else self._workspace(query)
+                    if route == "/admin/kb/document":
+                        result = admin_materials.kb_document(workspace, _query_text(query, "source") or _query_text(query, "name"))
+                    elif route == "/admin/db/rows":
+                        limit = int(_query_text(query, "limit") or "100")
+                        offset = int(_query_text(query, "offset") or "0")
+                        result = admin_materials.db_rows(workspace, _query_text(query, "table"),
+                                                         limit=max(1, min(limit, 500)), offset=max(0, offset))
+                    elif route == "/admin/audit":
+                        limit = int(_query_text(query, "limit") or "100")
+                        result = admin_materials.list_audit(workspace, limit=max(1, min(limit, 500)))
+                    else:
+                        return self._json(405, {"error": "method not allowed"}, origin)
+                else:
+                    if not isinstance(payload, dict):
+                        raise ValueError("请提交 JSON 对象")
+                    workspace = self.server.profile if personal else self._payload_workspace(payload)
+                    if route == "/admin/kb/upload":
+                        raw = decode_upload(payload)
+                        filename = str(payload.get("filename") or "")
+                        result = admin_materials.kb_upload(workspace, filename, raw,
+                                                           layer=str(payload.get("layer") or "team"),
+                                                           project=str(payload.get("project") or ""), operator=operator)
+                    elif route == "/admin/kb/document/update":
+                        result = admin_materials.kb_update(workspace, str(payload.get("source") or ""),
+                                                           str(payload.get("text") or ""), operator=operator)
+                    elif route == "/admin/kb/document/delete":
+                        result = admin_materials.kb_delete(workspace, str(payload.get("source") or ""), operator=operator)
+                    elif route == "/admin/db/upload":
+                        raw = decode_upload(payload)
+                        result = admin_materials.db_upload(workspace, str(payload.get("filename") or ""), raw,
+                                                           table=str(payload.get("table") or ""),
+                                                           if_exists=str(payload.get("if_exists") or "append"),
+                                                           layer=str(payload.get("layer") or "team"),
+                                                           project=str(payload.get("project") or ""), operator=operator)
+                    elif route == "/admin/db/rows":
+                        rowid = payload.get("rowid")
+                        rowid = rowid if type(rowid) is int else None
+                        result = admin_materials.db_row_action(
+                            workspace, str(payload.get("table") or ""), str(payload.get("action") or ""),
+                            rowid=rowid, values=payload.get("values") if isinstance(payload.get("values"), dict) else None,
+                            records=payload.get("records") if isinstance(payload.get("records"), list) else None,
+                            operator=operator)
+                    elif route == "/admin/db/table/delete":
+                        result = admin_materials.db_table_delete(workspace, str(payload.get("table") or ""),
+                                                                 operator=operator)
+                    elif route == "/admin/graph/triples":
+                        result = admin_materials.graph_upsert(workspace, payload.get("triples"), operator=operator)
+                    elif route == "/admin/graph/triples/delete":
+                        result = admin_materials.graph_delete(workspace, str(payload.get("memoryId") or payload.get("id") or ""),
+                                                              operator=operator)
+                    elif route == "/admin/graph/entity/delete":
+                        result = admin_materials.graph_entity_delete(workspace, str(payload.get("entity") or ""),
+                                                                     operator=operator)
+                    else:
+                        return self._json(405, {"error": "method not allowed"}, origin)
+            except (ValueError, TypeError) as exc:
+                return self._json(400, {"error": str(exc)}, origin)
+            return self._json(200, result, origin)
         if route == "/admin/settings" and method in {"GET", "POST"}:
             from linkeemem.settings_store import set_library_settings
 

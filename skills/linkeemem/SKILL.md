@@ -9,7 +9,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 ## 核心引擎
 
-本服务默认使用核心引擎，按当前身份的工具清单执行本节。共 32 个工具（按权限过滤后可能更少）。新生成的配置和 HTTP 入口默认使用精简档，只列日常闭环的 17 个工具（`memory_brief`、`memory_recall`、`memory_save`、`memory_save_batch`、`memory_get`、`memory_forget`、`memory_forget_topic`、`conflict_list`、`conflict_resolve`、`memory_share`、`records_ingest`、`records_search`、`event_read`、`session_checkpoint`、`term_lookup`、`evolution_ingest`、`evolution_continue`），其余工具按名字仍可调用。按路径读服务器文件的旧工具（`kb_add_path`、`db_import_path`、`raw_file_read`，均仅本地）以及 `operation_*`、`workspace_*`、`build_*`、`skill_*`、`shortcut_*` 不在核心引擎提供，调用会返回说明 `note`；下文的通用流程选工具以本节为准。
+本服务默认使用核心引擎，按当前身份的工具清单执行本节。共 35 个工具（按权限过滤后可能更少）。新生成的配置和 HTTP 入口默认使用精简档，只列日常闭环的 18 个工具（`tool_search`、`memory_brief`、`memory_recall`、`memory_save`、`memory_save_batch`、`memory_get`、`memory_forget`、`memory_forget_topic`、`conflict_list`、`conflict_resolve`、`memory_share`、`records_ingest`、`records_search`、`event_read`、`session_checkpoint`、`term_lookup`、`evolution_ingest`、`evolution_continue`），其余工具按名字仍可调用；精简档没列出的工具用 `tool_search` 按关键词查出名称和完整参数（传 `query`，可空列出全部）。只写入的角色（ingestor）精简档是单独的导入清单。按路径读服务器文件的旧工具（`kb_add_path`、`db_import_path`、`raw_file_read`，均仅本地）以及 `operation_*`、`workspace_*`、`build_*`、`skill_*`、`shortcut_*` 不在核心引擎提供，调用会返回说明 `note`；下文的通用流程选工具以本节为准。
 
 - 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。
 - 查询约定用 `memory_recall`，传 `query`。默认 `include=["memory","segments","evidence"]`，`records` 也可指原文片段。`budget` 默认 4000 字，可设为 1 至 50000。默认 `rerank=true`、`expand=0`。要串联多条线索时设 `expand=1`，在当前可见范围内补查一次。看到 `conflict` 时列出不同说法，请用户确认。
@@ -21,7 +21,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 已知 id 时用 `memory_get` 查记忆或原文，需要归档时用 `memory_forget`。用 `session_checkpoint` 保存本人进度和下一步，传 `session_key` 和 `note`。在同一项目用相同会话号续接。
 
 - 看到冲突时用 `conflict_list` 查看待处理冲突单，用 `conflict_resolve` 按 id 裁决（`pick`、`merge`、`scope`、`dismiss`、`undo`）。按主题遗忘先调用 `memory_forget_topic` 预览，等用户选定后带原 `query`、`ids`、`confirm_token` 和 `dry_run=false` 归档。想把本人的有效记忆共享到团队时用 `memory_share`，等待管理员审批。
-- 团队公共资料：文档用 `kb_add_text` 写入、`kb_add_file`（仅本地）写入本地文件，`kb_search` 检索，`kb_list_documents` 查看（`count` 是文档数、`chunks` 是片段总数）；表格用 `db_import_records` 导入，`db_list_tables` 列表，传 `table` 查看列和行数后用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities` 定位实体，`graph_walk` 查邻边（传 `entity`、`direction`）或按跳数遍历（传 `start`、`max_hops`）。私密偏好和事实仍用 `memory_save`。
+- 团队公共资料：文档用 `kb_add_text` 写入、`kb_add_upload` 用 base64 内容上传文件（文本、Markdown、PDF、Word、Excel）、`kb_add_file`（仅本地）写入本地文件，`kb_search` 检索，`kb_list_documents` 查看（`count` 是文档数、`chunks` 是片段总数）；表格用 `db_import_records` 导入、`db_import_upload` 上传 CSV/TSV/Excel 文件，`db_list_tables` 列表，传 `table` 查看列和行数后用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities` 定位实体，`graph_walk` 查邻边（传 `entity`、`direction`）或按跳数遍历（传 `start`、`max_hops`）。私密偏好和事实仍用 `memory_save`。
 - `kb_add_path`、`db_import_path`、`raw_file_read`（均仅本地）以及 `workspace_*`、`build_*` 等旧工具在核心模式下不再提供，调用会返回说明 `note`。已并入其他工具的旧名（`dream_status`、`evolution_run`、`kb_count`、`db_describe_table`、`graph_neighbors`、`graph_traverse`、`shortcut_*`）同样返回 `note`，按提示换用新工具。
 
 未获得原文访问权限时，只引用实际返回的内容。
@@ -45,7 +45,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 客户端可能给连接配置别名。按已配置的服务和身份识别连接，使用该连接实际暴露的工具和参数。下文使用工具短名，两边出现同名工具时也按目标域选择。
 - 每个连接的工具描述开头有域标签（例如“【个人域】”“【企业域】”），握手说明会说明本实例是哪个域，返回的最前面有 `domain` 字段。按标签归位，回答时说出每条记忆来自哪个域。
 - 两边都可能有的问题（例如“下周三有什么安排”），两个连接分别召回，再把结果按域对齐后回答；不要只查一边就下结论。
-- 云端 HTTP 入口不提供读服务器路径的工具，例如 `kb_add_file`、`kb_add_path`、`db_import_path`，它们只在本地 stdio 可用。文件内容改用正文类工具写入：`kb_add_text`、`db_import_records`。
+- 云端 HTTP 入口不提供读服务器路径的工具，例如 `kb_add_file`、`kb_add_path`、`db_import_path`，它们只在本地 stdio 可用。文件内容改用 `kb_add_upload`、`db_import_upload`（base64 内容上传）或正文类工具 `kb_add_text`、`db_import_records` 写入。
 - 目标连接未接入、缺少所需工具或权限不足时，说明具体限制。禁止把内容转发到另一域来完成操作。对话同时涉及个人和工作时，按归属分别检索和提交，仅传入各域所需的内容。归属不清、目标工作空间不明或需要跨域复制时，先向用户确认，跨域复制须获得明确授权。
 
 ## 企业权限
@@ -86,8 +86,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 用户说出可长期保留的事实、偏好或决定：有召回权限时，先在同一连接用 `memory_recall` 查旧记录，再用 `memory_save` 写入。仅具备写入权限时，可以新增，只有拿到同域同人同层的旧记录 ID 才能指定 `supersedes`。过去发生的事按实际日期填入 `occurredAt`。
 - 用户要把一段已有的聊天记录存进来：`memory_import_conversation`，每轮带说话人，一次最多 100 轮。
 - 已整理成多条独立记忆时，用 `memory_save_batch`，每批最多 200 条。批量写入不查重。更正旧记录时用 `memory_save` 和 `supersedes`。
-- 文档：`kb_add_text`。本地 stdio 还可以用 `kb_add_file`、`kb_add_path` 直接读服务器上的文件。
-- 表格：`db_import_records`。本地 stdio 还可以用 `db_import_path`。
+- 文档：`kb_add_text` 或 `kb_add_upload`（`filename` + `contentBase64`，单文件 20MB）。本地 stdio 还可以用 `kb_add_file`、`kb_add_path` 直接读服务器上的文件。
+- 表格：`db_import_records` 或 `db_import_upload`（CSV/TSV/Excel，单次最多 5000 行）。本地 stdio 还可以用 `db_import_path`。
 - 图谱：`graph_upsert_triples`。
 - 要求 `operation_id` 的工具（文档、表格、图谱，以及知识型技能 `skill_*`、构建 `build_*`、工作区版本 `workspace_*`）：先 `operation_begin`，把返回的 id 传给后续调用，用完再 `operation_close`。查询用 `mode=read`、`pin_workspace=false`；导入和修改用 `mode=write`。
 - 一轮里完成了有步骤、有坑的任务：`evolution_ingest` 或 `evolution_run`。生成结果写入记忆条目。服务已配置模型时，`evolution_ingest` 只入队，后台在空闲后自己生成；要马上生成用 `evolution_run`，之前排队的同一会话的轮次会一起处理。后台沉淀被关闭时 `evolution_ingest` 返回 `dreaming=false`，这时只有 `evolution_run` 会生成。

@@ -168,7 +168,7 @@ uv run --locked python scripts/render_mcp_config.py
 
 ### 核心引擎
 
-核心引擎是默认后端（`LINKEE_CORE=core`，不设该变量时也走核心）。升级后重启并刷新 MCP 工具清单。共支持 32 个工具，实际可见范围取决于权限和配置。新配置和 HTTP 入口默认使用精简档，只列 17 个日常工具，其余工具按名字仍可调用。
+核心引擎是默认后端（`LINKEE_CORE=core`，不设该变量时也走核心）。升级后重启并刷新 MCP 工具清单。共支持 35 个工具，实际可见范围取决于权限和配置。新配置和 HTTP 入口默认使用精简档，只列 18 个日常工具，其余工具按名字仍可调用，也可以用 `tool_search` 按关键词查出任意可用工具及完整参数。只写入的 ingestor 角色使用单独的导入精简清单。
 
 - 用 `records_ingest` 导入记录，用 `memory_import_conversation` 或 `evolution_ingest` 导入对话。把回执中的片段 id 作为 `evidence` 传给 `memory_save` 或 `memory_save_batch`。用 `memory_get` 按 id 核对，用 `memory_forget` 归档。
 - 调用 `memory_recall` 时传 `{"query":"周报格式","budget":1200}`，查阅结论、原文片段和可见出处。只想核对原文时用 `records_search`。
@@ -178,7 +178,7 @@ uv run --locked python scripts/render_mcp_config.py
 
 - 经验沉淀支持两种方式。`evolution_ingest` 按 `sessionKey` 保存对话原话：配置了模型时由服务线程在后台提炼经验；没配置时返回 `needsModel` 和提示词，由宿主模型作答后用 `evolution_continue` 提交。在 `evolution_ingest` 里传 `run=true` 可立即提炼；`evolution_status` 查看进度和后台沉淀状态（`dream` 字段）。`dream_configure` 在个人实例中配置后台模型。
 - 用 `conflict_list` 查看冲突单、`conflict_resolve` 裁决，用 `memory_forget_topic` 先预览再按主题归档，用 `memory_share` 把本人的有效记忆提交团队共享。后台整理线程随服务运行；管理员通过 `/admin/tidy`、`/admin/conflicts`、`/admin/shares`、`/admin/departures` 管理整理单、冲突、共享和离职处置。
-- 团队公共资料：文档用 `kb_add_text`、`kb_add_file` 写入，`kb_search` 检索，`kb_list_documents` 列出（`count` 是文档数、`chunks` 是片段总数）；表格用 `db_import_records` 导入，`db_list_tables` 列表（传 `table` 看列和行数），再用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities` 定位实体，`graph_walk` 查邻边（传 `entity`、`direction`）或按跳数遍历（传 `start`、`max_hops`）。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`；已并入其他工具的旧名（`kb_count`、`db_describe_table`、`dream_status`、`evolution_run`、`graph_neighbors`、`graph_traverse`、`shortcut_*`）也返回 `note`，提示换用新工具。
+- 团队公共资料：文档用 `kb_add_text`、`kb_add_upload`（base64 内容上传，支持文本、Markdown、PDF、Word、Excel）或本地的 `kb_add_file` 写入，`kb_search` 检索，`kb_list_documents` 列出（`count` 是文档数、`chunks` 是片段总数）；表格用 `db_import_records` 导入或用 `db_import_upload` 上传 CSV/TSV/Excel，`db_list_tables` 列表（传 `table` 看列和行数），再用 `db_query_sql` 查询；图谱用 `graph_upsert_triples` 写入，`graph_schema`、`graph_search_entities` 定位实体，`graph_walk` 查邻边（传 `entity`、`direction`）或按跳数遍历（传 `start`、`max_hops`）。`kb_add_path`、`workspace_*`、`build_*` 等按路径读文件的旧工具在核心模式下返回说明 `note`；已并入其他工具的旧名（`kb_count`、`db_describe_table`、`dream_status`、`evolution_run`、`graph_neighbors`、`graph_traverse`、`shortcut_*`）也返回 `note`，提示换用新工具。
 
 首次写入旧库前会备份并将 `core.db` 升至 v7。管理平台已适配核心引擎：概览、记忆、知识库、表格、图谱、整理、冲突、离职、共享和设置页面可用；旧版经验、素材、记录、事件管理接口返回 400，并提示改用对应工具。旧引擎（`LINKEE_CORE=legacy`）仅保留用于读取旧的 `memory.db`。迁移单个库用 `uv run --locked python scripts/migrate_core.py --library <库名>`，会先备份旧库，再把记忆、原话片段、文档块和图谱边映射进 `core.db` 并按 id 对账；迁完后旧库改名为 `memory.db.migrated`。详见[升级说明](docs/升级说明.md)。
 
@@ -356,7 +356,7 @@ mem.example.com {
 - **经验**：`/admin/experiences/approve` 通过一条待评测的经验。请求体里可选的 `publishSkill` 默认为 `true`，通过的同时写进团队的技能库；返回的 `skill` 是技能名，或者没写成的原因，写不成不影响通过。修订和驳回用 `/admin/experiences/update`、`/admin/experiences/reject`。
 - **沉淀素材**：`GET /admin/materials?workspace=<团队>` 列出交给后台抽取的文档和表格，带每份抽出了几条记忆。`POST /admin/materials/withdraw` 撤回一份，请求体是 `workspace` 和 `id`，可选 `hard`。撤回后它抽出的记忆默认归档，`hard` 为 `true` 时彻底删除；还在排队的素材直接作废。
 
-云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
+云端 HTTP 入口不提供读取服务器路径的工具，调用会被拒绝，并提示改用正文导入。本地 stdio 的工具列表里有、云端没有的是这 15 个：`kb_add_file`、`kb_add_path`、`kb_delete_file`、`raw_file_read`、`db_import_path`、`db_update_path`、`db_delete_path`、`build_start`、`build_export`、`graph_replace_source`、`graph_forget_source`、`graph_build_lineage`、`workspace_inspect`、`workspace_prepare`、`workspace_publish`。文件内容改用 `kb_add_upload`、`db_import_upload` 上传或正文类工具写入，例如 `kb_add_text`、`db_import_records`、`graph_upsert_triples`。
 
 用这些工具上传本机的文件时，文件在你机器上的绝对路径会留在上传记录里：台账、回执、审计，以及每一行、每一块索引的来源文件，更新和删除靠它认文件。路径不进沉淀，`kb_search` 的结果里也只有库内的相对路径或文件名。图谱查询（`graph_neighbors`、`graph_traverse`）同理：来源文件只留文件名，引擎为关系留存的证据文件不给出位置；证据文件和内部记录都还在资料目录里，更新和撤回照常。审计日志默认也不记正文，见[运维](#operations)。
 

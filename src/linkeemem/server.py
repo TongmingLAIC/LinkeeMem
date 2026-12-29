@@ -8,6 +8,8 @@ import json
 import logging
 import math
 import os
+import re
+from pathlib import Path
 from typing import Any, Sequence
 
 from linkeemem import __version__, identity, record_tools, tidy_tools
@@ -110,6 +112,7 @@ def brief_in_instructions() -> bool:
 # LINKEE_TOOL_PROFILE=compact 时只列这些工具，描述换成一行。没列出来的照样可以按名字调用，
 # 已有本地配置继续使用原清单。新模板和 HTTP 入口还会列出记录和交接工具。
 LEGACY_COMPACT_TOOLS = {
+    "tool_search": "精简档没有列出全部工具。按关键词查找当前身份可用的工具和完整参数；不确定工具名时先查这里。",
     "grants_list": "谁能读我的个人记忆？我能读谁的？查授权范围和期限。",
     "memory_brief": "新对话先看近期偏好和决定。续接上次进度传 sections=[\"session\"] 和 session_key。",
     "memory_recall": "上次怎么定的？按主题查记忆和经验。需串联多条线索时传 expand=1。按 occurredAt 看时间，遇到 conflict 展示双方并请用户确认。",
@@ -139,6 +142,7 @@ COMPACT_TOOLS = {
 
 # 核心模式的精简档：只列日常闭环的 17 个工具，其余仍可按名字调用。HTTP 入口和新配置默认走精简档。
 CORE_COMPACT_TOOLS = {
+    "tool_search": "精简档没有列出全部工具。按关键词查找当前身份可用的工具和完整参数；不确定工具名时先查这里。",
     "memory_brief": "新对话先看近期偏好、决定和会话交接。续接上次进度传 sections=[\"session\"] 和 session_key。",
     "memory_recall": "上次怎么定的？按主题查记忆、原文和出处。需串联线索时传 expand=1；遇到 conflict 展示双方并请用户确认。",
     "memory_save": "记住一条长期事实、偏好或决定。明确改口时用 supersedes 指向旧记忆，经验类可用 evidence 引用片段 id。",
@@ -156,6 +160,22 @@ CORE_COMPACT_TOOLS = {
     "term_lookup": "看不懂缩写或别名？查标准词和释义，传 list=true 浏览当前项目术语。",
     "evolution_ingest": "完成多步任务后提交对话，积累可复用经验。返回 needsModel 时按 prompt 作答。",
     "evolution_continue": "上一步返回 needsModel 时，用原 sessionKey 交回按 prompt 生成的 JSON。",
+}
+
+
+# 只写入的角色（ingestor）精简档：列出全部导入工具，便于批量采集。
+INGESTOR_COMPACT_TOOLS = {
+    "tool_search": "精简档没有列出全部工具。按关键词查找当前身份可用的工具和完整参数；不确定工具名时先查这里。",
+    "records_ingest": "导入最多 500 条带时间的系统记录、对话或轨迹，返回可用于 evidence 的片段 id。",
+    "memory_save": "保存一条长期事实、偏好或决定。",
+    "memory_save_batch": "一次写入多条独立记忆，最多 200 条。",
+    "memory_import_conversation": "导入最多 100 轮历史对话，保留说话人和时间，返回原文片段 id。",
+    "evolution_ingest": "完成多步任务后提交对话，积累可复用经验。",
+    "kb_add_text": "写入文档正文，服务端切块并可立即检索。",
+    "kb_add_upload": "上传文档文件（文本、Markdown、PDF、Word、Excel）到文档库。",
+    "db_import_records": "导入表格记录到数据表。",
+    "db_import_upload": "上传 CSV、TSV 或 Excel 文件到数据表。",
+    "graph_upsert_triples": "写入图谱三元组（subject、relation、object）。",
 }
 
 
@@ -357,6 +377,48 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "device": _DEVICE_PARAM,
             },
             "required": ["messages"],
+        },
+    },
+    "tool_search": {
+        "name": "tool_search",
+        "description": "按关键词查找当前身份可用的工具和完整参数。精简档没有列出的工具也能用名字直接调用；不确定工具名时先查这里。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "query": {"type": "string", "description": "任务或工具名关键词；留空列出全部可用工具。"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            },
+        },
+    },
+    "kb_add_upload": {
+        "name": "kb_add_upload",
+        "description": "上传一份文档文件（文本、Markdown、PDF、Word、Excel）到文档库，服务端解析、切块并可立即检索。云端入口用这个工具替代 kb_add_file。同名文档再上传会替换旧版本。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "filename": {"type": "string", "description": "文件名（含后缀），用来判断类型和作为来源名。"},
+                "contentBase64": {"type": "string", "description": "文件内容的 base64 编码，单文件最大 20MB。"},
+                "source": {"type": "string", "description": "可选。来源名，默认用文件名。"},
+                "visibility": {"type": "string", "enum": ["team", "project", "private"], "description": "默认 team（团队共享）。"},
+                "project": {"type": "string"},
+            },
+            "required": ["filename", "contentBase64"],
+        },
+    },
+    "db_import_upload": {
+        "name": "db_import_upload",
+        "description": "上传 CSV、TSV 或 Excel（.xlsx）文件到数据表，服务端解析表头和行后导入，每行同时成为可检索片段。云端入口用这个工具替代 db_import_path。",
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "filename": {"type": "string", "description": "文件名（含后缀）：.csv、.tsv、.xlsx 或 .xlsm。"},
+                "contentBase64": {"type": "string", "description": "文件内容的 base64 编码，单文件最大 20MB。"},
+                "table": {"type": "string", "description": "可选。目标表名，默认用文件名；多工作表时依次加序号。"},
+                "if_exists": {"type": "string", "enum": ["append", "replace", "fail"], "description": "表已存在时追加、替换或报错，默认 append。"},
+                "visibility": {"type": "string", "enum": ["team", "project", "private"], "description": "默认 team（团队共享）。"},
+                "project": {"type": "string"},
+            },
+            "required": ["filename", "contentBase64"],
         },
     },
     "memory_get": {
@@ -973,7 +1035,8 @@ class Server:
             result = {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
-    def tool_definitions(self) -> list[dict[str, Any]]:
+    def _all_tools(self) -> list[dict[str, Any]]:
+        """当前身份、入口和模式下可用的全部工具，不受展示档位影响。"""
         extras = []
         for tool in self.plane.tool_definitions():
             public = self._public_tool(tool)
@@ -1002,11 +1065,22 @@ class Server:
             tools = authorized
         if current_remote.get():
             tools = [tool for tool in tools if str(tool.get("name") or "") not in REMOTE_PATH_TOOLS]
+        return tools
+
+    def _compact_descriptions(self, default_profile: str) -> dict[str, str]:
+        """精简档按角色给出最小闭环：成员、只写入的采集角色各有自己的清单。"""
+        auth = current_auth.get()
+        if auth is not None and auth.role == "ingestor":
+            return INGESTOR_COMPACT_TOOLS
+        if isinstance(self.plane, CorePlane):
+            return CORE_COMPACT_TOOLS
+        return COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
+
+    def tool_definitions(self) -> list[dict[str, Any]]:
+        tools = self._all_tools()
+        default_profile = getattr(self, "default_tool_profile", "full")
         if tool_profile(default_profile) == "compact":
-            if isinstance(self.plane, CorePlane):
-                descriptions = CORE_COMPACT_TOOLS
-            else:
-                descriptions = COMPACT_TOOLS if default_profile == "compact" else LEGACY_COMPACT_TOOLS
+            descriptions = self._compact_descriptions(default_profile)
             tools = [
                 {**tool, "description": descriptions[tool["name"]]}
                 for tool in tools if tool.get("name") in descriptions
@@ -1130,7 +1204,11 @@ class Server:
                 project = ""
             resets.append((current_project, current_project.set(project)))
             if current_remote.get() and name in REMOTE_PATH_TOOLS:
-                raise PermissionError("云端模式不能读取服务器上的本地路径，请改用正文导入")
+                replacement = {"kb_add_file": "kb_add_upload", "kb_add_path": "kb_add_upload",
+                               "db_import_path": "db_import_upload", "db_update_path": "db_import_upload",
+                               "db_delete_path": "db_import_upload"}.get(name)
+                hint = f"，请改用 {replacement} 上传内容" if replacement else "，请改用 kb_add_upload、db_import_upload 或正文导入工具"
+                raise PermissionError("云端模式不能读取服务器上的本地路径" + hint)
             if device is not None and isinstance(self.plane, EnginePlane):
                 owner_for_device = (
                     ("team" if auth.role == "team_bot" and device.layer == "team" else auth.person)
@@ -1300,6 +1378,96 @@ class Server:
             public["description"] = text
         return public
 
+    def _tool_search(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """按关键词查找当前身份可用的工具，返回完整参数，方便精简档按需发现其余工具。"""
+        query = str(arguments.get("query") or "").strip().lower()
+        limit = arguments.get("limit")
+        if type(limit) is not int or not 1 <= limit <= 50:
+            limit = 20
+        tools = self._all_tools()
+        if query:
+            words = [word for word in re.split(r"[\s,，、]+", query) if word]
+
+            def score(tool: dict[str, Any]) -> int:
+                name = str(tool.get("name") or "").lower()
+                text = name + " " + str(tool.get("description") or "").lower()
+                total = 0
+                for word in words:
+                    if word in name:
+                        total += 5
+                    elif word in text:
+                        total += 1
+                    # 中文查询通常连写：整词没命中时按相邻两字再匹配一次。
+                    if not re.fullmatch(r"[a-z0-9_]+", word) and len(word) > 2 and word not in text:
+                        pairs = [word[i:i + 2] for i in range(len(word) - 1)]
+                        total += sum(1 for pair in pairs if pair in text)
+                return total
+
+            ranked = [(score(tool), index, tool) for index, tool in enumerate(tools)]
+            matched = [(value, index, tool) for value, index, tool in ranked if value > 0]
+            matched.sort(key=lambda item: (-item[0], item[1]))
+            tools = [tool for _, _, tool in matched]
+        else:
+            tools = sorted(tools, key=lambda tool: str(tool.get("name") or ""))
+        selected = tools[:limit]
+        items = [{"name": tool.get("name"), "description": tool.get("description"),
+                  "inputSchema": tool.get("inputSchema")} for tool in selected]
+        answer: dict[str, Any] = {"query": query, "count": len(items), "total": len(tools), "tools": items}
+        if len(tools) > len(items):
+            answer["note"] = f"共匹配 {len(tools)} 个工具，只列出前 {len(items)} 个，可用更具体的关键词或调大 limit"
+        if not items and query:
+            answer["note"] = "没有匹配的工具，可留空 query 查看全部可用工具"
+        return answer
+
+    def _legacy_upload(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """旧引擎没有正文上传接口：解码后落到临时文件，再走原有的导入工具。"""
+        import tempfile
+
+        from .uploads import decode_upload
+
+        filename = Path(str(arguments.get("filename") or "")).name.strip()
+        if not filename:
+            raise ValueError("请提供文件名")
+        raw = decode_upload(arguments)
+        with tempfile.TemporaryDirectory(prefix="linkee-upload-") as folder:
+            path = Path(folder) / filename
+            path.write_bytes(raw)
+            if name == "kb_add_upload":
+                forwarded = {key: value for key, value in arguments.items()
+                             if key not in {"filename", "contentBase64", "content"}}
+                forwarded["path"] = str(path)
+                if forwarded.get("source"):
+                    forwarded.pop("source", None)
+                return self._forward("kb_add_file", forwarded)
+            from .core import docs
+
+            try:
+                parsed = docs.parse_table_upload(filename, raw)
+            except ValueError:
+                raise
+            if_exists = arguments.get("if_exists") if arguments.get("if_exists") in ("append", "replace", "fail") else "append"
+            explicit = str(arguments.get("table") or "").strip()
+            tables = []
+            for index, (table, records) in enumerate(parsed):
+                target = explicit if explicit and len(parsed) == 1 else table
+                if explicit and len(parsed) > 1 and index > 0:
+                    target = docs._safe_table(f"{explicit}_{index + 1}")
+                imported = 0
+                columns: list[str] = []
+                first = True
+                for start in range(0, min(len(records), 5000), 500):
+                    result = self._forward("db_import_records", {
+                        **{k: v for k, v in arguments.items() if k in {"visibility", "project"}},
+                        "table": target, "records": records[start:start + 500],
+                        "if_exists": if_exists if first else "append",
+                    })
+                    first = False
+                    imported += int(result.get("imported") or 0)
+                    columns = list(result.get("columns") or columns)
+                tables.append({"table": target, "imported": imported, "columns": columns})
+            return {"filename": filename, "imported": sum(t["imported"] for t in tables), "tables": tables,
+                    "truncated": any(len(r) > 5000 for _, r in parsed)}
+
     @timed("tool.forward")
     def _forward(self, internal: str, arguments: dict[str, Any]) -> dict[str, Any]:
         forwarded = dict(arguments)
@@ -1455,6 +1623,12 @@ class Server:
 
     @timed("tool.dispatch")
     def _local(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "tool_search":
+            return self._tool_search(arguments)
+        if name in {"kb_add_upload", "db_import_upload"}:
+            if self.core_mode:
+                return self._forward(name, arguments)
+            return self._legacy_upload(name, arguments)
         if self.core_mode and name in {"memory_recall", "records_search"}:
             return self._core_search(name, arguments)
         if self.core_mode and name == "event_read":
