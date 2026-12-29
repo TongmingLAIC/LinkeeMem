@@ -74,8 +74,18 @@ def where(filters: dict, *, segment: bool = False) -> tuple[str, list]:
             clauses.append(_in("s.kind", [sources] if isinstance(sources, str) else sources, bind))
         time_col = "coalesce(nullif(s.occurred_at,''),s.created_at)"
     else:
-        clauses.extend(["m.status='active' AND m.archived_at=''",
-                        "(m.valid_to='' OR julianday(m.valid_to)>julianday('now'))"])
+        as_of = filters.get("as_of")
+        if isinstance(as_of, str) and as_of:
+            # 按过去某个时刻看：当时有效的版本（含后来被取代的）都算，之后才生效的不算。
+            clauses.extend([
+                "m.status IN ('active','superseded') AND m.archived_at=''",
+                "julianday(coalesce(nullif(m.valid_from,''),m.recorded_at))<=julianday(?)",
+                "(m.valid_to='' OR julianday(m.valid_to)>julianday(?))",
+            ])
+            bind.extend([as_of, as_of])
+        else:
+            clauses.extend(["m.status='active' AND m.archived_at=''",
+                            "(m.valid_to='' OR julianday(m.valid_to)>julianday('now'))"])
         scope = _in("m.scope", [s for s in scopes if s != "session"], bind)
         if "session" in scopes and session:
             scope = f"({scope} OR (m.scope='session' AND m.session_id=?))"
@@ -152,6 +162,14 @@ def memory_hit(row: sqlite3.Row) -> dict:
         hit["lastRecalledAt"] = row["last_recalled_at"] or ""
     if isinstance(meta.get("validFrom"), str) and isinstance(meta.get("validTo"), str):
         hit.update(validFrom=meta["validFrom"], validTo=meta["validTo"])
+    # 取代链：这条接替了谁、又被谁接替。只有核心库 v7 之后的列才有。
+    keys = row.keys()
+    if "supersedes" in keys and row["supersedes"]:
+        hit["supersedes"] = row["supersedes"]
+    if "superseded_by" in keys and row["superseded_by"]:
+        hit["supersededBy"] = row["superseded_by"]
+    if "superseded_at" in keys and row["superseded_at"]:
+        hit["supersededAt"] = row["superseded_at"]
     # 经验待评测或已通过时，沉淀流程靠名称和状态找到它；其他记忆不带这些字段。
     if hit["kind"] in ("experience", "skill"):
         for key, label in (("name", "name"), ("status", "reviewStatus"), ("taskKey", "taskKey")):

@@ -476,6 +476,10 @@ TOOLS: dict[str, dict[str, Any]] = {
                     ),
                 },
                 "scope_filter": {"type": "array", "items": {"type": "string"}},
+                "asOf": {
+                    "type": "string",
+                    "description": "可选。按过去某个时刻查询，ISO 8601（如 2026-09-01）。只返回那一刻有效的版本，包括后来被取代的；默认查当前有效版本。",
+                },
             },
             "required": ["query"],
         },
@@ -1608,7 +1612,8 @@ class Server:
                        "project": current_project.get(), "device_id": str(args.get("device") or "").strip(),
                        "device_type": str(args.get("deviceType") or "").strip(), "origins": origins,
                        "include": include, "scope_filter": args.get("scope_filter"), "between": args.get("between"),
-                       "source_type": args.get("source_type"), "session_key": str(args.get("session_key") or "")}
+                       "source_type": args.get("source_type"), "session_key": str(args.get("session_key") or ""),
+                       "as_of": str(args.get("asOf") or "")}
             quota = library_setting(profile, QUOTA, 0.5)
             filters["team_cap"] = max(1, int(limit * quota))
             page = self.plane.search(profile, query, filters, top_k=limit, budget=budget, expand=expand, rerank=rerank)
@@ -1888,6 +1893,7 @@ class Server:
             page = self.memory.recall_query(
                 query=query,
                 between=arguments.get("between"),
+                as_of=str(arguments.get("asOf") or ""),
                 top_k=top_k,
                 scope_filter=scope_filter if isinstance(scope_filter, list) else None,
                 layer=layer,

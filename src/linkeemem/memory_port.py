@@ -363,7 +363,8 @@ class CorePlane:
             "created_at": memory.recorded_at, "occurred_at": memory.occurred_at,
             "status": "archived" if memory.status == "superseded" else memory.status,
             "subject": memory.subject, "conflictGroup": memory.conflict_group,
-            "supersededBy": memory.superseded_by,
+            "supersedes": memory.supersedes, "supersededBy": memory.superseded_by,
+            "supersededAt": memory.superseded_at,
             "metadata": {**memory.metadata, "person": memory.person, "layer": memory.layer,
                          "project": memory.project, "origin": memory.origin, "supersedes": memory.supersedes},
         }
@@ -1568,6 +1569,7 @@ class SharedMemory:
         include_pending: bool = False,
         team_person: str = "",
         team_groups: list[str] | None = None,
+        as_of: str = "",
     ) -> RecallPage:
         limit = max(1, min(int(top_k), MAX_TOP_K))
         wanted_device = device.strip()
@@ -1576,7 +1578,8 @@ class SharedMemory:
             filters = dict(scope_filter=scope_filter, kinds=kinds, layer=layer, person=person.strip(),
                            device_id=wanted_device, device_type=wanted_type, origins=origins, projects=projects,
                            member_persons=member_persons, member_scopes=member_scopes, include_team=include_team,
-                           team_cap=team_cap, between=between, include=["memory"])
+                           team_cap=team_cap, between=between, include=["memory"],
+                           **({"as_of": as_of} if as_of else {}))
             page = self.plane.search(self.profile, query, filters, top_k=limit, expand=expand)
             return RecallPage(page["results"], page["hasMore"])
 

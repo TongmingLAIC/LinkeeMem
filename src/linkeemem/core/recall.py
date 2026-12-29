@@ -320,7 +320,9 @@ def _rerank(hits: list[dict], filters: dict, intent: str, now: str) -> list[dict
     """同主体的值型记忆和同一证据的结论在原有名次之间重排，其他命中保留相关性次序。"""
     def priority(hit: dict) -> tuple:
         current = (hit["validFrom"] <= now and (not hit["validTo"] or hit["validTo"] > now))
-        return (not current, hit["conflict"], _TIERS.get(hit["sourceTier"], 4),
+        # 同一主题跨层冲突时，本人的说法优先于团队默认；团队机器人只有团队层，不受影响。
+        return (not current, hit["layer"] != "member" and not filters.get("layer"), hit["conflict"],
+                _TIERS.get(hit["sourceTier"], 4),
                 -hit["confidence"], bool(filters.get("layer") and filters["layer"] != hit["layer"]),
                 bool(filters.get("project") and filters["project"] != hit["project"]),
                 not hit["_quotes"], intent == "procedure" and hit["kind"] not in {"skill", "experience", "workflow"})
