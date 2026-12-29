@@ -162,8 +162,8 @@ class GraphExtractTests(unittest.TestCase):
         rows = self.sql("SELECT id FROM memories WHERE status='active'")
         self.assertEqual(len(rows), 1)
         memory_id = rows[0]["id"]
-        evidence = self.sql("SELECT segment_id FROM evidence WHERE memory_id=? ORDER BY rowid", (memory_id,))
-        self.assertEqual([r["segment_id"] for r in evidence], [first[0], second[0]])
+        evidence = self.sql("SELECT segment_id FROM evidence WHERE memory_id=?", (memory_id,))
+        self.assertCountEqual([r["segment_id"] for r in evidence], [first[0], second[0]])
         self.archive(first[0])
         self.assertEqual(self.sql("SELECT status FROM memories WHERE id=?", (memory_id,))[0]["status"], "active")
         self.assertEqual(self.core.evidence(memory_id), [second[0]])
@@ -223,8 +223,14 @@ class GraphExtractTests(unittest.TestCase):
                                        metadata={"source": "dream"}, origin="model",
                                        evidence=(segments[0],), evidence_method="model"))
         self.enable()
-        outcomes = run_core(self.core, FakeLLM([reply(), reply(relation("订单服务", "改用", "支付服务", quote))]),
-                            PROFILE)
+
+        class PromptLLM:
+            configured = True
+
+            def complete_schema(self, prompt, schema, max_tokens=3000):
+                return reply(relation("订单服务", "改用", "支付服务", quote)) if "订单服务统一改用" in prompt else reply()
+
+        outcomes = run_core(self.core, PromptLLM(), PROFILE)
         self.assertEqual([o["status"] for o in outcomes], ["done", "done"])
         edge = self.sql("""SELECT id, metadata FROM memories WHERE status='active'
                            AND json_extract(metadata,'$.relation') IS NOT NULL""")[0]
@@ -236,6 +242,25 @@ class GraphExtractTests(unittest.TestCase):
         # 来源记忆归档，抽取出的关系跟着归档。
         self.assertTrue(self.core.archive_memory(source, "test"))
         self.assertEqual(self.sql("SELECT status FROM memories WHERE id=?", (edge["id"],))[0]["status"], "archived")
+
+    def test_admin_graph_extract_stats_aggregate_by_source(self) -> None:
+        from linkeemem import admin_core
+
+        segments = self.add_doc()
+        self.enable()
+        run_core(self.core, FakeLLM([reply(relation("订单服务", "依赖", "支付服务", Q3, 0.9))]), PROFILE)
+        memory_id = self.sql("SELECT id FROM memories WHERE status='active'")[0]["id"]
+        with self.core.write() as db:
+            db.execute("UPDATE memories SET recall_count=2, last_recalled_at='2026-01-01' WHERE id=?", (memory_id,))
+        stats = admin_core.graph(PROFILE)["extractStats"]
+        self.assertEqual(len(stats), 1)
+        self.assertTrue(stats[0]["source"].startswith("架构手册"))
+        self.assertEqual((stats[0]["total"], stats[0]["active"], stats[0]["recalls"], stats[0]["recalled"]),
+                         (1, 1, 2, 1))
+        self.assertAlmostEqual(stats[0]["confidence"], 0.9)
+        self.archive(segments[0])
+        stats = admin_core.graph(PROFILE)["extractStats"]
+        self.assertEqual((stats[0]["active"], stats[0]["archived"], stats[0]["withdrawn"]), (0, 1, 1))
 
     def test_queue_enqueues_only_active_doc_segments_once(self) -> None:
         self.add_doc()

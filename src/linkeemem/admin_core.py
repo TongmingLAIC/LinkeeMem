@@ -416,6 +416,46 @@ def db(workspace: str) -> dict[str, Any]:
     return result
 
 
+def _extract_stats(db: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    """按来源聚合抽取出的关系：生效、归档原因、被召回次数和平均置信度，用来调抽取阈值。"""
+    rows = db.execute(
+        """SELECT status, archived_by, recall_count, confidence, metadata FROM memories
+           WHERE json_extract(metadata,'$.extracted')=1""").fetchall()
+    stats: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            meta = json.loads(row["metadata"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        source = str(meta.get("graphSource") or "未注明来源") if isinstance(meta, dict) else "未注明来源"
+        item = stats.setdefault(source, {"source": source, "total": 0, "active": 0, "archived": 0,
+                                         "withdrawn": 0, "manual": 0, "recalls": 0, "recalled": 0,
+                                         "confidence": 0.0})
+        item["total"] += 1
+        if row["status"] == "active":
+            item["active"] += 1
+        else:
+            item["archived"] += 1
+            if row["archived_by"] == "source_withdrawn":
+                item["withdrawn"] += 1
+            else:
+                item["manual"] += 1
+        recalls = int(row["recall_count"] or 0)
+        item["recalls"] += recalls
+        if recalls > 0:
+            item["recalled"] += 1
+        confidence = meta.get("graphConfidence") if isinstance(meta, dict) else None
+        if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+            confidence = row["confidence"]
+        item["confidence"] += float(confidence or 0)
+    result = []
+    for item in stats.values():
+        item["confidence"] = round(item["confidence"] / item["total"], 3) if item["total"] else 0.0
+        result.append(item)
+    result.sort(key=lambda entry: (-entry["total"], entry["source"]))
+    return result[:limit]
+
+
 def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False) -> dict[str, Any]:
     """核心里的关系记忆（fact + metadata.relation）当作三元组画图。"""
     from linkeemem.admin_views import MAX_ENTITIES, MAX_NEIGHBORS, _node, whole_graph
@@ -423,11 +463,13 @@ def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
     db = _read(workspace)
+    extract_stats: list[dict[str, Any]] = []
     if db is not None:
         try:
             rows = db.execute(
                 """SELECT id, subject, text, confidence, metadata FROM memories
                    WHERE status='active' AND json_extract(metadata,'$.relation') IS NOT NULL""").fetchall()
+            extract_stats = _extract_stats(db)
         finally:
             db.close()
         for row in rows:
@@ -452,7 +494,7 @@ def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False
         "workspace": workspace, "nodes": len(node_list), "edges": len(edge_list),
         "nodeTypes": dict(Counter(str(n.get("type") or "entity") for n in node_list).most_common()),
         "relations": dict(Counter(str(e.get("rel") or "related") for e in edge_list).most_common()),
-        "entities": [], "around": None, "missing": "",
+        "entities": [], "around": None, "missing": "", "extractStats": extract_stats,
     }
     by_id = {str(n["id"]): n for n in node_list}
     if needle:

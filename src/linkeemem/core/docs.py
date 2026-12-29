@@ -657,6 +657,7 @@ def upsert_triples(core, triples: Any, *, person: str, layer: str = "team", proj
         extracted = triple.get("extracted") is True
         if extracted:
             metadata["extracted"] = True
+            metadata["graphConfidence"] = confidence
             if isinstance(triple.get("graph_source"), str) and triple["graph_source"].strip():
                 metadata["graphSource"] = triple["graph_source"].strip()
             if isinstance(triple.get("quote_locator"), str) and triple["quote_locator"]:
