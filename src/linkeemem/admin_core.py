@@ -438,8 +438,15 @@ def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False
             nodes.setdefault(subject, {"id": subject, "label": subject,
                                        "type": str(meta.get("subject_type") or "entity")})
             nodes.setdefault(obj, {"id": obj, "label": obj, "type": str(meta.get("object_type") or "entity")})
-            edges.append({"src": subject, "dst": obj, "rel": str(meta.get("relation") or "related"),
-                          "w": float(row["confidence"] or 1.0), "memoryId": row["id"]})
+            edge = {"src": subject, "dst": obj, "rel": str(meta.get("relation") or "related"),
+                    "w": float(row["confidence"] or 1.0), "memoryId": row["id"]}
+            if meta.get("extracted"):
+                edge["extracted"] = True
+            if meta.get("graphSource"):
+                edge["graphSource"] = str(meta["graphSource"])
+            if meta.get("quoteLocator"):
+                edge["quoteLocator"] = str(meta["quoteLocator"])
+            edges.append(edge)
     node_list, edge_list = list(nodes.values()), edges
     result: dict[str, Any] = {
         "workspace": workspace, "nodes": len(node_list), "edges": len(edge_list),
@@ -463,7 +470,9 @@ def graph(workspace: str, needle: str = "", entity: str = "", full: bool = False
                     continue
                 other = target if source == entity else source
                 linked.append({"source": source, "target": target, "relation": edge["rel"], "weight": edge["w"],
-                               "direction": "out" if source == entity else "in", **({"memoryId": edge["memoryId"]} if edge.get("memoryId") else {})})
+                               "direction": "out" if source == entity else "in",
+                               **{key: edge[key] for key in ("memoryId", "extracted", "graphSource", "quoteLocator")
+                                  if key in edge}})
                 if other not in others:
                     others[other] = _node(by_id.get(other) or {"id": other, "label": other})
                 if len(linked) >= MAX_NEIGHBORS:

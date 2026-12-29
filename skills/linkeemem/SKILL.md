@@ -88,7 +88,7 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 - 已整理成多条独立记忆时，用 `memory_save_batch`，每批最多 200 条。批量写入不查重。更正旧记录时用 `memory_save` 和 `supersedes`。
 - 文档：`kb_add_text` 或 `kb_add_upload`（`filename` + `contentBase64`，单文件 20MB）。本地 stdio 还可以用 `kb_add_file`、`kb_add_path` 直接读服务器上的文件。
 - 表格：`db_import_records` 或 `db_import_upload`（CSV/TSV/Excel，单次最多 5000 行）。本地 stdio 还可以用 `db_import_path`。
-- 图谱：`graph_upsert_triples`。
+- 图谱：`graph_upsert_triples`。对话里出现明确的主谓宾关系（谁负责什么、什么依赖什么、哪个方案替换了哪个）时优先用它写三元组，subject、relation、object 都用简短词（relation 是动词或动词短语，不要整句），不要把整句话当关系写进去；没有明确关系就不写。
 - 要求 `operation_id` 的工具（文档、表格、图谱，以及知识型技能 `skill_*`、构建 `build_*`、工作区版本 `workspace_*`）：先 `operation_begin`，把返回的 id 传给后续调用，用完再 `operation_close`。查询用 `mode=read`、`pin_workspace=false`；导入和修改用 `mode=write`。
 - 一轮里完成了有步骤、有坑的任务：`evolution_ingest` 或 `evolution_run`。生成结果写入记忆条目。服务已配置模型时，`evolution_ingest` 只入队，后台在空闲后自己生成；要马上生成用 `evolution_run`，之前排队的同一会话的轮次会一起处理。后台沉淀被关闭时 `evolution_ingest` 返回 `dreaming=false`，这时只有 `evolution_run` 会生成。
 - 调整后台沉淀时机：`dream_configure`，只在未启用团队令牌的连接里可用。查看当前时机：`dream_status`。
