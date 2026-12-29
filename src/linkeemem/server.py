@@ -285,6 +285,10 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "可选。被本条推翻的旧记忆 id（来自 memory_recall）。只能替换同一个 person、同一 layer 的有效记录；旧记录转为已替换，不再被召回，但可用 memory_get 查到。",
                 },
+                "slotKey": {
+                    "type": "string",
+                    "description": "可选。画像槽位名，如 communication_style、language、timezone。同一个槽位只保留一条有效值：再次写入同人同层同项目的同一槽位会自动接替旧值，不需要再传 supersedes。个人层槽位只属于本人，团队层槽位是全队共用的默认值。用 memory_slots 读取解析后的结果。",
+                },
                 "occurredAt": {
                     "type": "string",
                     "description": "可选。这件事发生的时间，ISO 8601，例如 2026-11-03 或 2026-11-03T14:00:00+08:00。不带时区按 UTC。不传等于写入时间。用户说的是过去的事（上周、去年五月）时填写。",
@@ -513,6 +517,21 @@ TOOLS: dict[str, dict[str, Any]] = {
                         "import 是导入的对话原文和用户原话。默认 agent 和 import。结果里每条记忆都带 origin。"
                     ),
                 },
+            },
+        },
+    },
+    "memory_slots": {
+        "name": "memory_slots",
+        "description": (
+            "读取这个人的画像槽位：memory_save 传 slotKey 写入的稳定属性（如 communication_style、默认语言、所在时区）。"
+            "同一个槽位名按 本人 > 团队 > 全局 解析，只返回生效的那一条，并带 also 说明被覆盖了几条。"
+            "开始对话或需要了解用户是谁时调用一次；person 可选，默认是当前用户。"
+        ),
+        "inputSchema": {
+            **_OBJECT,
+            "properties": {
+                "person": {"type": "string", "description": "可选。看谁的槽位，默认当前用户。"},
+                "project": {"type": "string", "description": "可选。项目名，默认当前项目。"},
             },
         },
     },
@@ -1700,6 +1719,7 @@ class Server:
                 occurred_at=arguments.get("occurredAt") or "",
                 valid_from=arguments.get("validFrom") or "",
                 valid_to=arguments.get("validTo") or "",
+                slot_key=str(arguments.get("slotKey") or ""),
             )
             if note and isinstance(result, dict):
                 existing = str(result.get("note") or "").strip()
@@ -1934,6 +1954,18 @@ class Server:
             if active_dev is not None:
                 answer["currentDevice"] = active_dev.to_public()
             return answer
+        if name == "memory_slots":
+            project = arguments.get("project")
+            result = self.memory.slots(
+                person=str(arguments.get("person") or ""),
+                project=project if isinstance(project, str) else None,
+            )
+            auth = current_auth.get()
+            store = current_access.get()
+            if auth is not None:
+                result["slots"] = [s for s in result.get("slots", []) if can_see(s, auth, store)]
+                result["count"] = len(result["slots"])
+            return result
         if name == "memory_flag":
             item_id = str(arguments.get("id") or "").strip()
             if not item_id:

@@ -11,7 +11,8 @@ description: 使用 LinkeeMem 个人版（linkeemem MCP）和企业版（linkeem
 
 本服务默认使用核心引擎，按当前身份的工具清单执行本节。共 35 个工具（按权限过滤后可能更少）。新生成的配置和 HTTP 入口默认使用精简档，只列日常闭环的 18 个工具（`tool_search`、`memory_brief`、`memory_recall`、`memory_save`、`memory_save_batch`、`memory_get`、`memory_forget`、`memory_forget_topic`、`conflict_list`、`conflict_resolve`、`memory_share`、`records_ingest`、`records_search`、`event_read`、`session_checkpoint`、`term_lookup`、`evolution_ingest`、`evolution_continue`），其余工具按名字仍可调用；精简档没列出的工具用 `tool_search` 按关键词查出名称和完整参数（传 `query`，可空列出全部）。只写入的角色（ingestor）精简档是单独的导入清单。按路径读服务器文件的旧工具（`kb_add_path`、`db_import_path`、`raw_file_read`，均仅本地）以及 `operation_*`、`workspace_*`、`build_*`、`skill_*`、`shortcut_*` 不在核心引擎提供，调用会返回说明 `note`；下文的通用流程选工具以本节为准。
 
-- 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。
+- 开场调用 `memory_brief`。除 `results` 外，默认返回团队、本人和会话三区。接续任务时传原 `session_key`，只需交接区可传 `sections=["session"]`。想了解用户稳定的属性（沟通风格、默认语言、时区等）用 `memory_slots`，按本人 > 团队 > 全局解析。
+- 用户表达稳定的个人属性时，用 `memory_save` 并传 `slotKey`（如 `communication_style`、`language`、`timezone`）。同一槽位再次写入会自动接替旧值；个人属性写入本人 `member` 层，全队默认写入 `team` 层。
 - 查询约定用 `memory_recall`，传 `query`。默认 `include=["memory","segments","evidence"]`，`records` 也可指原文片段。`budget` 默认 4000 字，可设为 1 至 50000。默认 `rerank=true`、`expand=0`。要串联多条线索时设 `expand=1`，在当前可见范围内补查一次。看到 `conflict` 时列出不同说法，请用户确认。
 - 只核对原文用 `records_search`。可用 `source_type` 限定来源，用 `between` 指定起止 ISO 时间或毫秒时间戳。
 - 按单号查经过用 `event_read`，传 `key`、`id` 或 `between` 三选一。`records_search` 与 `memory_recall` 可在 `include` 里加 `events`，一起取回相关事件。成员超过一页时把 `cursor` 传给下一次 `event_read`。需要事件卡时传 `card=true`；事件带 `needsModel` 时，用当前模型按 `prompt` 只输出 JSON 作为事件卡建议。
