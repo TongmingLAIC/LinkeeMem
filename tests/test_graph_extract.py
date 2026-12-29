@@ -270,6 +270,19 @@ class GraphExtractTests(unittest.TestCase):
         self.archive(self.sql("SELECT id FROM segments LIMIT 1")[0]["id"])
         self.assertEqual(queue(PROFILE), 0)
 
+    def test_queue_keeps_enqueuing_older_candidates_across_rounds(self) -> None:
+        for i in range(3):
+            self.add_doc(f"第 {i} 份文档：订单服务依赖预授权接口。", name=f"手册{i}")
+        self.enable()
+        self.assertEqual(queue(PROFILE, limit=2), 2)
+        self.assertEqual(queue(PROFILE, limit=2), 1)
+        self.assertEqual(queue(PROFILE, limit=2), 0)
+        from linkeemem.admin_data import evolution_database
+
+        with closing(sqlite3.connect(evolution_database())) as db:
+            refs = [r[0] for r in db.execute("SELECT ref FROM dream_tasks")]
+        self.assertEqual(len(refs), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

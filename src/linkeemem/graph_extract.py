@@ -47,6 +47,19 @@ def enabled(profile: str) -> bool:
     return bool(library_setting(profile, "graph.extract", False))
 
 
+def _unseen(rows, prefix: str, existing: set[str], limit: int) -> list[str]:
+    """从候选行里取前 limit 个还没有任务的编号，避免旧的候选被新任务永久挡住。"""
+    out: list[str] = []
+    for (row_id,) in rows:
+        ref = f"{prefix}{row_id}"
+        if ref in existing:
+            continue
+        out.append(ref)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def queue(profile: str, segment_ids: list[str] | None = None, limit: int = 200) -> int:
     """把还没有抽取任务的资料片段和对话沉淀出的决策/经验记忆入队。默认从最新的开始。"""
     if not enabled(profile):
@@ -54,13 +67,25 @@ def queue(profile: str, segment_ids: list[str] | None = None, limit: int = 200) 
     path = _core_path(profile)
     if path is None or not path.is_file():
         return 0
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(_tasks()) as conn, closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='segments'").fetchone():
             return 0
+        prefix = f"{profile}:"
         if segment_ids is None:
-            rows = db.execute(
-                "SELECT id FROM segments WHERE kind='doc' AND status='active' ORDER BY rowid DESC LIMIT ?",
-                (limit,)).fetchall()
+            # 先排除已有任务的编号再取前 limit 个：只按 LIMIT 取最新的话，
+            # 处理完这批后每轮查到的还是同一批，更早的片段永远入不了队。
+            existing = {r[0] for r in conn.execute(
+                "SELECT ref FROM dream_tasks WHERE kind='graph_extract' AND substr(ref,1,?)=?",
+                (len(prefix), prefix)).fetchall()}
+            refs = _unseen(
+                db.execute("SELECT id FROM segments WHERE kind='doc' AND status='active' ORDER BY rowid DESC"),
+                prefix, existing, limit)
+            # 对话沉淀出的决策、规则和流程记忆也能长出关系；关系本身是 fact，不再回抽。
+            refs.extend(_unseen(
+                db.execute("""SELECT id FROM memories WHERE status='active'
+                              AND public_kind IN ('decision','rule','procedure') ORDER BY rowid DESC"""),
+                prefix + "mem:", existing, limit))
         else:
             ids = [i for i in dict.fromkeys(segment_ids) if isinstance(i, str) and i.strip()]
             if not ids:
@@ -68,22 +93,16 @@ def queue(profile: str, segment_ids: list[str] | None = None, limit: int = 200) 
             rows = db.execute(
                 "SELECT id FROM segments WHERE kind='doc' AND status='active' AND id IN ("
                 + ",".join("?" * len(ids)) + ")", ids).fetchall()
-        refs = [f"{profile}:{row[0]}" for row in rows]
-        if segment_ids is None:
-            # 对话沉淀出的决策、规则和流程记忆也能长出关系；关系本身是 fact，不再回抽。
-            memories = db.execute(
-                """SELECT id FROM memories WHERE status='active' AND public_kind IN ('decision','rule','procedure')
-                   ORDER BY rowid DESC LIMIT ?""", (limit,)).fetchall()
-            refs.extend(f"{profile}:mem:{row[0]}" for row in memories)
-    if not refs:
-        return 0
-    now = time.time()
-    with closing(_tasks()) as conn, conn:
-        inserted = conn.executemany(
-            """INSERT OR IGNORE INTO dream_tasks(id,kind,ref,status,created_at,updated_at)
-               VALUES (?,'graph_extract',?,'pending',?,?)""",
-            [("task_" + uuid.uuid4().hex, ref, now, now) for ref in refs])
-        return inserted.rowcount
+            refs = [f"{profile}:{row[0]}" for row in rows]
+        if not refs:
+            return 0
+        now = time.time()
+        with conn:
+            inserted = conn.executemany(
+                """INSERT OR IGNORE INTO dream_tasks(id,kind,ref,status,created_at,updated_at)
+                   VALUES (?,'graph_extract',?,'pending',?,?)""",
+                [("task_" + uuid.uuid4().hex, ref, now, now) for ref in refs])
+            return inserted.rowcount
 
 
 def _source(core, token: str) -> dict[str, Any] | None:
@@ -285,10 +304,10 @@ def run_core(core, llm, profile: str, *, limit: int = 5) -> list[dict[str, Any]]
     with closing(_tasks()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         rows = db.execute(
-            """SELECT * FROM dream_tasks WHERE kind='graph_extract' AND ref LIKE ?
+            """SELECT * FROM dream_tasks WHERE kind='graph_extract' AND substr(ref,1,?)=?
                   AND (status='pending' OR (status='running' AND updated_at<?))
                ORDER BY created_at,id LIMIT ?""",
-            (f"{profile}:%", now - 900, limit)).fetchall()
+            (len(profile) + 1, f"{profile}:", now - 900, limit)).fetchall()
         db.executemany("UPDATE dream_tasks SET status='running',updated_at=?,attempts=attempts+1 WHERE id=?",
                        [(now, row["id"]) for row in rows])
     outcomes = []
