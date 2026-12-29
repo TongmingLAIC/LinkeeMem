@@ -92,6 +92,37 @@ class CoreGapTests(unittest.TestCase):
         result = self.core.tidy_run(now=now)
         self.assertEqual(result["counts"].get("review"), 1)
 
+    # ---- 分批整理 ----
+
+    def test_tidy_run_scans_in_short_batches_and_resumes_across_transactions(self) -> None:
+        from linkeemem.core import api as core_api
+        from linkeemem.core import consolidate
+
+        now = time.time()
+        stamp = "2026-12-16T08:00:00+00:00"
+        drafts = [MemoryDraft(f"条目{i}的独立说明", kind="fact", person="甲", project="望舒", occurred_at=stamp)
+                  for i in range(core_api.TIDY_BATCH + 25)]
+        self.core.remember_many(drafts)
+        for _ in range(2):
+            self.core.remember(MemoryDraft("跨批重复的说明", kind="fact", person="甲", project="望舒",
+                                           occurred_at="2026-12-16T09:00:00+00:00"), deduplicate=False)
+        # 第一批只扫 TIDY_BATCH 行，事务提交时游标已落库。
+        with self.core.write() as db:
+            first = consolidate.run(db, now=now, limit=core_api.TIDY_BATCH, finish=False)
+        self.assertFalse(first["done"])
+        self.assertGreater(first["cursor"], 0)
+        self.assertEqual(self.sql("SELECT value FROM schema_meta WHERE key='tidy_cursor'")[0]["value"], str(first["cursor"]))
+        # 批与批之间另起写事务不等前一批：说明写锁已释放。
+        self.core.remember(MemoryDraft("批间新增", kind="fact", person="乙", project="望舒"), deduplicate=False)
+        # 整轮 tidy_run 续完剩余批次，跨批的重复仍被自动合并，最后游标回到起点。
+        result = self.core.tidy_run(now=now)
+        self.assertEqual(result["counts"].get("duplicate"), 1)
+        self.assertGreaterEqual(result["autoApplied"], 1)
+        self.assertEqual(self.sql("SELECT value FROM schema_meta WHERE key='tidy_cursor'")[0]["value"], "0")
+        # 再跑一轮不会重复开单或重复合并。
+        again = self.core.tidy_run(now=now)
+        self.assertEqual(again["counts"].get("duplicate"), None)
+
     # ---- fold 建议 ----
 
     def test_fold_suggests_segment_of_session_with_distilled_memory_and_undo(self) -> None:

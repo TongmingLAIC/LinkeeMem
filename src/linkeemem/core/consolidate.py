@@ -791,11 +791,14 @@ def detect_write(db: sqlite3.Connection, memory_id: str, *, options: dict | None
 
 
 def run(db: sqlite3.Connection, *, now: float | None = None, quick: bool = False, options: dict | None = None,
-        limit: int = 2000, deadline: float | None = None, should_stop=None) -> dict:
-    """扫描 active 记忆：开整理单，并按设置自动合并个人层的重复。返回计数和游标。"""
+        limit: int = 2000, deadline: float | None = None, should_stop=None, finish: bool = True) -> dict:
+    """扫描 active 记忆：开整理单，并按设置自动合并个人层的重复。返回计数和游标。
+
+    limit 是一批的行数，游标随本事务提交；finish=False 时不做最后的 fold 候选扫描，
+    调用方在整轮扫完后（游标回到 0）另起一个短事务调用 fold_pass。
+    """
     now = time.time() if now is None else now
     auto = bool(_option(options, "tidy.auto_member"))
-    fold = bool(_option(options, "tidy.auto_fold"))
     high = float(_option(options, "conflict.high"))
     cursor_key = "tidy_cursor_quick" if quick else "tidy_cursor"
     cursor = db.execute("SELECT value FROM schema_meta WHERE key=?", (cursor_key,)).fetchone()
@@ -824,18 +827,28 @@ def run(db: sqlite3.Connection, *, now: float | None = None, quick: bool = False
                 if opened:
                     counts["conflict"] = counts.get("conflict", 0) + len(opened)
         last = raw["pos"]
-    if not rows or last != rows[-1]["pos"] or len(rows) < limit:
-        cursor = 0
-    else:
-        cursor = last
+    done = not rows or last != rows[-1]["pos"] or len(rows) < limit
+    cursor = 0 if done else last
     db.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (cursor_key, str(cursor)))
-    if not quick:
-        for kind, pid in _fold_candidates(db, now):
-            counts[kind] = counts.get(kind, 0) + 1
-            if fold:
-                decide(db, pid, "apply", actor="system", now=now)
-                applied += 1
-    return {"counts": counts, "autoApplied": applied, "cursor": cursor}
+    if finish and not quick:
+        folds = fold_pass(db, now=now, options=options)
+        counts.update(folds["counts"])
+        applied += folds["autoApplied"]
+    return {"counts": counts, "autoApplied": applied, "cursor": cursor, "done": done}
+
+
+def fold_pass(db: sqlite3.Connection, *, now: float | None = None, options: dict | None = None) -> dict:
+    """折叠原话候选：同一个个人层会话已经沉淀出经验或偏好、未被引用的原话片段。"""
+    now = time.time() if now is None else now
+    auto = bool(_option(options, "tidy.auto_fold"))
+    counts: dict[str, int] = {}
+    applied = 0
+    for kind, pid in _fold_candidates(db, now):
+        counts[kind] = counts.get(kind, 0) + 1
+        if auto:
+            decide(db, pid, "apply", actor="system", now=now)
+            applied += 1
+    return {"counts": counts, "autoApplied": applied}
 
 
 def share(db: sqlite3.Connection, person: str, item_id: str, note: str = "", *, options: dict | None = None,

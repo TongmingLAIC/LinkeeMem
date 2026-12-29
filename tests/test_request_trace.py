@@ -32,6 +32,22 @@ class RequestTraceTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
+    def test_core_writes_record_lock_wait_and_hold_spans(self):
+        from linkeemem.core import Core, MemoryDraft
+
+        core = Core(Path(self.temp.name) / "storage" / "alpha" / "core.db")
+        with tracing.request("memory_save", "alpha", "test") as trace:
+            core.remember(MemoryDraft("海星计划周五验收", person="甲", project="望舒"), deduplicate=False)
+        detail = tracing.query("alpha", {"trace_id": [trace.trace_id]})
+        spans = {row["name"]: row for row in detail["spans"]}
+        self.assertIn("store.write.wait", spans)
+        self.assertIn("store.write.hold", spans)
+        wait, hold = spans["store.write.wait"], spans["store.write.hold"]
+        self.assertEqual((wait["kind"], hold["kind"]), ("io", "io"))
+        # 先排队拿锁，再持锁执行。
+        self.assertLessEqual(wait["ended_at"], hold["started_at"])
+        self.assertGreaterEqual(hold["duration_ms"], 0)
+
     def test_nested_calls_errors_and_running_record(self):
         with self.assertRaises(ValueError):
             with tracing.request("memory_recall", "alpha", "test") as trace:

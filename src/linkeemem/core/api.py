@@ -17,6 +17,10 @@ from .remember import WriteResult, active_evidence, clear_resolved_group, rememb
 from .store import CORE_VERSION, Store
 
 
+# 一轮整理每批扫描的行数。每批一个短事务，批间释放写锁。
+TIDY_BATCH = 200
+
+
 def _tables(db: sqlite3.Connection) -> set[str]:
     return {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
 
@@ -321,12 +325,29 @@ class Core:
         counts: dict[str, int] = {}
         applied = 0
         try:
-            with self.write() as db:
-                if not jobs.renew(db, holder, _time.time()):
-                    return {"skipped": "lease"}
-                result = consolidate.run(db, now=now, quick=quick, options=options, deadline=deadline)
-                counts.update(result["counts"])
-                applied = result["autoApplied"]
+            # 分批短事务：每批至多 TIDY_BATCH 行，游标随本批提交，批间释放写锁让用户写入插进来。
+            previous = None
+            while True:
+                with self.write() as db:
+                    if not jobs.renew(db, holder, _time.time()):
+                        return {"skipped": "lease"}
+                    result = consolidate.run(db, now=now, quick=quick, options=options, deadline=deadline,
+                                             limit=TIDY_BATCH, finish=False)
+                    counts.update(result["counts"])
+                    applied += result["autoApplied"]
+                    cursor = result["cursor"]
+                if result["done"] or (deadline is not None and _time.monotonic() >= deadline):
+                    break
+                if cursor == previous:
+                    break
+                previous = cursor
+            if not quick:
+                with self.write() as db:
+                    if not jobs.renew(db, holder, _time.time()):
+                        return {"skipped": "lease"}
+                    folds = consolidate.fold_pass(db, now=now, options=options)
+                    counts.update(folds["counts"])
+                    applied += folds["autoApplied"]
             if not quick:
                 with self.write() as db:
                     if not jobs.renew(db, holder, _time.time()):

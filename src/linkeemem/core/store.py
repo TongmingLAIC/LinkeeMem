@@ -334,29 +334,41 @@ class Store:
 
     @contextmanager
     def write(self) -> Iterator[sqlite3.Connection]:
+        from linkeemem.request_trace import span
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         legacy = self.path.with_name("memory.db")
         # 和旧引擎共用建库锁。检查旧库、首次建库和发布都必须在文件锁内。
-        with _write_lock(self.path):
-            try:
-                lock = FileLock(f"{legacy}.schema.lock", timeout=30).acquire()
-            except Timeout as exc:
-                raise ValueError("等待核心库写锁超时，请稍后重试。") from exc
+        # 只有请求追踪开启时 span 才记录，排队等待和持锁时长会显示在追踪页里。
+        guard = _write_lock(self.path)
+        acquired = False
+        try:
+            with span("store.write.wait", "io"):
+                guard.acquire()
+                acquired = True
+                try:
+                    lock = FileLock(f"{legacy}.schema.lock", timeout=30).acquire()
+                except Timeout as exc:
+                    raise ValueError("等待核心库写锁超时，请稍后重试。") from exc
             with lock:
                 if legacy.exists():
                     raise ValueError("该库已有旧版 memory.db，请使用 legacy 模式或另选空库。")
-                with _target(self.path) as path, closing(_connect(path, "rw" if path == self.path else "rwc")) as db, db:
-                    version = 0
-                    if path == self.path:
-                        version = _version(db)
-                        if version > CORE_VERSION:
-                            raise ValueError(f"core_version={version} 高于当前版本，只能读取，请升级后再写入。")
+                with span("store.write.hold", "io"):
+                    with _target(self.path) as path, closing(_connect(path, "rw" if path == self.path else "rwc")) as db, db:
+                        version = 0
+                        if path == self.path:
+                            version = _version(db)
+                            if version > CORE_VERSION:
+                                raise ValueError(f"core_version={version} 高于当前版本，只能读取，请升级后再写入。")
+                            if version < CORE_VERSION:
+                                _backup(db, path, version)
+                        db.execute("PRAGMA foreign_keys=ON")
+                        db.execute("PRAGMA journal_mode=WAL")
+                        db.execute("PRAGMA synchronous=NORMAL")
+                        db.execute("BEGIN IMMEDIATE")
                         if version < CORE_VERSION:
-                            _backup(db, path, version)
-                    db.execute("PRAGMA foreign_keys=ON")
-                    db.execute("PRAGMA journal_mode=WAL")
-                    db.execute("PRAGMA synchronous=NORMAL")
-                    db.execute("BEGIN IMMEDIATE")
-                    if version < CORE_VERSION:
-                        _migrate(db, version)
-                    yield db
+                            _migrate(db, version)
+                        yield db
+        finally:
+            if acquired:
+                guard.release()
