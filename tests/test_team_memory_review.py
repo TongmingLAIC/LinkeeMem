@@ -494,5 +494,23 @@ class TeamReviewPolicyTests(unittest.TestCase):
             self.assertEqual([item["id"] for item in hits], [decided["teamId"]])
 
 
+    def test_approval_with_edited_content_uses_the_admin_version(self):
+        with team() as world:
+            require_review(world)
+            member = mcp_init(world.transport, world.member, {"name": "KeeCo", "version": "1.0"})
+            admin = mcp_init(world.transport, world.admin, {"name": "KeeCo", "version": "1.0"})
+            committed = commit_rollup(world, admin, "团队发布前先跑数据库迁移", people=("zhangsan",))
+            new_id = committed["results"][0]["id"]
+            approved = admin_json(world.transport, "/admin/team-proposals/approve",
+                                  {"workspace": "alpha", "id": new_id, "content": "团队发布前先完成数据库迁移并复核"})
+            self.assertEqual(approved["id"], new_id)
+            contents = [item["content"] for item in recalled(world.transport, world.member, member, "数据库迁移", layer="team")]
+            self.assertIn("团队发布前先完成数据库迁移并复核", contents)
+            self.assertNotIn("团队发布前先跑数据库迁移", contents)
+            row = admin_data.get_memory("alpha", new_id)
+            self.assertEqual(row["content"], "团队发布前先完成数据库迁移并复核")
+            self.assertEqual(admin_data._load("alpha", new_id)["metadata"]["editedBy"], "admin")
+
+
 if __name__ == "__main__":
     unittest.main()

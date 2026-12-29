@@ -438,6 +438,7 @@ def approve_team_proposal(
     valid_from: str = "",
     valid_to: str = "",
     audience: dict[str, Any] | None = None,
+    content: str = "",
 ) -> dict[str, Any]:
     """审核通过一条团队记忆候选：进入团队层。
 
@@ -458,6 +459,17 @@ def approve_team_proposal(
     if conflicts and not old_id:
         raise ValueError(f"候选与已有团队记忆冲突（{', '.join(str(c) for c in conflicts)}），请指定 supersedes 裁决后再通过")
     now = time.time()
+    edited = content.strip()
+    if edited and edited != str(row["content"] or "").strip() and len(edited) <= 200_000:
+        # 审核前直接改正文：通过的就是管理员改过的版本。
+        from linkeemem import admin_core
+
+        if admin_core.is_core(workspace):
+            admin_core.update_memory(workspace, item_id, edited)
+        else:
+            _write_content(workspace, item_id, edited, metadata)
+        metadata["editedBy"] = approved_by or "admin"
+        metadata["editedAt"] = _iso_now(now)
     old_row: dict[str, Any] | None = None
     if old_id:
         if old_id == item_id:

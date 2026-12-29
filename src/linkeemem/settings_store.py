@@ -16,7 +16,7 @@ DEFAULT_QUOTA = 0.5
 RETENTION = {"retention.conversation_days": 90, "retention.system_days": 180, "retention.trajectory_days": 30}
 DEFAULTS = {
     QUOTA: DEFAULT_QUOTA, "terms.protect": True, "recall.project_default": "current", **RETENTION,
-    "share.require_approval": False, "team.publish": "auto",
+    "share.require_approval": False, "team.publish": "auto", "materials.review": False,
     "team.provisional_days": 30, "team.provisional_audience": "team", "team.flag_archive": 2,
     "conflict.check_on_write": True, "conflict.low": 0.6, "conflict.high": 0.92,
     "recall.include": ["memory"],

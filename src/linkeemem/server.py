@@ -1419,6 +1419,28 @@ class Server:
             answer["note"] = "没有匹配的工具，可留空 query 查看全部可用工具"
         return answer
 
+    def _review_upload(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        """materials.review 打开时，非管理员的上传先进入待审队列，管理员通过后才导入。"""
+        auth = current_auth.get()
+        if auth is None or auth.role == "admin":
+            return None
+        if not library_setting(self.memory.profile, "materials.review", False):
+            return None
+        from . import admin_materials
+        from .uploads import decode_upload
+
+        filename = Path(str(arguments.get("filename") or "")).name.strip()
+        if not filename:
+            raise ValueError("请提供文件名")
+        decode_upload(arguments)
+        payload = {key: arguments.get(key) for key in
+                   ("filename", "contentBase64", "source", "table", "if_exists", "visibility", "project")
+                   if arguments.get(key) not in (None, "")}
+        payload["filename"] = filename
+        workspace = auth.workspace or self.memory.profile
+        return admin_materials.enqueue_pending(
+            workspace, "kb" if name == "kb_add_upload" else "db", payload, person=auth.person)
+
     def _legacy_upload(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """旧引擎没有正文上传接口：解码后落到临时文件，再走原有的导入工具。"""
         import tempfile
@@ -1627,6 +1649,9 @@ class Server:
             return self._tool_search(arguments)
         if name in {"kb_add_upload", "db_import_upload"}:
             if self.core_mode:
+                pending = self._review_upload(name, arguments)
+                if pending is not None:
+                    return pending
                 return self._forward(name, arguments)
             return self._legacy_upload(name, arguments)
         if self.core_mode and name in {"memory_recall", "records_search"}:

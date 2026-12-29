@@ -296,7 +296,9 @@ class HttpTransport:
         if core_mode and route.startswith((
             "/admin/experiences", "/admin/experience", "/admin/materials", "/admin/records",
             "/admin/events", "/admin/event",
-        )):
+        )) and route not in {
+            "/admin/materials/pending", "/admin/materials/approve", "/admin/materials/reject",
+        }:
             return self._json(400, {"error": "核心模式不提供这项管理接口，请使用记忆、整理或事件读取工具"}, origin)
         if route == "/admin/status" and method == "GET":
             return self._json(
@@ -406,6 +408,7 @@ class HttpTransport:
                     valid_from=str(approved_body.get("validFrom") or ""),
                     valid_to=str(approved_body.get("validTo") or ""),
                     audience=audience if isinstance(audience, dict) else None,
+                    content=str(approved_body.get("content") or ""),
                 )
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)}, origin)
@@ -645,8 +648,10 @@ class HttpTransport:
                 return self._json(400, {"error": str(exc)}, origin)
         material_routes = {
             "/admin/kb/document", "/admin/kb/upload", "/admin/kb/document/update", "/admin/kb/document/delete",
-            "/admin/db/upload", "/admin/db/rows", "/admin/db/table/delete",
-            "/admin/graph/triples", "/admin/graph/triples/delete", "/admin/graph/entity/delete", "/admin/audit",
+            "/admin/kb/versions", "/admin/db/upload", "/admin/db/rows", "/admin/db/table/delete",
+            "/admin/graph/triples", "/admin/graph/triples/delete", "/admin/graph/entity/delete",
+            "/admin/graph/entity/merge", "/admin/audit", "/admin/audit/undo", "/admin/recycle",
+            "/admin/materials/pending", "/admin/materials/approve", "/admin/materials/reject",
         }
         if route in material_routes:
             from linkeemem import admin_materials
@@ -666,6 +671,13 @@ class HttpTransport:
                     elif route == "/admin/audit":
                         limit = int(_query_text(query, "limit") or "100")
                         result = admin_materials.list_audit(workspace, limit=max(1, min(limit, 500)))
+                    elif route == "/admin/kb/versions":
+                        result = admin_materials.kb_versions(workspace, _query_text(query, "source") or "")
+                    elif route == "/admin/recycle":
+                        result = admin_materials.recycle_bin(workspace)
+                    elif route == "/admin/materials/pending":
+                        result = admin_materials.list_pending(workspace,
+                                                              _query_text(query, "state") or "pending")
                     else:
                         return self._json(405, {"error": "method not allowed"}, origin)
                 else:
@@ -709,6 +721,20 @@ class HttpTransport:
                     elif route == "/admin/graph/entity/delete":
                         result = admin_materials.graph_entity_delete(workspace, str(payload.get("entity") or ""),
                                                                      operator=operator)
+                    elif route == "/admin/graph/entity/merge":
+                        result = admin_materials.graph_entity_merge(
+                            workspace,
+                            str(payload.get("source") or payload.get("from") or ""),
+                            str(payload.get("target") or payload.get("into") or ""),
+                            operator=operator)
+                    elif route == "/admin/audit/undo":
+                        result = admin_materials.undo_audit(workspace, payload.get("auditId"),
+                                                            operator=operator)
+                    elif route == "/admin/materials/approve":
+                        result = admin_materials.approve_pending(workspace, payload.get("id"), operator=operator)
+                    elif route == "/admin/materials/reject":
+                        result = admin_materials.reject_pending(workspace, payload.get("id"), operator=operator,
+                                                                reason=str(payload.get("reason") or ""))
                     else:
                         return self._json(405, {"error": "method not allowed"}, origin)
             except (ValueError, TypeError) as exc:
