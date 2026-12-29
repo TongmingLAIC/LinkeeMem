@@ -48,7 +48,7 @@ def enabled(profile: str) -> bool:
 
 
 def queue(profile: str, segment_ids: list[str] | None = None, limit: int = 200) -> int:
-    """把还没有抽取任务的资料片段入队。默认从最新的片段开始。"""
+    """把还没有抽取任务的资料片段和对话沉淀出的决策/经验记忆入队。默认从最新的开始。"""
     if not enabled(profile):
         return 0
     path = _core_path(profile)
@@ -68,15 +68,51 @@ def queue(profile: str, segment_ids: list[str] | None = None, limit: int = 200) 
             rows = db.execute(
                 "SELECT id FROM segments WHERE kind='doc' AND status='active' AND id IN ("
                 + ",".join("?" * len(ids)) + ")", ids).fetchall()
-    if not rows:
+        refs = [f"{profile}:{row[0]}" for row in rows]
+        if segment_ids is None:
+            # 对话沉淀出的决策、规则和流程记忆也能长出关系；关系本身是 fact，不再回抽。
+            memories = db.execute(
+                """SELECT id FROM memories WHERE status='active' AND public_kind IN ('decision','rule','procedure')
+                   ORDER BY rowid DESC LIMIT ?""", (limit,)).fetchall()
+            refs.extend(f"{profile}:mem:{row[0]}" for row in memories)
+    if not refs:
         return 0
     now = time.time()
     with closing(_tasks()) as conn, conn:
         inserted = conn.executemany(
             """INSERT OR IGNORE INTO dream_tasks(id,kind,ref,status,created_at,updated_at)
                VALUES (?,'graph_extract',?,'pending',?,?)""",
-            [("task_" + uuid.uuid4().hex, f"{profile}:{row[0]}", now, now) for row in rows])
+            [("task_" + uuid.uuid4().hex, ref, now, now) for ref in refs])
         return inserted.rowcount
+
+
+def _source(core, token: str) -> dict[str, Any] | None:
+    """按任务编号取来源：资料片段（seg_…）或对话沉淀出的记忆（mem:…）。"""
+    if token.startswith("mem:"):
+        return _memory(core, token[4:])
+    return _segment(core, token)
+
+
+def _memory(core, memory_id: str) -> dict[str, Any] | None:
+    with core._store.read() as db:
+        if db is None:
+            return None
+        row = db.execute(
+            """SELECT id, text, person, layer, project, metadata FROM memories
+               WHERE id=? AND status='active' AND public_kind IN ('decision','rule','procedure')""",
+            (memory_id,)).fetchone()
+        if row is None:
+            return None
+        evidence = [r[0] for r in db.execute(
+            "SELECT segment_id FROM evidence WHERE memory_id=? AND withdrawn_at='' ORDER BY rowid",
+            (memory_id,)).fetchall()]
+    try:
+        meta = json.loads(row["metadata"] or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    name = "对话沉淀" if isinstance(meta, dict) and meta.get("source") == "dream" else "记忆"
+    return {"id": memory_id, "text": row["text"], "person": row["person"], "layer": row["layer"],
+            "project": row["project"], "name": name, "evidence": evidence, "memory": memory_id}
 
 
 def _segment(core, segment_id: str) -> dict[str, Any] | None:
@@ -96,7 +132,8 @@ def _segment(core, segment_id: str) -> dict[str, Any] | None:
         meta = {}
     data = meta.get("data") if isinstance(meta, dict) and isinstance(meta.get("data"), dict) else {}
     return {"id": row["id"], "text": row["text"], "person": row["person"], "layer": row["layer"],
-            "project": row["project"], "name": str(data.get("source") or data.get("title") or "")}
+            "project": row["project"], "name": str(data.get("source") or data.get("title") or ""),
+            "evidence": [row["id"]], "memory": ""}
 
 
 def _squash(text: str) -> str:
@@ -214,10 +251,10 @@ def _extract(core, llm, profile: str, segment: dict[str, Any]) -> dict[str, Any]
         if entry["subject"] == entry["object"]:
             continue
         triples.append({
-            **entry, "evidence": [segment["id"]], "extracted": True,
+            **entry, "evidence": list(segment.get("evidence") or ()), "extracted": True,
             "graph_source": segment["name"], "source": "graph.extract",
             "review_status": "pending" if policy == "review" else "",
-            "submitted_by": "dream",
+            "submitted_by": "dream", "extracted_from": segment.get("memory") or "",
         })
         if len(triples) >= max_items:
             break
@@ -256,8 +293,8 @@ def run_core(core, llm, profile: str, *, limit: int = 5) -> list[dict[str, Any]]
                        [(now, row["id"]) for row in rows])
     outcomes = []
     for row in rows:
-        segment_id = row["ref"].split(":", 1)[1]
-        segment = _segment(core, segment_id)
+        token = row["ref"].split(":", 1)[1]
+        segment = _source(core, token)
         if segment is None:
             _finish(row, "rejected", "片段已归档或不存在")
             outcomes.append({"ref": row["ref"], "status": "rejected", "edges": 0})

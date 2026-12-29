@@ -213,6 +213,30 @@ class GraphExtractTests(unittest.TestCase):
         self.assertEqual(third[0]["status"], "failed")
         self.assertEqual(self.sql("SELECT count(*) FROM memories")[0][0], 0)
 
+    def test_dream_decision_memory_extracts_relation_and_cascades_archive(self) -> None:
+        from linkeemem.core import MemoryDraft
+
+        segments = self.add_doc()
+        text = "订单服务统一改用支付服务完成结算，不再直接调用旧网关。"
+        quote = "订单服务统一改用支付服务完成结算，不再直接调用旧网关"
+        self.core.remember(MemoryDraft(text=text, kind="decision", person="甲", layer="team", project="望舒",
+                                       metadata={"source": "dream"}, origin="model",
+                                       evidence=(segments[0],), evidence_method="model"))
+        self.enable()
+        outcomes = run_core(self.core, FakeLLM([reply(), reply(relation("订单服务", "改用", "支付服务", quote))]),
+                            PROFILE)
+        self.assertEqual([o["status"] for o in outcomes], ["done", "done"])
+        edge = self.sql("""SELECT id, metadata FROM memories WHERE status='active'
+                           AND json_extract(metadata,'$.relation') IS NOT NULL""")[0]
+        meta = json.loads(edge["metadata"])
+        self.assertEqual(meta["graphSource"], "对话沉淀")
+        source = self.sql("SELECT id FROM memories WHERE public_kind='decision'")[0]["id"]
+        self.assertEqual(meta["extractedFrom"], source)
+        self.assertEqual(self.core.evidence(edge["id"]), [segments[0]])
+        # 来源记忆归档，抽取出的关系跟着归档。
+        self.assertTrue(self.core.archive_memory(source, "test"))
+        self.assertEqual(self.sql("SELECT status FROM memories WHERE id=?", (edge["id"],))[0]["status"], "archived")
+
     def test_queue_enqueues_only_active_doc_segments_once(self) -> None:
         self.add_doc()
         self.enable()

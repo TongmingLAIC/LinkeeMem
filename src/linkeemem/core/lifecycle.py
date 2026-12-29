@@ -48,6 +48,13 @@ def archive_memory(db: sqlite3.Connection, item_id: str, reason: str, now: float
         """UPDATE memories SET status='archived', archived_at=?, archived_by=?, conflict_group='',
            metadata=json_set(metadata, '$.archivedBy', ?), updated_at=?
            WHERE id=? AND status='active'""", (stamp, reason, reason, stamp, item_id))
+    if changed.rowcount:
+        # 从这条记忆抽取出的图谱关系跟着归档，来源没了关系也不再成立。
+        db.execute(
+            """UPDATE memories SET status='archived', archived_at=?, archived_by=?, conflict_group='',
+               metadata=json_set(metadata, '$.archivedBy', ?), updated_at=?
+               WHERE status='active' AND json_extract(metadata, '$.extractedFrom')=?""",
+            (stamp, reason, reason, stamp, item_id))
     return bool(changed.rowcount)
 
 

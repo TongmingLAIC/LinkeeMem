@@ -664,6 +664,8 @@ def upsert_triples(core, triples: Any, *, person: str, layer: str = "team", proj
             if triple.get("review_status") == "pending":
                 metadata["reviewStatus"] = "pending"
                 metadata["submittedBy"] = str(triple.get("submitted_by") or "dream")
+            if isinstance(triple.get("extracted_from"), str) and triple["extracted_from"].strip():
+                metadata["extractedFrom"] = triple["extracted_from"].strip()
         evidence = triple.get("evidence")
         refs = tuple(dict.fromkeys(ref.strip() for ref in evidence
                                    if isinstance(ref, str) and ref.strip())) if isinstance(evidence, list) else ()
