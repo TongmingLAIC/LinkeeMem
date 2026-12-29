@@ -155,14 +155,15 @@ class Core:
         return [result[0] for result in self.remember_many_detailed(drafts)]
 
     def remember_many_detailed(self, drafts: Iterable[MemoryDraft], *,
-                               provider: SegmentProvider | None = None) -> list[WriteResult]:
+                               provider: SegmentProvider | None = None,
+                               deduplicate: bool = False) -> list[WriteResult]:
         """批量写保留输入条数，取代和冲突随所在条目一并返回。"""
         drafts = list(drafts)
         vectors = self._vectors(drafts, provider)
         with self.write() as db:
             # 同一事务共享写入时间，避免遍历顺序影响未注明发生时间的同分结果。
             batch_time = datetime.now(timezone.utc).isoformat()
-            results = [remember(db, draft, False, batch_time=batch_time) for draft in drafts]
+            results = [remember(db, draft, deduplicate, batch_time=batch_time) for draft in drafts]
             if not results:
                 raise ValueError("批量写入至少需要一条记忆")
             if vectors:

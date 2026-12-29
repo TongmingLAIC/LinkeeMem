@@ -493,6 +493,7 @@ class EvolutionService:
                 _dream_library.reset(pinned)
                 current_profile.reset(token)
         cards = self._event_cards()
+        extracted = self._graph_extract()
         if model_ready:
             self._default_store.mark_dream_run(now)
         if consolidate:
@@ -506,9 +507,29 @@ class EvolutionService:
             "sessions": session_outcomes,
             "materials": material_outcomes,
             **({"eventCards": cards} if cards else {}),
+            **({"graphExtract": extracted} if extracted else {}),
             "consolidation": consolidation_outcomes,
             "dream": self.status()["dream"],
         }
+
+    def _graph_extract(self) -> list[dict[str, Any]]:
+        """按库设置从资料片段抽取图谱关系；默认关闭，模型不可用时不执行。"""
+        from linkeemem.memory_port import core_mode
+        from linkeemem.paths import memory_root
+
+        if not core_mode() or not getattr(self.llm, "configured", False):
+            return []
+        from linkeemem.core import Core
+        from linkeemem.graph_extract import run_core as run_graph_extract
+
+        outcomes: list[dict[str, Any]] = []
+        for path in sorted((memory_root() / "storage").glob("*/core.db")):
+            profile = path.parent.name
+            try:
+                outcomes.extend(run_graph_extract(Core(path), self.llm, profile))
+            except Exception as exc:  # noqa: BLE001 单个库出错不挡其他库的抽取
+                _log.warning("graph_extract_failed", extra={"library": profile, "err": repr(exc)})
+        return outcomes
 
     def _event_cards(self) -> list[dict[str, Any]]:
         """生成事件卡：核心模式按各库 core.db 生成，旧引擎走事件表。"""

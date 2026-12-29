@@ -216,6 +216,21 @@ def material_prompt(*, source: str, content: str) -> str:
 kind 只能是 fact、preference、decision、workflow、summary。"""
 
 
+def graph_extract_prompt(*, source: str, content: str, relations: list[str] | None = None) -> str:
+    allowed = "、".join(relations) if relations else "不限，使用简短动词或动词短语"
+    return f"""下面是一段资料，来源是 {source}。找出资料中明确写出的主体—关系—客体，最多 5 条。
+只抽取原文直接陈述的关系，不要推断、补全或编造。没有明确关系时 relations 用空数组。
+relation 是简短的动词或动词短语（不超过 20 字），可用关系：{allowed}。
+subject 和 object 用资料里的原词，且必须都出现在 quote 里。
+
+资料：
+{content[:4000]}
+
+只输出 JSON：
+{{"relations":[{{"subject":"…","relation":"…","object":"…","subject_type":"entity","object_type":"entity","confidence":0.8,"quote":"支持这条关系的资料原文"}}]}}
+每一条都摘录一段连续的 20 至 200 字原文作为 quote，保留原文中的数字、日期和单号。"""
+
+
 def shortcut_prompt(*, user_query: str, summary: str) -> str:
     return f"""把用户的原话收成一条可点击复用的常用语。能逐字使用原话就逐字使用。只有城市、日期、人名、路径这类可变名词才改成 {{占位符}}。
 

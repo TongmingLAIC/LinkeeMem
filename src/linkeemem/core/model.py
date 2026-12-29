@@ -44,6 +44,8 @@ class MemoryDraft:
     content_key: str = ""
     subject: str = ""
     evidence: tuple[str, ...] = ()
+    # 证据是怎么来的：agent 直接引用、model 抽取（dream/图谱抽取）或 share 共享。
+    evidence_method: str = "agent"
 
     def validate(self) -> None:
         if not isinstance(self.text, str) or not self.text.strip():
@@ -65,6 +67,8 @@ class MemoryDraft:
             not isinstance(ref, str) or not ref.strip() for ref in self.evidence
         ):
             raise ValueError("evidence 必须由非空片段 id 组成")
+        if self.evidence_method not in ("agent", "model", "extract", "share", "import"):
+            raise ValueError("evidence_method 只支持 agent、model、extract、share 或 import")
         if not isinstance(self.metadata, dict) or not all(isinstance(k, str) for k in self.metadata):
             raise ValueError("metadata 必须是 JSON 对象")
 

@@ -34,7 +34,8 @@ def _citations(db: sqlite3.Connection, draft: MemoryDraft, now: str) -> list[sql
     return rows
 
 
-def _link(db: sqlite3.Connection, item_id: str, citations: list[sqlite3.Row], now: str) -> None:
+def _link(db: sqlite3.Connection, item_id: str, citations: list[sqlite3.Row], now: str,
+          method: str = "agent") -> None:
     for segment in citations:
         existing = db.execute(
             "SELECT withdrawn_at FROM evidence WHERE memory_id = ? AND segment_id = ?",
@@ -45,8 +46,8 @@ def _link(db: sqlite3.Connection, item_id: str, citations: list[sqlite3.Row], no
                 raise ValueError("evidence 中的引用已撤回，请提供新的片段")
             continue
         db.execute(
-            "INSERT INTO evidence(memory_id, segment_id, method, created_at) VALUES (?, ?, 'agent', ?)",
-            (item_id, segment["id"], now),
+            "INSERT INTO evidence(memory_id, segment_id, method, created_at) VALUES (?, ?, ?, ?)",
+            (item_id, segment["id"], method, now),
         )
 
 
@@ -255,7 +256,7 @@ def remember(db: sqlite3.Connection, draft: MemoryDraft, deduplicate: bool, *, b
     if any(row["valid_from"] > end for row in retiring):
         raise ValueError("supersedes 的生效时间早于原记忆，请核对 occurredAt")
     item_id = _save(db, draft, duplicate, now)
-    _link(db, item_id, citations, now)
+    _link(db, item_id, citations, now, draft.evidence_method)
     if retiring:
         db.executemany(
             """UPDATE memories SET status = 'superseded', superseded_by = ?, valid_to = ?,

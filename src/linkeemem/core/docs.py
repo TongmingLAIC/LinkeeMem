@@ -653,10 +653,26 @@ def upsert_triples(core, triples: Any, *, person: str, layer: str = "team", proj
                     "object_type": str(triple.get("object_type") or "entity"), "confidence": confidence}
         if triple.get("source"):
             metadata["source"] = str(triple["source"])
+        # 抽取写入：带引文定位、来源文档和待审状态；手工写入不受这些可选字段影响。
+        extracted = triple.get("extracted") is True
+        if extracted:
+            metadata["extracted"] = True
+            if isinstance(triple.get("graph_source"), str) and triple["graph_source"].strip():
+                metadata["graphSource"] = triple["graph_source"].strip()
+            if isinstance(triple.get("quote_locator"), str) and triple["quote_locator"]:
+                metadata["quoteLocator"] = triple["quote_locator"]
+            if triple.get("review_status") == "pending":
+                metadata["reviewStatus"] = "pending"
+                metadata["submittedBy"] = str(triple.get("submitted_by") or "dream")
+        evidence = triple.get("evidence")
+        refs = tuple(dict.fromkeys(ref.strip() for ref in evidence
+                                   if isinstance(ref, str) and ref.strip())) if isinstance(evidence, list) else ()
         text = f"{subject} {relation} {obj}"
         try:
             draft = MemoryDraft(text=text, kind="fact", subject=subject, person=person, layer=layer,
-                                project=project, metadata=metadata)
+                                project=project, metadata=metadata,
+                                origin="model" if extracted else "agent", evidence=refs,
+                                evidence_method="extract" if extracted else "agent")
             draft.validate()
         except ValueError as exc:
             skipped.append({"index": index, "reason": str(exc)})
@@ -664,7 +680,7 @@ def upsert_triples(core, triples: Any, *, person: str, layer: str = "team", proj
         drafts.append(draft)
     if not drafts:
         return {"upserted": 0, "ids": [], "skipped": skipped}
-    results = core.remember_many_detailed(drafts, provider=provider)
+    results = core.remember_many_detailed(drafts, provider=provider, deduplicate=True)
     ids = [row[0] for row in results]
     return {"upserted": len(ids), "ids": ids, "deduplicated": sum(1 for row in results if row[1]), "skipped": skipped}
 

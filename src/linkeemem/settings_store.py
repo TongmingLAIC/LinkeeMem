@@ -22,6 +22,8 @@ DEFAULTS = {
     "recall.include": ["memory"],
     "tidy.interval_hours": 6, "tidy.auto_member": True, "tidy.auto_fold": False,
     "tidy.model_judge": False, "departure.purge_days": 90,
+    "graph.extract": False, "graph.extract.minConfidence": 0.6, "graph.extract.maxPerSegment": 5,
+    "graph.relations": [],
 }
 
 
@@ -90,6 +92,16 @@ def set_library_settings(profile: str, updates: dict[str, Any]) -> dict[str, Any
             valid = type(value) is int and value >= 0
         elif key in ("conflict.low", "conflict.high"):
             valid = type(value) in (float, int) and 0 <= value <= 1
+        elif key == "graph.extract.minConfidence":
+            valid = type(value) in (float, int) and 0 <= value <= 1
+            if valid:
+                value = float(value)
+        elif key == "graph.extract.maxPerSegment":
+            valid = type(value) is int and 1 <= value <= 20
+        elif key == "graph.relations":
+            valid = isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+            if valid:
+                value = list(dict.fromkeys(v.strip() for v in value))[:50]
         else:
             valid = isinstance(value, bool)
         if valid:
