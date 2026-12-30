@@ -26,7 +26,7 @@ DIRECT = {"memory_save", "memory_save_batch", "memory_get", "memory_forget", "me
           "memory_import_conversation", "evolution_ingest", "evolution_continue",
           "evolution_status", "dream_configure",
           "records_ingest",
-          "memory_recall", "memory_brief", "session_checkpoint", "records_search", "event_read", "term_lookup",
+          "memory_recall", "memory_brief", "memory_slots", "session_checkpoint", "records_search", "event_read", "term_lookup",
           "kb_add_text", "kb_add_file", "kb_search", "kb_list_documents", "kb_delete_file",
           "db_import_records", "db_list_tables", "db_query_sql",
           "graph_schema", "graph_search_entities", "graph_walk", "graph_upsert_triples",

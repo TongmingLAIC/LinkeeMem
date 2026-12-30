@@ -24,6 +24,7 @@ from linkeemem.paths import SHARED_AGENT
 KINDS = ("fact", "preference", "decision", "workflow", "summary", "experience", "skill")
 ROUTES = (
     "/admin/requests",
+    "/admin/metrics",
     "/admin/overview",
     "/admin/devices",
     "/admin/shortcuts",
@@ -51,6 +52,10 @@ def read(server: Any, route: str, workspace: str, query: dict[str, list[str]] | 
         from linkeemem.request_trace import query as request_query
 
         return request_query(workspace, query)
+    if route == "/admin/metrics":
+        from linkeemem.request_trace import summary as request_summary
+
+        return request_summary(workspace, query)
     from linkeemem import admin_core
 
     core = admin_core.is_core(workspace)

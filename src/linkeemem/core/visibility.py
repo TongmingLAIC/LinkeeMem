@@ -146,15 +146,26 @@ def _common(row: sqlite3.Row, created: str, device: dict | None) -> dict:
     return hit
 
 
+_FORMS = {"rule": "instruction", "workflow": "instruction", "skill": "instruction",
+          "experience": "instruction"}
+
+
+def form_of(kind: str) -> str:
+    """注入形态：instruction 按规则执行，statement 作为事实参考。"""
+    return _FORMS.get(kind, "statement")
+
+
 def memory_hit(row: sqlite3.Row) -> dict:
     """只投影公开字段，归属、状态和来源以列为准。"""
     meta = json.loads(row["metadata"])
     hit = _common(row, row["recorded_at"], meta.get("device"))
+    kind = row["public_kind"] or row["kind"]
     hit.update(
-        kind=row["public_kind"] or row["kind"], scope=row["scope"], origin=row["origin"],
+        kind=kind, scope=row["scope"], origin=row["origin"],
         agent=str(meta.get("agent") or ""), sessionKey=row["session_id"], subject=row["subject"],
         sourceTier=row["source_tier"], confidence=row["confidence"], conflict=bool(row["conflict_group"]),
         conflictGroup=row["conflict_group"], validFrom=row["valid_from"], validTo=row["valid_to"],
+        form=form_of(kind), trust="user" if row["origin"] in ("agent", "import") else "model",
     )
     # v7 之前的库只读打开时还没有召回计数字段。
     if "recall_count" in row.keys():
@@ -188,5 +199,6 @@ def segment_hit(row: sqlite3.Row) -> dict:
         sourceType=row["kind"], sourceTier="direct", agent=row["agent"], sessionKey=row["session_key"],
         deviceId=row["device_id"], deviceType=row["device_type"], locator=row["locator"],
         subject="", confidence=1.0, conflict=False, conflictGroup="",
+        form="reference", trust="external",
     )
     return hit

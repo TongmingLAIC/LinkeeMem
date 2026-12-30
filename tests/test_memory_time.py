@@ -55,6 +55,14 @@ class MemoryTimeTests(unittest.TestCase):
         self.assertEqual(got["item"]["supersededBy"], new["id"])
         self.assertEqual(got["item"]["supersedes"], "")
 
+    def test_hits_carry_form_and_trust(self) -> None:
+        rule = self.save("发布前必须跑回归", kind="workflow", subject="发布流程")
+        pref = self.save("喜欢先看结论", kind="preference", subject="回答风格")
+        rule_hit = next(h for h in self.recall("发布") if h["id"] == rule["id"])
+        pref_hit = next(h for h in self.recall("喜欢 结论") if h["id"] == pref["id"])
+        self.assertEqual((rule_hit["form"], rule_hit["trust"]), ("instruction", "user"))
+        self.assertEqual((pref_hit["form"], pref_hit["trust"]), ("statement", "user"))
+
     def test_member_statement_ranks_above_team_default_for_same_subject(self) -> None:
         team = self.save("团队默认发布窗口在周五", layer="team", subject="发布窗口")
         mine = self.save("我的发布窗口在周一", layer="member", subject="发布窗口")

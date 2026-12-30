@@ -140,9 +140,14 @@ def procs_run(args: argparse.Namespace, data: Path) -> dict:
         reports.append(json.loads(lines[-1]) if lines else {"ids": [], "errors": [f"exit {child.returncode}: {err[-300:]}"]})
     ids = [item for report in reports for item in report["ids"]]
     _use_data(data)
-    database = next((data / "memory").rglob("memory.db"))
+    core = list((data / "memory").rglob("core.db"))
+    legacy = list((data / "memory").rglob("memory.db"))
+    if core:
+        database, table = core[0], "memories"
+    else:
+        database, table = legacy[0], "memory_v2"
     with sqlite3.connect(database) as conn:
-        stored = conn.execute("SELECT count(*) FROM memory_v2 WHERE status='active'").fetchone()[0]
+        stored = conn.execute(f"SELECT count(*) FROM {table} WHERE status='active'").fetchone()[0]
     return {
         "procs": args.procs,
         "expected": args.procs * args.writes,

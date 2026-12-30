@@ -230,6 +230,66 @@ def _check_process(pid: int) -> None:
         kernel.CloseHandle(handle)
 
 
+def _percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, round(p / 100 * (len(ordered) - 1))))
+    return round(float(ordered[index]), 1)
+
+
+def summary(profile: str, params: dict[str, list[str]] | None = None, *, now: float | None = None) -> dict[str, Any]:
+    """按库汇总最近一段时间的请求指标：成功率、耗时分位、各工具表现和写锁等待。"""
+    params = params or {}
+
+    def value(key: str) -> str:
+        return str((params.get(key) or [""])[0])
+
+    hours = bounded(value("hours") or "24", 24, 720)
+    result: dict[str, Any] = {
+        "enabled": enabled(), "hours": hours, "total": 0, "errors": 0, "errorRate": 0.0,
+        "p50Ms": 0.0, "p95Ms": 0.0, "maxMs": 0.0, "byTool": [],
+        "lockWaitMs": {"count": 0, "total": 0.0, "p95": 0.0, "max": 0.0},
+    }
+    path = memory_root() / "observability" / "requests.sqlite3"
+    if not path.exists():
+        return result
+    since = datetime.fromtimestamp((time.time() if now is None else now) - hours * 3600, timezone.utc).isoformat(timespec="milliseconds")
+    try:
+        with database(create=False) as connection:
+            rows = connection.execute(
+                "SELECT tool, duration_ms, status FROM requests WHERE profile=? AND started_at>=? AND duration_ms IS NOT NULL",
+                (profile, since)).fetchall()
+            spans = connection.execute(
+                """SELECT s.name, s.duration_ms FROM spans s JOIN requests r ON r.trace_id=s.trace_id
+                   WHERE r.profile=? AND r.started_at>=? AND s.name IN ('store.write.wait','store.write.hold')""",
+                (profile, since)).fetchall()
+    except (sqlite3.Error, OSError):
+        result.update(available=False, error="请求记录暂时不可读，请稍后重试")
+        return result
+    durations = [float(r["duration_ms"]) for r in rows]
+    errors = sum(1 for r in rows if r["status"] == "error")
+    result.update(
+        total=len(rows), errors=errors,
+        errorRate=round(errors / len(rows), 4) if rows else 0.0,
+        p50Ms=_percentile(durations, 50), p95Ms=_percentile(durations, 95),
+        maxMs=round(max(durations), 1) if durations else 0.0,
+    )
+    tools: dict[str, list[float]] = {}
+    for row in rows:
+        tools.setdefault(row["tool"], []).append(float(row["duration_ms"]))
+    result["byTool"] = [
+        {"tool": tool, "count": len(values), "p50Ms": _percentile(values, 50),
+         "p95Ms": _percentile(values, 95), "maxMs": round(max(values), 1)}
+        for tool, values in sorted(tools.items(), key=lambda item: -len(item[1]))[:20]
+    ]
+    waits = [float(r["duration_ms"]) for r in spans if r["name"] == "store.write.wait"]
+    result["lockWaitMs"] = {
+        "count": len(waits), "total": round(sum(waits), 1), "p95": _percentile(waits, 95),
+        "max": round(max(waits), 1) if waits else 0.0,
+    }
+    return result
+
 def _visible(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     # 不凭超时猜测结束：活进程上的长请求仍可能在运行。
