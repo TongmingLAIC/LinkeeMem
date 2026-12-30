@@ -130,9 +130,15 @@ class _Pool:
             rows = ((row[0], index_terms(row[1], words), None) for row in self.db.execute(
                 f"SELECT {m}.id,{m}.text FROM {self.table} WHERE {self.sql}", self.args))
         wanted = set(terms)
+        # 覆盖率按查询单元算：空格分出的每个词/连续中文串算一个单元，
+        # 长句查询里一个单元命中实词就算命中该单元，不被切出的双字数量稀释。
+        units = [u.casefold() for u in text.split() if u] or [text.casefold()]
         values = {}
         for key, indexed, strength in rows:
-            coverage = len(wanted.intersection(indexed.split())) / len(wanted)
+            words_in = set(indexed.split())
+            hit = sum(1 for u in units if any(t in u for t in wanted & words_in))
+            # 别名等词表扩展出的词不一定出现在原文里，仍按术语比例兜底。
+            coverage = max(hit / len(units), len(wanted & words_in) / len(wanted))
             if coverage >= 0.2:
                 values[key] = (coverage, strength if strength is not None else coverage)
         best = max((strength for _, strength in values.values()), default=0) or 1.0

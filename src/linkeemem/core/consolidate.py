@@ -766,7 +766,8 @@ def detect_write(db: sqlite3.Connection, memory_id: str, *, options: dict | None
         scored.append((score or 0.0, other))
     scored.sort(key=lambda item: item[0], reverse=True)
     for score, other in scored[:5]:
-        if score < low or row["occurred_at"] != other["occurred_at"]:
+        # 不同时间说的矛盾同样要开单裁决：被取代的旧记录已不是 active，不会重复开单。
+        if score < low:
             continue
         found = trigger(row["text"], other["text"])
         if not found:

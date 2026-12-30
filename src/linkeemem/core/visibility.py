@@ -126,7 +126,14 @@ def where(filters: dict, *, segment: bool = False) -> tuple[str, list]:
     if between is not None:
         if not isinstance(between, (tuple, list)) or len(between) != 2 or not all(isinstance(t, str) for t in between):
             raise ValueError("between 需要两个 UTC 时间")
-        clauses.append(f"{time_col} BETWEEN ? AND ?")
+        if segment:
+            clauses.append(f"{time_col} BETWEEN ? AND ?")
+        else:
+            # 长期有效的偏好、规则和技能，以及没有发生时间的稳定事实，不按时间窗筛掉。
+            clauses.append(
+                f"((m.kind IN ('preference','rule','procedure') AND m.valid_to='') "
+                f"OR (m.kind='fact' AND m.occurred_at='' AND m.valid_to='') "
+                f"OR {time_col} BETWEEN ? AND ?)")
         bind.extend(between)
     return " AND ".join(clauses), bind
 

@@ -127,7 +127,19 @@ def _delete_segments(db: sqlite3.Connection, ids: list[str]) -> int:
         return 0
     db.execute("PRAGMA secure_delete=ON")
     db.executemany("DELETE FROM evidence WHERE segment_id=?", [(sid,) for sid in ids])
-    return db.executemany("DELETE FROM segments WHERE id=?", [(sid,) for sid in ids]).rowcount
+    rows = db.execute(
+        "SELECT DISTINCT source_id FROM segments WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(ids),)).fetchall()
+    deleted = db.executemany("DELETE FROM segments WHERE id=?", [(sid,) for sid in ids]).rowcount
+    # 片段全部清掉的来源不再留登记（会话键名、内容哈希、人名都属于残留信息）。
+    for (source_id,) in rows:
+        _drop_empty_source(db, source_id)
+    return deleted
+
+
+def _drop_empty_source(db: sqlite3.Connection, source_id: str) -> None:
+    if not db.execute("SELECT 1 FROM segments WHERE source_id=? LIMIT 1", (source_id,)).fetchone():
+        db.execute("DELETE FROM sources WHERE id=?", (source_id,))
 
 
 def _scrub(db: sqlite3.Connection) -> None:
@@ -158,6 +170,12 @@ def withdraw_source(db: sqlite3.Connection, source_id: str, *, hard: bool = Fals
                AND NOT EXISTS (SELECT 1 FROM evidence x WHERE x.memory_id=m.id AND x.withdrawn_at='')""",
             (source_id,)).fetchall()
         deleted = _delete_memories(db, [r[0] for r in rows])
+        # 彻底撤回时连片段和来源登记一起清掉，不留下会话键名、内容哈希等残留。
+        left = [r[0] for r in db.execute("SELECT id FROM segments WHERE source_id=?", (source_id,))]
+        if left:
+            _delete_segments(db, left)
+        else:
+            db.execute("DELETE FROM sources WHERE id=?", (source_id,))
         settle_withdrawals(db, now)
     return {"withdrawn": withdrawn, "archived": archived, "reviews": reviews, "deleted": deleted}
 
@@ -314,6 +332,19 @@ def _allowed(project: str, visibility: dict | None) -> bool:
     return projects is None or not project or project in projects
 
 
+def _topic_terms(query: str) -> list[str]:
+    """主题查询的匹配词：整句加切出的双字/单词。用于补查召回没命中的本人条目。"""
+    from .search_text import query_terms
+
+    full = query.strip().casefold()
+    terms = [t.casefold() for t in query_terms(query) if len(t) >= 2]
+    return list(dict.fromkeys([full, *terms]))
+
+
+def _hit(text: str, terms: list[str]) -> bool:
+    return bool(text) and any(t in text for t in terms)
+
+
 def forget_topic(core, person: str, query: str, *, dry_run: bool = True, confirm_token: str = "",
                  ids: list[str] | None = None, visibility: dict | None = None, provider=None,
                  now: float | None = None) -> dict:
@@ -344,6 +375,30 @@ def forget_topic(core, person: str, query: str, *, dry_run: bool = True, confirm
                 continue
             seen.add(rid)
             segments.append({"id": rid, "type": "record", "text": hit["content"]})
+        # 召回没命中的也补查：人名可能只在来源登记或会话键里，单个实词命中会被长句稀释。
+        terms = _topic_terms(query)
+        with core._store.read() as db:
+            for row in db.execute(
+                """SELECT id, project, text FROM memories
+                   WHERE status='active' AND layer='member' AND person=? ORDER BY recorded_at DESC""",
+                (person,)).fetchall():
+                if row["id"] in seen or not _allowed(row["project"], visibility):
+                    continue
+                if _hit((row["text"] or "").casefold(), terms) and len(items) < 200:
+                    seen.add(row["id"])
+                    items.append({"id": row["id"], "type": "memory", "text": row["text"]})
+            for row in db.execute(
+                """SELECT s.id, s.text, src.project, src.session_key, src.title FROM segments s
+                   JOIN sources src ON src.id=s.source_id
+                   WHERE s.status='active' AND src.layer='member' AND src.person=?""",
+                (person,)).fetchall():
+                if row["id"] in seen or not _allowed(row["project"], visibility):
+                    continue
+                if (_hit((row["text"] or "").casefold(), terms)
+                        or _hit((row["session_key"] or "").casefold(), terms)
+                        or _hit((row["title"] or "").casefold(), terms)):
+                    seen.add(row["id"])
+                    segments.append({"id": row["id"], "type": "record", "text": row["text"]})
         items.extend(segments[: max(0, 200 - len(items))])
         allowed = {item["id"] for item in items}
         derived = []
