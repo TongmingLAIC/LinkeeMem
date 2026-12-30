@@ -48,6 +48,15 @@ class ScopeTests(unittest.TestCase):
         segment_sql, _ = Scope({}, segment=True).sql(fake)
         self.assertIn("AFTER_NOW(s.expires_at)", segment_sql)
 
+    def test_postgres_dialect_uses_percent_placeholders_and_casts(self) -> None:
+        from linkeemem.core.dialect import POSTGRES
+
+        sql, bind = Scope({"device_id": "d1", "between": ("2026-01-01", "2026-02-01")}).sql(POSTGRES)
+        self.assertNotIn("?", sql)
+        self.assertIn("::timestamptz", sql)
+        self.assertIn("%s", sql)
+        self.assertEqual(bind[-2:], ["2026-01-01", "2026-02-01"])
+
     def test_scope_rejects_bad_between(self) -> None:
         with self.assertRaises(ValueError):
             Scope({"between": ("2025-01-01",)}).sql()

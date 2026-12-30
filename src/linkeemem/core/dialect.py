@@ -49,3 +49,29 @@ class SqliteDialect(SqlDialect):
 
 
 SQLITE = SqliteDialect()
+
+
+class PostgresDialect(SqlDialect):
+    """PostgreSQL 及兼容协议的后端（如人大金仓）。时间列存 ISO 文本，比较时转 timestamptz。"""
+
+    name = "postgres"
+    placeholder = "%s"
+
+    def json_extract(self, column: str, path: str) -> str:
+        key = path[2:] if path.startswith("$.") else path
+        return f"({column}::jsonb ->> '{key}')"
+
+    def time_gt(self, a: str, b: str) -> str:
+        return f"(nullif({a},'')::timestamptz > ({b})::timestamptz)"
+
+    def time_lte(self, a: str, b: str) -> str:
+        return f"(nullif({a},'')::timestamptz <= ({b})::timestamptz)"
+
+    def time_after_now(self, column: str) -> str:
+        return f"(nullif({column},'')::timestamptz > now())"
+
+    def time_between(self, column: str) -> str:
+        return f"(nullif({column},'')::timestamptz BETWEEN %s::timestamptz AND %s::timestamptz)"
+
+
+POSTGRES = PostgresDialect()

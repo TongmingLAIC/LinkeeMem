@@ -41,6 +41,26 @@ class SqliteMemoryStore:
     def __init__(self, store: Store) -> None:
         self.store = store
 
+    def insert(self, record: dict) -> str:
+        base = {
+            "id": uuid.uuid4().hex, "text": "", "kind": "fact", "person": "", "layer": "member",
+            "project": "", "occurred_at": "", "valid_from": "", "valid_to": "",
+            "recorded_at": _iso(_now()), "status": "active", "metadata": "{}", "scope": "profile",
+            "public_kind": "",
+        }
+        base.update(record)
+        if isinstance(base.get("metadata"), dict):
+            base["metadata"] = json.dumps(base["metadata"], ensure_ascii=False)
+        if "terms" not in base:
+            from .search_text import index_terms
+
+            base["terms"] = index_terms(base.get("text", ""))
+        cols = list(base)
+        with self.store.write() as db:
+            db.execute(f"INSERT INTO memories({','.join(cols)}) VALUES({','.join('?' for _ in cols)})",
+                       [base[c] for c in cols])
+        return base["id"]
+
     def get(self, memory_id: str) -> dict | None:
         with self.store.read() as db:
             if db is None:
